@@ -37,7 +37,7 @@ if (Object.keys(primarySkiAreas).join('|') !== weatherRegionIds.join('|')) {
   throw new Error('weather point region IDs differ from the registered weather-region snapshot');
 }
 const MID_MAX_ELEVATION_GAP_M = 30; // mid vertex must be this close to the target elevation
-const DEM_MAX_DIFF_M = 50; // allowed |source elevation - Copernicus DEM| (90 m grid on steep terrain)
+export const DEM_MAX_DIFF_M = 50; // allowed |source elevation - Copernicus DEM| (90 m grid on steep terrain)
 
 const round = (value, digits) => Number(value.toFixed(digits));
 const validCoord = c => Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1]);
@@ -73,38 +73,14 @@ function point(regionId, type, coord, derivation) {
   };
 }
 
-export async function deriveRegionPoints(regionId, {geojsonDir = 'dist/data/ski', checkDem = true, useConfigured = true} = {}) {
-  const configured = weatherRegionById[regionId];
-  if (useConfigured && configured) {
-    const points = configured.points.map(value => ({
-      ...structuredClone(value), region_id: regionId,
-      point_id: `${regionId}:${value.point_type}`
-    }));
-    return {
-      region_id: regionId,
-      primary_ski_area: configured.label,
-      terrain_source: configured.terrain_source,
-      terrain_note: configured.terrain_note || null,
-      points,
-      issues: points.flatMap(value => value.issues.map(issue => `${value.point_type}: ${issue}`)),
-      counts: {configured_points: points.length}
-    };
-  }
-  const pattern = primarySkiAreas[regionId];
+// Features -> summit / mid / base (no file, no network, no DEM check). belongs(feature) selects the ski area.
+export function derivePointsFromFeatures(regionId, allFeatures, belongs, areaName = () => null) {
   const result = {region_id: regionId, primary_ski_area: null, points: [], issues: []};
-  if (!pattern) { result.issues.push('primary ski area is not defined for this region'); return result; }
-  let geojson;
-  try {
-    geojson = JSON.parse(await readFile(`${geojsonDir}/${regionId}.geojson`, 'utf8'));
-  } catch (error) {
-    result.issues.push(`region GeoJSON unavailable: ${error.message}`);
-    return result;
-  }
-  const features = (geojson.features || []).filter(f => f?.geometry?.type === 'LineString' && belongsTo(f, pattern));
+  const features = allFeatures.filter(f => f?.geometry?.type === 'LineString' && belongs(f));
   const lifts = features.filter(f => f.properties?.type === 'lift' && f.properties?.status === 'operating');
   const runs = features.filter(f => f.properties?.type === 'run' && f.properties?.status === 'operating'
     && (f.properties?.uses || []).includes('downhill'));
-  result.primary_ski_area = skiAreaName(lifts[0] || runs[0] || {}, pattern);
+  result.primary_ski_area = areaName(lifts[0] || runs[0] || {});
   result.counts = {lifts: lifts.length, runs: runs.length};
 
   const endpoints = lifts.flatMap(lift => {
@@ -143,6 +119,39 @@ export async function deriveRegionPoints(regionId, {geojsonDir = 'dist/data/ski'
   } else {
     result.issues.push('no operating downhill run vertex with elevation (mid point not derived)');
   }
+
+  return result;
+}
+
+export async function deriveRegionPoints(regionId, {geojsonDir = 'dist/data/ski', checkDem = true, useConfigured = true} = {}) {
+  const configured = weatherRegionById[regionId];
+  if (useConfigured && configured) {
+    const points = configured.points.map(value => ({
+      ...structuredClone(value), region_id: regionId,
+      point_id: `${regionId}:${value.point_type}`
+    }));
+    return {
+      region_id: regionId,
+      primary_ski_area: configured.label,
+      terrain_source: configured.terrain_source,
+      terrain_note: configured.terrain_note || null,
+      points,
+      issues: points.flatMap(value => value.issues.map(issue => `${value.point_type}: ${issue}`)),
+      counts: {configured_points: points.length}
+    };
+  }
+  const pattern = primarySkiAreas[regionId];
+  const result = {region_id: regionId, primary_ski_area: null, points: [], issues: []};
+  if (!pattern) { result.issues.push('primary ski area is not defined for this region'); return result; }
+  let geojson;
+  try {
+    geojson = JSON.parse(await readFile(`${geojsonDir}/${regionId}.geojson`, 'utf8'));
+  } catch (error) {
+    result.issues.push(`region GeoJSON unavailable: ${error.message}`);
+    return result;
+  }
+  Object.assign(result, derivePointsFromFeatures(regionId, geojson.features || [], f => belongsTo(f, pattern), f => skiAreaName(f, pattern)));
+  if (!result.points.length) return result;
 
   if (checkDem) {
     try {

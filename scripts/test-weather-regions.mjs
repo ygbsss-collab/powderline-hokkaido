@@ -16,7 +16,8 @@ const existingJapan = ['asahidake', 'rusutsu', 'furano', 'niseko', 'kamui', 'kir
 check('catalog.count_15', weatherRegions.length === 15, {count: weatherRegions.length});
 check('catalog.country_counts', weatherRegionCounts.JP === 9 && weatherRegionCounts.KR === 6, weatherRegionCounts);
 check('catalog.ids_unique', new Set(weatherRegions.map(region => region.id)).size === weatherRegions.length);
-check('catalog.test_region_excluded', !weatherRegionById.region_5n0cllub && excludedWeatherRegions.some(region => region.id === 'region_5n0cllub'));
+// Later regions (Dongtan, Tomamu, ...) come from the registry at run time: not configured here, not excluded.
+check('catalog.registry_regions_not_configured', !weatherRegionById.region_5n0cllub && !weatherRegionById.region_31fehpsg && excludedWeatherRegions.length === 0);
 check('catalog.korea_six_exact', JSON.stringify(weatherRegions.filter(region => region.country === 'KR').map(region => region.id)) === JSON.stringify(expectedKorea));
 check('catalog.cli_region_set', JSON.stringify(Object.keys(primarySkiAreas)) === JSON.stringify(weatherRegions.map(region => region.id)));
 

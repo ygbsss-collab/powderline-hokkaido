@@ -22,7 +22,8 @@ check('schema_v1_region_map', data.schemaVersion === 1 && data.regions && !Array
 check('japan_9_korea_6_exact_mapping', JSON.stringify(ids) === JSON.stringify(expected), {japan: japan.length, korea: korea.length, total: ids.length});
 check('matches_registered_weather_region_ids', JSON.stringify(ids) === JSON.stringify([...weatherRegionIds].sort()));
 check('dongtan_excluded', data.excludedRegionIds?.includes('region_5n0cllub') && !data.regions.region_5n0cllub);
-check('matches_registered_exclusion', excludedWeatherRegions.some(region => region.id === 'region_5n0cllub'));
+// The livecam exclusion is independent of weather collection (weather-registry.mjs collects this region).
+check('exclusion_independent_of_weather', excludedWeatherRegions.length === 0);
 check('region_ids_match_keys', Object.entries(data.regions).every(([id, region]) => region.regionId === id));
 check('external_page_for_every_region', Object.values(data.regions).every(region => region.external?.type === 'external' && region.external.enabled === true && https(region.external.url) && region.external.embedUrl === null));
 check('camera_required_fields', cameras.every(camera => typeof camera.cameraId === 'string' && camera.cameraId && typeof camera.name === 'string' && camera.name

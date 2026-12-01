@@ -311,7 +311,7 @@ export function buildPublishedWeather(output) {
       const point = output.points.find(p => p.point_id === s.point_id);
       return {point_type: s.point_type, latitude: s.latitude, longitude: s.longitude, elevation: s.requested_elevation,
         api_elevation: s.elevation, grid_latitude: s.grid_latitude, grid_longitude: s.grid_longitude,
-        derivation: point?.derivation?.name || null};
+        derivation: point?.derivation?.name || null, ...(point?.point_mode === 'center' ? {point_mode: 'center'} : {})};
     }),
     current: Object.fromEntries(snapshots.map(s => {
       const row = output.current.find(c => c.point_id === s.point_id);

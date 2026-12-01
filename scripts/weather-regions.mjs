@@ -1,5 +1,5 @@
 // Weather-region snapshot read from public.powderline_regions on 2026-11-19 (read-only).
-// IDs are database IDs and must not be renamed. The Dongtan test region is explicitly excluded.
+// IDs are database IDs and must not be renamed. Later regions are registered at run time (weather-registry.mjs).
 // Point elevations come from the existing OpenSkiData terrain GeoJSON and were checked once against
 // Open-Meteo Copernicus GLO-90 DEM. Runtime collection does not repeat the elevation request.
 
@@ -20,11 +20,7 @@ const point = (pointType, latitude, longitude, elevation, demElevation, derivati
 const p = (type, lat, lng, elevation, dem, method, name = null, featureId = null) =>
   point(type, lat, lng, elevation, dem, {method, name, feature_id: featureId});
 
-export const excludedWeatherRegions = [{
-  id: 'region_5n0cllub',
-  label: '동탄 test 지역',
-  reason: 'explicitly excluded from weather collection'
-}];
+export const excludedWeatherRegions = [];
 
 export const weatherRegions = [
   {
@@ -167,6 +163,16 @@ export const weatherRegions = [
 
 export const weatherRegionById = Object.fromEntries(weatherRegions.map(region => [region.id, region]));
 export const weatherRegionIds = weatherRegions.map(region => region.id);
+// Run-time region (weather-registry.mjs): looked up like a configured one, never part of weatherRegionIds.
+export function registerRuntimeRegion(region) {
+  if (weatherRegionIds.includes(region.id)) throw new Error(`${region.id} is a configured weather region`);
+  weatherRegionById[region.id] = region;
+}
+// Points a region MUST have, from its registration (never from received data). Unknown regions: all three.
+export const expectedPoints = id => {
+  const all = ['summit', 'mid', 'base'], points = weatherRegionById[id]?.points;
+  return points?.length ? all.filter(t => points.some(x => x.point_type === t)) : all;
+};
 export const weatherRegionCounts = Object.freeze({
   JP: weatherRegions.filter(region => region.country === 'JP').length,
   KR: weatherRegions.filter(region => region.country === 'KR').length

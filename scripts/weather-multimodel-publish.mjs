@@ -17,6 +17,7 @@ import {fetchForecast} from './weather-model-compare-kiroro.mjs';
 import {loadConfig, weightsFor, countryOf, profileConfig, profileModels} from './weather-multimodel-engine.mjs';
 import {writeJsonAtomic} from './snow-surface-publish.mjs';
 import {primarySkiAreas} from './weather-points.mjs';
+import {expectedPoints} from './weather-regions.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOUR = 3600e3;
@@ -196,7 +197,7 @@ export function buildPoint(cfg, runs, bm, p, anchorMs) {
 // Daily values from the published hourly series over the same local 24 h (00:00 … 23:00); null unless all 24 exist.
 export function buildDaily(bm, hourly) {
   const daily = {time: bm.daily.time};
-  for (const p of POINTS) {
+  for (const p of expectedPoints(bm.region_id)) {
     const s = hourly[p], d = {};
     const idx = date => hourly.time.map((t, i) => (t.startsWith(date) ? i : -1)).filter(i => i >= 0);
     const agg = (date, k, fn) => { const ii = idx(date); const v = ii.map(i => s[k][i]); return ii.length === 24 && v.every(x => x != null) ? fn(v) : null; };
@@ -222,7 +223,7 @@ export function validateService(mm, bm) {
   if (JSON.stringify(mm.hourly.time) !== JSON.stringify(bm.hourly.time)) issues.push('hourly.time differs from Best Match axis');
   if (JSON.stringify(mm.daily.time) !== JSON.stringify(bm.daily.time)) issues.push('daily.time differs');
   for (const k of ['schema_version', 'timezone', 'utc_offset_seconds', 'units', 'points', 'current', 'hourly', 'daily', 'fetched_at']) if (!(k in mm)) issues.push(`missing ${k}`);
-  for (const p of POINTS) {
+  for (const p of expectedPoints(bm.region_id)) {
     const h = mm.hourly[p];
     if (!h) { issues.push(`hourly.${p} missing`); continue; }
     for (const k of Object.keys(bm.hourly[p])) if (!Array.isArray(h[k]) || h[k].length !== mm.hourly.time.length) issues.push(`${p}.${k} length`);
@@ -375,7 +376,8 @@ export async function publishRegion(region, {now = Date.now(), fetchFn = fetchMo
   const hourly = {time: bm.hourly.time};
   const sources = {}, hourlySource = {}, hourlyWeights = {}, hourlyReason = {}, bandUse = {}, transitions = {};
   const fetched = {};
-  for (const p of POINTS) {
+  const regionPoints = expectedPoints(region);
+  for (const p of regionPoints) {
     const meta = bm.points.find(x => x.point_type === p);
     if (!meta) throw new Error(`point ${p} missing in Best Match file`);
     const point = {latitude: meta.latitude, longitude: meta.longitude, elevation: meta.elevation};
@@ -389,7 +391,7 @@ export async function publishRegion(region, {now = Date.now(), fetchFn = fetchMo
   }
   const modelRuns = runClaims(metaBefore, await modelRunInfo(metaFn, Object.keys(models)));
   const regressed = regressedModels(modelRuns, prevRuns);
-  for (const p of POINTS) {
+  for (const p of regionPoints) {
     const runs = fetched[p];
     for (const [id, why] of Object.entries(regressed)) runs[id] = {ok: false, error: `excluded: ${why}`};
     sources[p] = Object.fromEntries(Object.entries(runs).map(([id, r]) => [id, r.ok ? {ok: true, range_utc: r.range_utc, response_coordinate: r.response_coordinate, rain_rule_hours: r.rain_rules,
@@ -401,7 +403,7 @@ export async function publishRegion(region, {now = Date.now(), fetchFn = fetchMo
   }
   // current: Best Match "now" timestamps, values from the multi-model hour in progress (same slot the home card uses).
   const current = {};
-  for (const p of POINTS) {
+  for (const p of regionPoints) {
     const c = bm.current?.[p];
     if (!c) { current[p] = null; continue; }
     const slot = Math.ceil(Date.parse(c.forecast_time) / HOUR) * HOUR;

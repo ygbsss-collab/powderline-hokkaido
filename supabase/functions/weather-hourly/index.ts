@@ -6,7 +6,7 @@
 // The token value and the service key are never logged or returned.
 // @ts-nocheck  Deno Edge runtime; the imported pipeline is plain ESM JavaScript.
 import './node-globals.ts';
-import {runRegion, finalizeAlerts, supabaseStores, REGION_ORDER} from './worker.mjs';
+import {runRegion, finalizeAlerts, supabaseStores, loadContext, maintain} from './worker.mjs';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
@@ -33,14 +33,14 @@ async function monthUsedBeforeToday(now = new Date()) {
   return (await res.json()).reduce((a: number, r: {forecast_weighted: number}) => a + (Number(r.forecast_weighted) || 0), 0);
 }
 
-async function processRegion(runHour: string | null, region: string, publish = true) {
+async function processRegion(runHour: string | null, region: string, ctx: any, publish = true) {
   const t0 = Date.now();
   let summary: Record<string, unknown>, status = 'done', transient = false;
   try {
-    const out = await runRegion(region, {stores: supabaseStores(SUPABASE_URL, SERVICE_KEY), monthUsedBeforeToday: await monthUsedBeforeToday(), publish});
+    const out = await runRegion(region, {stores: supabaseStores(SUPABASE_URL, SERVICE_KEY), monthUsedBeforeToday: await monthUsedBeforeToday(), publish, ctx});
     transient = out.transient === true;
     if (out.status === 'lease_busy') status = 'pending';            // another runner holds the lease: requeue
-    else if (out.status !== 'committed') status = 'failed';
+    else if (out.status !== 'committed' && out.status !== 'skipped') status = 'failed';
     summary = {...out, ms: Date.now() - t0};
   } catch (e) {
     status = 'failed';
@@ -52,7 +52,7 @@ async function processRegion(runHour: string | null, region: string, publish = t
 }
 
 // Alert result and raw prune result are recorded separately (alerts first, before the prune starts).
-async function finalize(runHour: string) {
+async function finalize(runHour: string, ctx: any) {
   let alertsRecorded = false;
   const recordAlerts = async (result: Record<string, unknown>) => {
     console.log(JSON.stringify({weather_hourly: 'finalize', run_hour: runHour, ...result}));
@@ -64,9 +64,17 @@ async function finalize(runHour: string) {
     await rpc('weather_hourly_record_prune', {p_run_hour: runHour, p_result: result});
   };
   let result: Record<string, unknown>;
-  try { result = await finalizeAlerts({stores: supabaseStores(SUPABASE_URL, SERVICE_KEY), onAlerts: recordAlerts, onPrune: recordPrune}); }
+  try { result = await finalizeAlerts({stores: supabaseStores(SUPABASE_URL, SERVICE_KEY), ctx, onAlerts: recordAlerts, onPrune: recordPrune}); }
   catch (e) { result = {status: 'error', error: String((e as Error)?.message || e).slice(0, 300)}; }
   if (!alertsRecorded) await recordAlerts(result); // lease_busy / error before the alert step finished
+}
+
+// Idle tick: region registry (status changes, at most one registration). Never affects the collection queue.
+async function maintainRegions(ctx: any) {
+  try {
+    const result = await maintain({ctx, stores: supabaseStores(SUPABASE_URL, SERVICE_KEY), monthUsedBeforeToday: await monthUsedBeforeToday()});
+    if (result.synced.length || result.registered) console.log(JSON.stringify({weather_hourly: 'registry', ...result}));
+  } catch (e) { console.error(JSON.stringify({weather_hourly: 'registry', error: String((e as Error)?.message || e).slice(0, 300)})); }
 }
 
 Deno.serve(async (req: Request) => {
@@ -77,15 +85,22 @@ Deno.serve(async (req: Request) => {
   try { valid = (await rpc('weather_watch_validate_scheduler_token', {candidate: token})) === true; } catch { valid = false; }
   if (!valid) return json(401, {error: 'unauthorized'});
   const body = await req.json().catch(() => ({}));
+  let ctx: any;
+  try { ctx = await loadContext({url: SUPABASE_URL, serviceKey: SERVICE_KEY}); }
+  catch (e) {
+    console.error(JSON.stringify({weather_hourly: 'context', error: String((e as Error)?.message || e).slice(0, 300)}));
+    return json(503, {error: 'regions_unavailable'}); // nothing handed out; the next tick tries again
+  }
 
   if (body?.action === 'region') { // manual validation run (bypasses the queue; the lease still prevents overlap)
     const region = String(body.region || '');
-    if (!REGION_ORDER.includes(region)) return json(400, {error: 'unknown_region'});
-    return json(200, await processRegion(null, region, body.publish !== false));
+    if (!ctx.ids.includes(region)) return json(400, {error: 'unknown_region'});
+    return json(200, await processRegion(null, region, ctx, body.publish !== false));
   }
 
-  const tick = await rpc('weather_hourly_tick', {p_regions: REGION_ORDER});
-  if (tick?.action === 'run') EdgeRuntime.waitUntil(processRegion(tick.run_hour, tick.region));
-  else if (tick?.action === 'finalize') EdgeRuntime.waitUntil(finalize(tick.run_hour));
+  const tick = await rpc('weather_hourly_tick', {p_regions: ctx.ids});
+  if (tick?.action === 'run') EdgeRuntime.waitUntil(processRegion(tick.run_hour, tick.region, ctx));
+  else if (tick?.action === 'finalize') EdgeRuntime.waitUntil(finalize(tick.run_hour, ctx));
+  else if (tick?.action === 'idle' && ctx.enabled) EdgeRuntime.waitUntil(maintainRegions(ctx));
   return json(202, tick);
 });

@@ -14,7 +14,7 @@ import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {primarySkiAreas} from './weather-points.mjs';
-import {weatherRegionById} from './weather-regions.mjs';
+import {weatherRegionById, expectedPoints} from './weather-regions.mjs';
 import {loadInputs, runEngine} from './snow-surface-engine.mjs';
 import {buildPublished, writeJsonAtomic, publishedPath} from './snow-surface-publish.mjs';
 import {publishRegion as publishMultimodel, outPath as mmOutPath} from './weather-multimodel-publish.mjs';
@@ -77,14 +77,15 @@ export function validateWeather(json, {region, notBeforeMs, nowMs}) {
       issues.push(`hourly axis does not cover ${requiredPastHours} h before fetched_at`);
     }
   }
-  for (const p of POINTS) {
+  const required = expectedPoints(region);
+  for (const p of required) {
     const s = json?.hourly?.[p];
     if (!s) { issues.push(`hourly.${p} missing`); continue; }
     for (const f of REQUIRED) if (!Array.isArray(s[f]) || s[f].length !== times?.length) issues.push(`hourly.${p}.${f} length mismatch`);
     if (!json?.current?.[p]) issues.push(`current.${p} missing`);
   }
   const ptypes = new Set((json?.points || []).map(p => p.point_type));
-  for (const p of POINTS) if (!ptypes.has(p)) issues.push(`points.${p} missing`);
+  for (const p of required) if (!ptypes.has(p)) issues.push(`points.${p} missing`);
   return issues;
 }
 

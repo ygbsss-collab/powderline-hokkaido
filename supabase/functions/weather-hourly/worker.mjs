@@ -7,8 +7,9 @@ import {regionTargets, readMeta, runnerId, itemCost, evaluateAlerts, rawPruneCan
   RAW_KEEP_MS, RAW_PRUNE_BATCH, RAW_PRUNE_LIST_LIMIT,
   createSupabaseStateStore, createSupabaseRawStore, createSupabasePublicStore} from '../../../scripts/weather-model-watch.mjs';
 import {collectRegion, REGION_BUDGET_MS} from '../../../scripts/weather-collect.mjs';
-import {weatherRegionById} from '../../../scripts/weather-regions.mjs';
-import {primarySkiAreas} from '../../../scripts/weather-points.mjs';
+import {weatherRegionById, registerRuntimeRegion} from '../../../scripts/weather-regions.mjs';
+import {buildContext, createRegistryClient, dynamicLimit, hideOldOriginals, maintainRegistry} from '../../../scripts/weather-registry.mjs';
+import {primarySkiAreas, fetchDemElevations} from '../../../scripts/weather-points.mjs';
 import {LIMITS} from '../../../scripts/weather-api-usage.mjs';
 import {setConfig} from '../../../scripts/weather-multimodel-engine.mjs';
 import multimodelConfig from '../../../scripts/weather-multimodel-config.json' with {type: 'json'};
@@ -34,6 +35,18 @@ const readBm = id => ({points: weatherRegionById[id]?.points || []});
 const readBmText = async id => JSON.stringify(readBm(id));
 export const targetsFor = ids => regionTargets(ids, {readBm});
 
+// Regions of this invocation: the 15 above plus the registered ones (weather-registry.mjs). Throws when the catalogue
+// cannot be read: the tick is skipped and the next minute tries again (an inactive region is never collected by guess).
+export async function loadContext({url, serviceKey, fetchImpl = fetch}) {
+  const client = createRegistryClient({url, serviceKey, fetchImpl});
+  const ctx = {...buildContext(await client.load()), client};
+  for (const region of ctx.dynamic.values()) registerRuntimeRegion(region);
+  return ctx;
+}
+// Idle tick: status changes + at most one registration.
+export const maintain = ({ctx, stores, holder = runnerId(), now = Date.now(), fetchDem = fetchDemElevations, monthUsedBeforeToday = 0}) =>
+  maintainRegistry({ctx, client: ctx.client, store: stores.store, fetchDem, holder, now, dailyLimit: budget({monthUsedBeforeToday})().limit_weighted});
+
 export function supabaseStores(url, serviceKey) {
   return {
     store: createSupabaseStateStore({url, serviceKey}),
@@ -44,8 +57,10 @@ export function supabaseStores(url, serviceKey) {
 }
 
 // Daily limit for the planner (it subtracts today's recorded usage itself) capped by what is left of the month.
-export function budget({monthUsedBeforeToday = 0} = {}) {
-  const limit = Math.max(0, Math.min(DAILY_TARGET_WEIGHTED, MONTHLY_CAP_WEIGHTED - monthUsedBeforeToday));
+// A registered region leaves the rest-of-day reserve of the 15 regions untouched.
+export function budget({monthUsedBeforeToday = 0, dynamic = false, now = Date.now()} = {}) {
+  const total = Math.max(0, Math.min(DAILY_TARGET_WEIGHTED, MONTHLY_CAP_WEIGHTED - monthUsedBeforeToday));
+  const limit = dynamic ? dynamicLimit(total, now) : total;
   return () => ({limit_weighted: limit, cost: model => itemCost(model)});
 }
 
@@ -67,7 +82,11 @@ export function transientFailure(out) {
 
 // One region. Alerts are evaluated once per hourly run over all regions (finalizeAlerts), so the per-region run gets
 // an ops object without incident handling (a healthy region must not close another region's incident).
-export async function runRegion(region, {stores, holder = runnerId(), monthUsedBeforeToday = 0, publish = true}) {
+export async function runRegion(region, {stores, holder = runnerId(), monthUsedBeforeToday = 0, publish = true, ctx = null}) {
+  // Checked before any API request: switched off or no longer admitted -> nothing is requested.
+  if (ctx?.enabled && !ctx.ids.includes(region)) return {region, status: 'skipped', reason: 'not_active', transient: false};
+  const own = ctx?.dynamic?.get(region);
+  const store = own ? {...stores.store, load: async () => hideOldOriginals(await stores.store.load(), new Map([[region, own]]))} : stores.store;
   const targets = targetsFor([region]);
   if (!targets.length) return {region, status: 'no_target', transient: false};
   const country = targets[0].country;
@@ -75,8 +94,8 @@ export async function runRegion(region, {stores, holder = runnerId(), monthUsedB
   // finalizeAlerts, not in every region invocation.
   const ops = {...stores.ops, getIncident: async () => null, applyAlerts: async () => 0, cleanup: async () => 0};
   const {list: _list, delete: _delete, ...rawStore} = stores.rawStore;
-  const out = await runWatch({targets, store: stores.store, rawStore, publicStore: stores.publicStore, ops, holder, publish,
-    budgetFor: budget({monthUsedBeforeToday}),
+  const out = await runWatch({targets, store, rawStore, publicStore: stores.publicStore, ops, holder, publish,
+    budgetFor: budget({monthUsedBeforeToday, dynamic: Boolean(own)}),
     collectBm: collectBmWithin(BM_WINDOW_MS),
     readMetaFn: h => readMeta({holder: h}),
     collect: item => collectModel(item, {country, readBmText}),
@@ -98,6 +117,7 @@ export async function runRegion(region, {stores, holder = runnerId(), monthUsedB
 
 // Raw originals housekeeping budget inside the finalize invocation (Edge wall clock 150 s).
 export const PRUNE_BUDGET_MS = 60000;
+export const STATE_MAX_ITEMS = 1000;
 const MAX_ERRORS_KEPT = 5;
 const errText = e => String(e?.message || e).slice(0, 200);
 // AbortSignal for one request: never runs past the prune deadline.
@@ -114,12 +134,20 @@ export async function pruneRaw({store, rawStore, holder, now = Date.now(), clock
     batches: 0, failed_batches: 0, more_listed: false, errors: [], ms: 0};
   const done = status => { out.status = status; out.ms = clock() - t0; if (!out.errors.length) delete out.errors; return out; };
   if (!rawStore?.listExpired || !rawStore?.deleteMany) return done('skipped');
+  // Fail safe: without a complete reference list nothing is deleted (an empty or cut-off state would leave originals in
+  // use unprotected; PostgREST returns at most 1000 rows).
+  const loadRefs = async () => {
+    const state = await store.load();
+    const items = Object.values(state.targets || {}).flatMap(reg => Object.values(reg).flatMap(mod => Object.values(mod)));
+    if (!items.some(it => it.raw?.path) || items.length >= STATE_MAX_ITEMS) throw new Error(`reference list incomplete (${items.length} items)`);
+    return state;
+  };
   let candidates;
   try {
     const listed = await rawStore.listExpired({olderThan: now - RAW_KEEP_MS, limit: listLimit, signal: signalFor(deadline - clock())});
     out.listed = listed.length;
     out.more_listed = listed.length >= listLimit;
-    candidates = rawPruneCandidates(listed, await store.load(), now);
+    candidates = rawPruneCandidates(listed, await loadRefs(), now);
     out.candidates = candidates.length;
     out.protected = listed.length - candidates.length;
   } catch (e) { out.errors.push(`list: ${errText(e)}`); return done('error'); }
@@ -131,7 +159,7 @@ export async function pruneRaw({store, rawStore, holder, now = Date.now(), clock
     try {
       if (!(await store.acquire(holder, LEASE_TTL_S))) { out.remaining = pending; return done('lease_lost'); }
       // Re-check references right before deleting: only still-unreferenced, still-expired objects go.
-      batch = rawPruneCandidates(candidates.slice(i, i + batchSize), await store.load(), now);
+      batch = rawPruneCandidates(candidates.slice(i, i + batchSize), await loadRefs(), now);
     } catch (e) {
       out.errors.push(`recheck: ${errText(e)}`); out.remaining = pending; return done('error');
     }
@@ -153,12 +181,12 @@ export async function pruneRaw({store, rawStore, holder, now = Date.now(), clock
 // Admin staleness alerts once per hourly run, over all regions, with the existing rules and RPCs (lease held).
 // The alert result is handed to onAlerts BEFORE the raw prune starts, and the prune result to onPrune, so an
 // interrupted prune never hides the alert outcome. Returns {...alerts result, prune}.
-export async function finalizeAlerts({stores, holder = runnerId(), now = Date.now(), onAlerts, onPrune, pruneOpts = {}}) {
+export async function finalizeAlerts({stores, ctx = null, holder = runnerId(), now = Date.now(), onAlerts, onPrune, pruneOpts = {}}) {
   const {store, ops} = stores;
   if (!(await store.acquire(holder, LEASE_TTL_S))) return {status: 'lease_busy'};
   try {
     const state = await store.load();
-    const {incident, alerts, stale} = evaluateAlerts({state, targets: targetsFor(REGION_ORDER), incident: await ops.getIncident(), now});
+    const {incident, alerts, stale} = evaluateAlerts({state: ctx ? hideOldOriginals(state, ctx.dynamic) : state, targets: targetsFor(ctx?.ids || REGION_ORDER), incident: await ops.getIncident(), now});
     let applied = 0;
     if (incident || alerts.length) applied = await ops.applyAlerts(holder, incident, alerts);
     // Same housekeeping the per-check pipeline did: usage log older than 3 days.

@@ -413,7 +413,9 @@
     const text = v >= 10 ? String(Math.round(v)) : v.toFixed(1).replace(/\.0$/, '');
     return `+${text}cm`;
   }
-  const pointName = id => POINTS.find(([key]) => key === id)?.[1] || id;
+  // Region without ski points: one point at the region centre (stored under the key "summit"), shown as 지역.
+  const isCenterMode = () => data?.points?.length === 1 && data.points[0].point_mode === 'center';
+  const pointName = id => (isCenterMode() ? '지역' : null) || POINTS.find(([key]) => key === id)?.[1] || id;
   const pointInfo = id => data?.points?.find(item => item.point_type === id) || null;
   // Data points that have an elevation and current data, low -> high (the slider stops).
   const sliderPoints = () => ['base', 'mid', 'summit']
@@ -478,6 +480,11 @@
     if (!pts.length) {
       return `<section class="wx-px"><div class="wx-card wx-alt-card"><div class="wx-alt-head"><span class="wx-alt-title">고도 설정</span></div>
         <p class="wx-empty">고도 데이터 없음</p></div></section>`;
+    }
+    if (isCenterMode()) {
+      detailPoint = pts[0].id;
+      return `<section class="wx-px"><div class="wx-card wx-alt-card wx-alt-center"><div class="wx-alt-head"><span class="wx-alt-title">지역 대표 지점</span>
+        <div class="wx-alt-selected"><span class="wx-alt-label">고도 (DEM)</span><div class="wx-alt-value"><span id="wxAltHeaderVal">약 ${meters(pts[0].elevation)}</span></div></div></div></div></section>`;
     }
     const min = pts[0].elevation, max = pts[pts.length - 1].elevation;
     const selected = pts.find(p => p.id === detailPoint) || pts[pts.length - 1];

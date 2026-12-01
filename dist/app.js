@@ -8880,6 +8880,9 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   // last collection > 5 h, i.e. more than one missed 2 h run) or recovered but not yet confirmed; 정상 otherwise.
   const WEATHER_ADMIN_MODEL_LABEL = { jma_msm: 'JMA MSM', ecmwf_ifs025: 'ECMWF', gfs_seamless: 'GFS', best_match: 'Best Match' };
   const WEATHER_ADMIN_POINT_LABEL = { summit: '정상', mid: '중간', base: '하단' };
+  const WEATHER_ADMIN_REGISTRY = { pending: '등록 처리 중', ready: '수집 중', capacity_wait: '수집 한도 대기', needs_review: '확인 필요', inactive: '수집 중지' };
+  const WEATHER_ADMIN_REGISTRY_REASON = { coordinates_unverified: '좌표 확인 실패로 수집 보류', duplicate_point: '다른 지역과 같은 지점', ski_capacity_wait: '3지점 전환 대기' };
+  const weatherAdminPointLabel = (point, mode) => (mode === 'center' && point === 'summit' ? '대표 지점' : WEATHER_ADMIN_POINT_LABEL[point] || point);
   const WEATHER_ADMIN_LIMIT_H = { jma_msm: 7, ecmwf_ifs025: 13, gfs_seamless: 13, best_match: 5 };
   const WEATHER_ADMIN_ALERT_KIND = { stale_24h: '24시간 장애', stale_48h: '48시간 재경고', recovered: '정상 복구' };
   const WEATHER_ADMIN_SEND_STATUS = { pending: '발송 대기', processing: '발송 중', sent: '발송 완료', failed: '발송 실패', skipped: '발송 안 함' };
@@ -8914,22 +8917,24 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       r.items.push({ ...item, state });
       byRegion.set(item.region_id, r);
     }
-    for (const id of publish.keys()) if (!byRegion.has(id)) byRegion.set(id, { region_id: id, label: labelOf(id), counts: { ok: 0, delayed: 0, failed: 0 }, bm: null, model: null, items: [] });
-    const regions = [...byRegion.values()].map(r => ({ ...r, published_at: publish.get(r.region_id) || null })).sort((a, b) => a.label.localeCompare(b.label, 'ko'));
+    const registry = new Map((overview?.registry || []).map(r => [r.region_id, r]));
+    for (const id of [...publish.keys(), ...registry.keys()]) if (!byRegion.has(id)) byRegion.set(id, { region_id: id, label: labelOf(id), counts: { ok: 0, delayed: 0, failed: 0 }, bm: null, model: null, items: [] });
+    const regions = [...byRegion.values()].map(r => ({ ...r, published_at: publish.get(r.region_id) || null, registry: registry.get(r.region_id) || null })).sort((a, b) => a.label.localeCompare(b.label, 'ko'));
     const alerts = Array.isArray(overview?.alerts) ? overview.alerts : [];
     return { total: items.length, counts, regions, alerts, unacknowledged: Number(overview?.unacknowledged) || 0, openIncident: overview?.open_incident || null,
-      unpublished: regions.filter(r => !r.published_at).length };
+      unpublished: regions.filter(r => !r.published_at && (!r.registry || r.registry.status === 'ready')).length,
+      collected: regions.filter(r => !r.registry || r.registry.status === 'ready').length };
   }
   function weatherAdminHtml(model, filter = 'problem', selected = new Set()) {
     const esc = escapeHtml, st = { ok: '정상', delayed: '지연', failed: '실패' };
     const summary = model.total || model.alerts.length
       ? `<div class="admin-course-item"><strong>미확인 알림 ${model.unacknowledged}건</strong>` +
         `<small>감시 항목 ${model.total}개 · 정상 ${model.counts.ok} · 지연 ${model.counts.delayed} · 실패 ${model.counts.failed}</small>` +
-        `<small>게시 지역 ${model.regions.length - model.unpublished}/${model.regions.length}${model.openIncident ? ` · 진행 중인 장애 ${Number(model.openIncident.stale_items) || 0}건 (${esc(weatherAdminTime(model.openIncident.opened_at))} 시작)` : ' · 진행 중인 장애 없음'}</small></div>`
+        `<small>게시 지역 ${model.collected - model.unpublished}/${model.collected}${model.openIncident ? ` · 진행 중인 장애 ${Number(model.openIncident.stale_items) || 0}건 (${esc(weatherAdminTime(model.openIncident.opened_at))} 시작)` : ' · 진행 중인 장애 없음'}</small></div>`
       : '<p class="admin-weather-empty">감시 데이터가 아직 없습니다. 30분 모델 감시가 처음 실행되면 표시됩니다.</p>';
     const alerts = model.alerts.map(a => {
       const items = Array.isArray(a.items) ? a.items : [];
-      const list = items.slice(0, 8).map(i => `${esc(i.region)}·${esc(WEATHER_ADMIN_MODEL_LABEL[i.model] || i.model)}·${esc(WEATHER_ADMIN_POINT_LABEL[i.point] || i.point)}`).join(', ') + (items.length > 8 ? ` 외 ${items.length - 8}건` : '');
+      const list = items.slice(0, 8).map(i => `${esc(i.region)}·${esc(WEATHER_ADMIN_MODEL_LABEL[i.model] || i.model)}·${esc(weatherAdminPointLabel(i.point, model.regions.find(r => r.region_id === i.region)?.registry?.point_mode))}`).join(', ') + (items.length > 8 ? ` 외 ${items.length - 8}건` : '');
       return `<article class="admin-course-item admin-weather-alert${a.acknowledged_at ? ' acked' : ''}" data-kind="${esc(a.kind)}"><strong>${esc(WEATHER_ADMIN_ALERT_KIND[a.kind] || a.kind)} · ${esc(a.title)}</strong>` +
         `<small>${esc(weatherAdminTime(a.created_at))} · ${esc(WEATHER_ADMIN_SEND_STATUS[a.status] || a.status)}</small>` +
         (a.body ? `<small>${esc(a.body)}</small>` : '') + (list ? `<small>미복구 항목: ${list}</small>` : '') +
@@ -8939,11 +8944,12 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         `<button type="button" data-weather-hide="${esc(a.alert_key)}">삭제</button></div></article>`;
     }).join('') || '<p class="admin-weather-empty">알림 이력이 없습니다.</p>';
     const regions = model.regions.map(r => `<article class="admin-course-item"><strong>${esc(r.label)} · ${esc(r.region_id)}</strong>` +
+      (r.registry ? `<small>자동 등록 ${esc(WEATHER_ADMIN_REGISTRY[r.registry.status] || r.registry.status)}${r.registry.point_mode ? ` · ${r.registry.point_mode === 'center' ? '중심 1지점' : '상·중·하단 3지점'}` : ''}${r.registry.reason ? ` · ${esc(WEATHER_ADMIN_REGISTRY_REASON[r.registry.reason] || r.registry.reason)}` : ''}</small>` : '') +
       `<small>게시 ${esc(weatherAdminTime(r.published_at))}</small>` +
       `<small>모델 수집 ${esc(weatherAdminTime(r.model))} · Best Match ${esc(weatherAdminTime(r.bm))}</small>` +
       `<small>정상 ${r.counts.ok} · 지연 ${r.counts.delayed} · 실패 ${r.counts.failed}</small></article>`).join('') || '<p class="admin-weather-empty">지역 데이터가 없습니다.</p>';
-    const shown = model.regions.flatMap(r => r.items.filter(i => filter === 'all' || i.state !== 'ok').map(i => ({ ...i, label: r.label })));
-    const items = shown.map(i => `<article class="admin-course-item admin-weather-item" data-state="${i.state}"><strong>${esc(i.label)} · ${esc(WEATHER_ADMIN_MODEL_LABEL[i.model] || i.model)} · ${esc(WEATHER_ADMIN_POINT_LABEL[i.point] || i.point)} · ${st[i.state]}</strong>` +
+    const shown = model.regions.flatMap(r => r.items.filter(i => filter === 'all' || i.state !== 'ok').map(i => ({ ...i, label: r.label, mode: r.registry?.point_mode })));
+    const items = shown.map(i => `<article class="admin-course-item admin-weather-item" data-state="${i.state}"><strong>${esc(i.label)} · ${esc(WEATHER_ADMIN_MODEL_LABEL[i.model] || i.model)} · ${esc(weatherAdminPointLabel(i.point, i.mode))} · ${st[i.state]}</strong>` +
       `<small>마지막 정상 ${esc(weatherAdminTime(i.last_success_at))}${i.attempts ? ` · 실패 ${Number(i.attempts)}회` : ''}${i.next_attempt_at ? ` · 다음 시도 ${esc(weatherAdminTime(i.next_attempt_at))}` : ''}</small>` +
       (i.last_error && i.state !== 'ok' ? `<small>${esc(i.last_error)}</small>` : '') + '</article>').join('') ||
       `<p class="admin-weather-empty">${filter === 'all' ? '감시 항목이 없습니다.' : '지연·실패 항목이 없습니다.'}</p>`;
