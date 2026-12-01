@@ -42,9 +42,17 @@ for (const id of existingJapan) {
   check(`regression.${id}.points_unchanged`, JSON.stringify(actual) === JSON.stringify(previous), {actual, previous});
 }
 
-const workflow = readFileSync(path.join(ROOT, '.github/workflows/weather-update.yml'), 'utf8');
-check('workflow.two_hour_cron', /cron:\s*['"]0 \*\/2 \* \* \*['"]/.test(workflow));
-check('workflow.budget_guard_before_pipeline', workflow.indexOf('weather-api-usage.mjs') < workflow.indexOf('weather-pipeline.mjs all'));
+// Supabase runtime (Edge weather-hourly): every registered region is processed, inside the free API limits.
+const worker = await import('../supabase/functions/weather-hourly/worker.mjs');
+check('supabase.worker_all_regions', JSON.stringify(worker.REGION_ORDER) === JSON.stringify(Object.keys(primarySkiAreas)) && worker.REGION_ORDER.length === 15,
+  {regions: worker.REGION_ORDER});
+check('supabase.worker_targets_all_regions', worker.targetsFor(worker.REGION_ORDER).length === 15);
+const {LIMITS} = await import('./weather-api-usage.mjs');
+check('supabase.daily_target_below_limit', worker.DAILY_TARGET_WEIGHTED === 7000 && worker.DAILY_TARGET_WEIGHTED < LIMITS.per_day);
+check('supabase.monthly_cap_below_limit', worker.MONTHLY_CAP_WEIGHTED < LIMITS.per_month && worker.DAILY_TARGET_WEIGHTED * 31 <= worker.MONTHLY_CAP_WEIGHTED);
+check('supabase.budget_daily', worker.budget({monthUsedBeforeToday: 0})().limit_weighted === 7000);
+check('supabase.budget_month_room', worker.budget({monthUsedBeforeToday: worker.MONTHLY_CAP_WEIGHTED - 120})().limit_weighted === 120
+  && worker.budget({monthUsedBeforeToday: worker.MONTHLY_CAP_WEIGHTED + 5})().limit_weighted === 0);
 const usage = registeredScenario(2);
 check('usage.registered_within_limits', usage.within_free_limits, usage);
 check('usage.registered_counts', usage.jp === 9 && usage.kr === 6 && usage.regions === 15, usage);

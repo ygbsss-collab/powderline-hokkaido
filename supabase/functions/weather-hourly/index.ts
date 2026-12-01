@@ -51,12 +51,22 @@ async function processRegion(runHour: string | null, region: string, publish = t
   return {status, ...summary};
 }
 
+// Alert result and raw prune result are recorded separately (alerts first, before the prune starts).
 async function finalize(runHour: string) {
+  let alertsRecorded = false;
+  const recordAlerts = async (result: Record<string, unknown>) => {
+    console.log(JSON.stringify({weather_hourly: 'finalize', run_hour: runHour, ...result}));
+    await rpc('weather_hourly_record_alerts', {p_run_hour: runHour, p_result: result});
+    alertsRecorded = true;
+  };
+  const recordPrune = async (result: Record<string, unknown>) => {
+    console.log(JSON.stringify({weather_hourly: 'prune', run_hour: runHour, ...result}));
+    await rpc('weather_hourly_record_prune', {p_run_hour: runHour, p_result: result});
+  };
   let result: Record<string, unknown>;
-  try { result = await finalizeAlerts({stores: supabaseStores(SUPABASE_URL, SERVICE_KEY)}); }
+  try { result = await finalizeAlerts({stores: supabaseStores(SUPABASE_URL, SERVICE_KEY), onAlerts: recordAlerts, onPrune: recordPrune}); }
   catch (e) { result = {status: 'error', error: String((e as Error)?.message || e).slice(0, 300)}; }
-  console.log(JSON.stringify({weather_hourly: 'finalize', run_hour: runHour, ...result}));
-  await rpc('weather_hourly_record_alerts', {p_run_hour: runHour, p_result: result});
+  if (!alertsRecorded) await recordAlerts(result); // lease_busy / error before the alert step finished
 }
 
 Deno.serve(async (req: Request) => {

@@ -42,6 +42,8 @@ export const SETTLE_MS = 10 * MIN;
 export const MAX_ATTEMPTS_PER_RUN = 3; // attempts on consecutive checks; afterwards backoff (not a stop)
 export const BACKOFF = {base_ms: 60 * MIN, max_ms: 6 * HOUR}; // attempt 4 waits 1 h, 5: 2 h, 6: 4 h, then 6 h
 export const RAW_KEEP_MS = 72 * HOUR; // same 72 h history window; current confirmed / pending originals always kept
+export const RAW_PRUNE_BATCH = 100;       // objects per Storage delete request
+export const RAW_PRUNE_LIST_LIMIT = 1000; // expired objects listed per run (oldest first); the rest wait for the next run
 export const LEASE_TTL_S = 25 * 60; // one check at a time; shorter than the 30 min cadence
 export const LEASE_RENEW_MS = 5 * MIN; // renewed at least this often while collecting, and right before the commit
 // Freshness: an original is usable while its run is at most FRESH_RUNS update intervals (+ grace) past availability,
@@ -447,6 +449,28 @@ export function createSupabaseRawStore({url, serviceKey, bucket = 'weather-raw',
       };
       await walk(prefix);
       return out;
+    },
+    // Expired originals in ONE call (service_role RPC over storage.objects, oldest first). Read-only listing; the
+    // caller still applies rawPruneCandidates (raw / pending protection, 72 h on collection time).
+    async listExpired({olderThan, limit = RAW_PRUNE_LIST_LIMIT, signal} = {}) {
+      const r = await fetchImpl(`${url}/rest/v1/rpc/weather_raw_prune_candidates`, {method: 'POST', signal,
+        headers: h({'content-type': 'application/json'}), body: JSON.stringify({p_older_than: iso(olderThan), p_limit: limit})});
+      if (!r.ok) throw new Error(`raw list expired: HTTP ${r.status}`);
+      const rows = await r.json();
+      return (Array.isArray(rows) ? rows : []).map(e => ({path: e.name, created_at_utc: e.created_at}));
+    },
+    // Up to RAW_PRUNE_BATCH objects in one Storage API request; returns the paths Storage reports as deleted
+    // (null when the response carries no object list, i.e. the outcome is unconfirmed).
+    async deleteMany(paths, {signal} = {}) {
+      if (!paths.length) return [];
+      if (paths.length > RAW_PRUNE_BATCH) throw new Error(`raw delete batch too large: ${paths.length}`);
+      for (const rel of paths) if (!/^model-raw\//.test(rel)) throw new Error(`refusing to delete ${rel}`);
+      const r = await fetchImpl(`${url}/storage/v1/object/${bucket}`, {method: 'DELETE', signal,
+        headers: h({'content-type': 'application/json'}), body: JSON.stringify({prefixes: paths})});
+      if (!r.ok) throw new Error(`raw delete batch: HTTP ${r.status}`);
+      const rows = await r.json().catch(() => null);
+      const asked = new Set(paths);
+      return Array.isArray(rows) ? rows.map(o => o?.name).filter(n => asked.has(n)) : null;
     }
   };
 }

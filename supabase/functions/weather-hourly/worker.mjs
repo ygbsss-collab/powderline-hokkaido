@@ -4,6 +4,7 @@
 // this file only chooses the region, the limits of one Edge invocation and the daily / monthly request budget.
 import {collectModel, collectBestMatch, runWatch, createSupabaseOps, failureSummary} from '../../../scripts/weather-model-watch-run.mjs';
 import {regionTargets, readMeta, runnerId, itemCost, evaluateAlerts, rawPruneCandidates, TRANSIENT_ERROR,
+  RAW_KEEP_MS, RAW_PRUNE_BATCH, RAW_PRUNE_LIST_LIMIT,
   createSupabaseStateStore, createSupabaseRawStore, createSupabasePublicStore} from '../../../scripts/weather-model-watch.mjs';
 import {collectRegion, REGION_BUDGET_MS} from '../../../scripts/weather-collect.mjs';
 import {weatherRegionById} from '../../../scripts/weather-regions.mjs';
@@ -95,8 +96,64 @@ export async function runRegion(region, {stores, holder = runnerId(), monthUsedB
   };
 }
 
+// Raw originals housekeeping budget inside the finalize invocation (Edge wall clock 150 s).
+export const PRUNE_BUDGET_MS = 60000;
+const MAX_ERRORS_KEPT = 5;
+const errText = e => String(e?.message || e).slice(0, 200);
+// AbortSignal for one request: never runs past the prune deadline.
+const signalFor = ms => (typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(Math.max(1000, ms)) : undefined);
+
+// Delete unreferenced originals older than 72 h. Caller holds the lease. One RPC lists the expired objects (oldest
+// first); before every batch of RAW_PRUNE_BATCH the lease is renewed and the raw / pending references are re-read, so
+// an original that became referenced is kept. A failed batch is recorded and the next one still runs; anything not
+// deleted (budget, failure, list limit) is listed again on the next run. Never throws.
+export async function pruneRaw({store, rawStore, holder, now = Date.now(), clock = Date.now, budgetMs = PRUNE_BUDGET_MS,
+  batchSize = RAW_PRUNE_BATCH, listLimit = RAW_PRUNE_LIST_LIMIT}) {
+  const t0 = clock(), deadline = t0 + budgetMs;
+  const out = {status: 'ok', listed: 0, candidates: 0, protected: 0, deleted: 0, unconfirmed: 0, failed: 0, remaining: 0,
+    batches: 0, failed_batches: 0, more_listed: false, errors: [], ms: 0};
+  const done = status => { out.status = status; out.ms = clock() - t0; if (!out.errors.length) delete out.errors; return out; };
+  if (!rawStore?.listExpired || !rawStore?.deleteMany) return done('skipped');
+  let candidates;
+  try {
+    const listed = await rawStore.listExpired({olderThan: now - RAW_KEEP_MS, limit: listLimit, signal: signalFor(deadline - clock())});
+    out.listed = listed.length;
+    out.more_listed = listed.length >= listLimit;
+    candidates = rawPruneCandidates(listed, await store.load(), now);
+    out.candidates = candidates.length;
+    out.protected = listed.length - candidates.length;
+  } catch (e) { out.errors.push(`list: ${errText(e)}`); return done('error'); }
+
+  for (let i = 0; i < candidates.length; i += batchSize) {
+    const pending = candidates.length - i;
+    if (clock() >= deadline) { out.remaining = pending; return done('budget_exhausted'); }
+    let batch;
+    try {
+      if (!(await store.acquire(holder, LEASE_TTL_S))) { out.remaining = pending; return done('lease_lost'); }
+      // Re-check references right before deleting: only still-unreferenced, still-expired objects go.
+      batch = rawPruneCandidates(candidates.slice(i, i + batchSize), await store.load(), now);
+    } catch (e) {
+      out.errors.push(`recheck: ${errText(e)}`); out.remaining = pending; return done('error');
+    }
+    out.protected += Math.min(batchSize, pending) - batch.length;
+    if (!batch.length) continue;
+    out.batches++;
+    try {
+      const gone = await rawStore.deleteMany(batch.map(r => r.path), {signal: signalFor(deadline - clock())});
+      if (gone === null) out.unconfirmed += batch.length;
+      else { out.deleted += gone.length; out.failed += batch.length - gone.length; }
+    } catch (e) {
+      out.failed += batch.length; out.failed_batches++;
+      if (out.errors.length < MAX_ERRORS_KEPT) out.errors.push(`delete batch ${out.batches}: ${errText(e)}`);
+    }
+  }
+  return done(out.failed_batches ? 'partial' : 'ok');
+}
+
 // Admin staleness alerts once per hourly run, over all regions, with the existing rules and RPCs (lease held).
-export async function finalizeAlerts({stores, holder = runnerId(), now = Date.now()}) {
+// The alert result is handed to onAlerts BEFORE the raw prune starts, and the prune result to onPrune, so an
+// interrupted prune never hides the alert outcome. Returns {...alerts result, prune}.
+export async function finalizeAlerts({stores, holder = runnerId(), now = Date.now(), onAlerts, onPrune, pruneOpts = {}}) {
   const {store, ops} = stores;
   if (!(await store.acquire(holder, LEASE_TTL_S))) return {status: 'lease_busy'};
   try {
@@ -104,13 +161,16 @@ export async function finalizeAlerts({stores, holder = runnerId(), now = Date.no
     const {incident, alerts, stale} = evaluateAlerts({state, targets: targetsFor(REGION_ORDER), incident: await ops.getIncident(), now});
     let applied = 0;
     if (incident || alerts.length) applied = await ops.applyAlerts(holder, incident, alerts);
-    // Same housekeeping the per-check pipeline did: usage log older than 3 days, raw originals no longer referenced.
-    let cleaned = 0, pruned = 0;
+    // Same housekeeping the per-check pipeline did: usage log older than 3 days.
+    let cleaned = 0;
     try { cleaned = await ops.cleanup(); } catch { /* housekeeping only */ }
-    if (stores.rawStore.list && stores.rawStore.delete && (await store.acquire(holder, LEASE_TTL_S))) {
-      const doomed = rawPruneCandidates(await stores.rawStore.list(), state, now);
-      for (const r of doomed) { await stores.rawStore.delete(r.path); pruned++; }
-    }
-    return {status: 'ok', stale_items: stale.length, alerts: applied, incident_open: Boolean(incident && !incident.closed_at), cleaned, pruned};
+    const result = {status: 'ok', stale_items: stale.length, alerts: applied, incident_open: Boolean(incident && !incident.closed_at), cleaned};
+    if (onAlerts) { try { await onAlerts(result); } catch { /* recording only */ } }
+    // Raw originals no longer referenced and older than 72 h (lease kept; renewed before every batch).
+    let prune;
+    if (await store.acquire(holder, LEASE_TTL_S).catch(() => false)) prune = await pruneRaw({store, rawStore: stores.rawStore, holder, now, ...pruneOpts});
+    else prune = {status: 'lease_lost', deleted: 0};
+    if (onPrune) { try { await onPrune(prune); } catch { /* recording only */ } }
+    return {...result, prune};
   } finally { await store.release(holder); }
 }
