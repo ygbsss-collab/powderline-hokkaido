@@ -1,11 +1,13 @@
 {
   "android": {
-    "versionCode": 4,
-    "versionName": "1.1.2",
+    "versionCode": 5,
+    "versionName": "1.2.0",
     "apkUrl": "https://github.com/ygbsss-collab/powderline-hokkaido/releases/latest/download/POWDERLINE.apk",
     "releaseNotes": [
-      "오프라인 지도 전체보기 실시간 다운로드 현황 개선",
-      "파티 GPS 위치 5초 갱신 옵션 추가"
+      "스키장 즐겨찾기 추가 (스키장 목록 · 날씨 보기)",
+      "계정별 즐겨찾기 기기 간 동기화",
+      "기상 적합도 기준 즐겨찾기 자동 정렬",
+      "날씨 데이터 불러오기 안정성 개선"
     ]
   }
 }
