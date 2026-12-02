@@ -10,6 +10,7 @@
   // Forecast files are refreshed every 6 h by CI: re-read a region (and the source switch) after 30 min so an app that
   // stays open does not keep an old forecast. fetch() already uses cache: 'no-cache' (revalidates with the server).
   const RELOAD_MS = 30 * 60 * 1000;
+  const STALE_RETRY_MS = 2 * 60 * 1000; // an old fallback copy (older than STALE_MS) is re-read after 2 min
   const cacheAt = new Map(); // regionId -> ms of the request
   let dueTimer = null; // re-read timer while the detail page stays open
   let refreshing = false; // a background refresh is already running
@@ -107,11 +108,26 @@
     if (!entry?.sha256) return null;
     const saved = readSb(rel);
     if (saved?.sha256 === entry.sha256) return structuredClone(saved.json); // unchanged: no download
-    const text = await getRemoteText(`${SUPABASE_PUBLIC}${rel}?v=${entry.sha256.slice(0, 16)}`);
-    if (text == null || (await sha256Text(text)) !== entry.sha256) return saved ? structuredClone(saved.json) : null; // partial / stale CDN copy rejected
+    const fetchChecked = async e => {
+      const text = await getRemoteText(`${SUPABASE_PUBLIC}${rel}?v=${e.sha256.slice(0, 16)}`);
+      return text != null && (await sha256Text(text)) === e.sha256 ? text : null;
+    };
+    let text = await fetchChecked(entry), used = entry;
+    if (text == null) {
+      // Right after a publication the CDN can still hold the previous manifest (max-age 60 s) while the file is new:
+      // read the manifest once more past the CDN and take the file it names. Still no match -> rejected as before.
+      const fresh = await getRemoteJson(`${SUPABASE_PUBLIC}manifest.json?t=${Date.now()}`);
+      const next = fresh?.data_kind === 'powderline_weather_manifest' ? fresh.files?.[rel] : null;
+      if (next?.sha256 && next.sha256 !== entry.sha256) {
+        sbManifest = {at: Date.now(), request: Promise.resolve(fresh)};
+        text = await fetchChecked(next);
+        used = next;
+      }
+    }
+    if (text == null) return saved ? structuredClone(saved.json) : null; // partial / stale CDN copy rejected
     let json;
     try { json = JSON.parse(text); } catch { return null; }
-    writeSb(rel, {sha256: entry.sha256, json});
+    writeSb(rel, {sha256: used.sha256, json});
     return json;
   };
   const usable = (json, id) => Boolean(json && json.region_id === id && json.hourly && json.current);
@@ -167,7 +183,12 @@
     if (!cache.has(id)) {
       cacheAt.set(id, Date.now());
       const request = isNativeApp() ? loadNative(id) : loadWeb(id);
-      cache.set(id, request.then(result => { if (!result) cache.delete(id); return result; })); // retry on the next selection
+      cache.set(id, request.then(result => {
+        if (!result) cache.delete(id); // retry on the next selection
+        // Only an old copy was available (server copy not reachable): keep it 2 min instead of 30, then try again.
+        else if (Date.now() - fetchedMs(result) > STALE_MS) cacheAt.set(id, Date.now() - RELOAD_MS + STALE_RETRY_MS);
+        return result;
+      }));
     }
     return cache.get(id);
   }
@@ -565,6 +586,13 @@
   }
 
   function dailyHtml() {
+    const cards = dayCards();
+    return `<section class="wx-section"><div class="wx-section-head wx-px"><div><span class="material-symbols-outlined" aria-hidden="true">calendar_month</span><span>일별 예보</span></div></div>
+      ${cards.length ? `<div class="wx-days">${cards.join('')}</div>` : '<p class="wx-empty wx-px">데이터 없음</p>'}</section>`;
+  }
+  // Day cards (2 past days, today … +15) of `data` at `detailPoint`: used by the detail page and the favourites popup.
+  // slots (favourites): snow and rain each on its own line, always present (no data "--"), no estimate line.
+  function dayCards({slots = false} = {}) {
     const today = localToday();
     const get = name => series('daily', detailPoint, name);
     const [tmax, tmin, snowSum, rainSum] = ['temperature_2m_max', 'temperature_2m_min', 'snowfall_sum', 'rain_sum'].map(get);
@@ -581,10 +609,16 @@
         : w.kind === 'mixed' ? `${snowText(w.snow)}<small class="wx-day-rain">${fmt(w.rain, 1)}mm</small>`
         : snowText(w.snow);
       const zero = w.kind !== 'rain' && w.kind !== 'mixed' && w.snow === 0;
+      // rain / none: markers only (styled in the favourites popup; the detail page looks as before).
+      const mark = zero ? ' zero' : w.kind === 'rain' ? ' rain' : w.kind === 'missing' ? ' none' : '';
+      const state = v => (num(v) == null ? ' none' : v === 0 ? ' zero' : '');
+      const amounts = slots
+        ? `<span class="wx-day-snow${state(w.snow)}">${snowText(w.snow)}</span><span class="wx-day-rain${state(w.rain)}">${num(w.rain) == null ? '--' : `${fmt(w.rain, 1)}mm`}</span>`
+        : `<span class="wx-day-snow${mark}">${amount}</span>`;
       return `<button type="button" class="wx-day${date === sel ? ' today' : ''}${past ? ' past' : ''}" data-wx-date="${date}" aria-pressed="${date === sel}"${past ? ' title="과거 모델 추정값 (시간별 데이터 합산)"' : ''}><div class="wx-day-head"><span>${label}</span></div>
           <span class="material-symbols-outlined wx-day-icon" aria-hidden="true">${w.icon}</span>
-          <span class="wx-day-snow${zero ? ' zero' : ''}">${amount}</span>
-          <span class="wx-day-temp">${fmt(v.tmax, 0)}° / ${fmt(v.tmin, 0)}°</span>${past ? '<span class="wx-day-est">과거 모델 추정</span>' : ''}</button>`;
+          ${amounts}
+          <span class="wx-day-temp">${fmt(v.tmax, 0)}° / ${fmt(v.tmin, 0)}°</span>${past && !slots ? '<span class="wx-day-est">과거 모델 추정</span>' : ''}</button>`;
     };
     const dayValue = (date, past) => {
       const h = dayHours(date);
@@ -597,12 +631,10 @@
       }
       return {weather: classifyDay(date, amounts, h), tmax: tmax[i], tmin: tmin[i]};
     };
-    const cards = today ? [
+    return today ? [
       ...pastDates(today).map(date => card(date, dayValue(date, true), true)),
       ...forecastDates(today).map(date => card(date, dayValue(date, false), false))
     ] : [];
-    return `<section class="wx-section"><div class="wx-section-head wx-px"><div><span class="material-symbols-outlined" aria-hidden="true">calendar_month</span><span>일별 예보</span></div></div>
-      ${cards.length ? `<div class="wx-days">${cards.join('')}</div>` : '<p class="wx-empty wx-px">데이터 없음</p>'}</section>`;
   }
 
   // Selected daily date if it is one of the shown days (2 past days, today … +15), else today.
@@ -1024,6 +1056,7 @@
     const home = $('mobileHomeScreen');
     if (home) home.inert = false;
     $('homeWeatherCard')?.focus({preventScroll: true});
+    document.dispatchEvent(new Event('powderline:weather-closed')); // favourites popup returns to its weather tab
   }
   function openDetail() {
     if (isOpen() || pendingPops > 0) return;
@@ -1110,7 +1143,33 @@
     renderCard();
   }
 
-  window.PowderlineWeather = {setRegion, close: closeDetail, isOpen, diagnostics: () => [...diagnostics.values()]};
+  // Favourites popup: one region at one altitude, built by the detail page's own code from the same published file
+  // (load() cache; no weather API). point = 'base' | 'mid' | 'summit'; a centre-point region keeps its one point.
+  // Returns null without usable data. snow24 = the detail page's NEXT 24H value of that point.
+  async function favoriteDays(id, point) {
+    const json = await load(id);
+    if (!json) return null;
+    const saved = [data, detailPoint, selectedDate];
+    try {
+      data = json; selectedDate = null;
+      const pts = sliderPoints();
+      const pick = isCenterMode() ? pts[0] : pts.find(p => p.id === point) || null;
+      if (!pick) return {point: null, label: null, elevation: null, snow24: null, cards: []};
+      detailPoint = pick.id;
+      // Current = the home card's slot (next full hour); -48h / +48h = sums before / after the last full hour.
+      const slot = homeSlot(pick.id);
+      const w = slot ? classifyWeather({code: slot.code, snow: slot.snow, rain: slot.rain, isDay: isDayFrom(slot.sw)}, `fav|${id}|${pick.id}|${slot.time}`) : null;
+      const now = nowOf(pick.id), anchor = Number.isFinite(now) ? Math.floor(now / HOUR_MS) * HOUR_MS : NaN;
+      const sum = (name, from, to) => (Number.isFinite(anchor) ? windowSum(pick.id, name, anchor + from * HOUR_MS, anchor + to * HOUR_MS) : null);
+      const summary = {icon: w && w.kind !== 'missing' ? w.icon : null, temp: slot?.temp ?? null, wind: slot?.wind ?? null,
+        past: {snow: sum('snowfall', -48, 0), rain: sum('rain', -48, 0)}, next: {snow: sum('snowfall', 0, 48), rain: sum('rain', 0, 48)}};
+      return {point: pick.id, center: isCenterMode(), elevation: pick.elevation, snow24: snowPrevNext(pick.id)[1], summary, cards: dayCards({slots: true})};
+    } finally {
+      [data, detailPoint, selectedDate] = saved;
+    }
+  }
+
+  window.PowderlineWeather = {setRegion, favoriteDays, open: openDetail, close: closeDetail, isOpen, diagnostics: () => [...diagnostics.values()]};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

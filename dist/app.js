@@ -2577,6 +2577,7 @@ geolocateControl.on('error', (e) => {
     } catch { return []; }
   }
   function useLocalRoutes() {
+    window.PowderlineFavorites?.setAccount(state.session?.user?.id || '');
     const ownerId = state.session?.user?.id || '';
     const localRoutes = JSON.parse(localStorage.getItem('powderline.routes') || '[]')
       .filter(route => !route?.recordingOwnerId || route.recordingOwnerId === ownerId);
@@ -2592,6 +2593,7 @@ geolocateControl.on('error', (e) => {
     if (!supabaseClient || !state.session?.user) return;
     const client = supabaseClient;
     const userId = state.session.user.id;
+    window.PowderlineFavorites?.setAccount(userId);
     const { data, error } = await client
       .from('powderline_routes')
       .select('id,user_id,name,region,points,distance_km,created_at,updated_at')
@@ -3806,6 +3808,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       gpsRecording.initialized=false;
       if (event === 'SIGNED_OUT') {
         clearOfflineAccessGrant(previousUserId);
+        window.PowderlineFavorites?.forget(previousUserId);
         if (previousUserId) { try { localStorage.removeItem(CLOUD_ROUTES_CACHE_PREFIX + previousUserId); localStorage.removeItem(partySharedCacheKey(previousUserId)); } catch { } }
       }
       onlineAuthVerified=false;
@@ -7770,7 +7773,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   }
   async function finishOwnAccountDeletion(uid) {
     clearOfflineAccessGrant(uid);
-    for (const prefix of [GPS_RECORDING_STORAGE_PREFIX, GPS_PENDING_ROUTES_PREFIX, CLOUD_ROUTES_CACHE_PREFIX]) {
+    for (const prefix of [GPS_RECORDING_STORAGE_PREFIX, GPS_PENDING_ROUTES_PREFIX, CLOUD_ROUTES_CACHE_PREFIX, 'powderline.favorites.v1.']) {
       try { localStorage.removeItem(`${prefix}${uid}`); } catch { }
     }
     // A different account may have signed in while the request was in flight.
@@ -10956,7 +10959,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     }
   }
 
-  async function openOfflineHomeRegion() {
+  async function openOfflineHomeRegion(destinationView = 'ride') {
     if (offlineRegionOpenInProgress) return;
     if (!getOfflineMapTestPlugin() && isPwaBrowser()) { // browser PWA: stored region on the same main map
       const pwaRegionId = $('#homeRegionSelect')?.value || '';
@@ -10964,7 +10967,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         toast('선택 지역의 오프라인 다운로드를 먼저 완료해 주세요.');
         return;
       }
-      mobileHomeRideOn('ride', 'offline');
+      mobileHomeRideOn(destinationView, 'offline');
       return;
     }
     const regionId = $('#homeRegionSelect')?.value || '';
@@ -10989,7 +10992,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       if (embedded) {
         // Same downloaded region/tiles/ski data; the map is shown inside the main screen instead of the test screen.
         await withTimeout(showNativeRegion(regionId, payload), 25000, '오프라인 지도를 여는 시간이 초과되었습니다.');
-        mobileHomeRideOn('ride', 'offline');
+        mobileHomeRideOn(destinationView, 'offline');
       } else {
         toast('이 앱 버전에서는 오프라인 지도를 열 수 없습니다. 앱을 업데이트해 주세요.');
       }
@@ -11021,6 +11024,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (prevCourse && courses.some(({ i }) => String(i) === prevCourse)) courseSel.value = prevCourse;
     updateMobileHomeMeta();
     updateMobileHomeMapModeUi();
+    window.PowderlineFavorites?.render(); // star of the selected ski area
     // The download card is always visible: re-read the stored offline status whenever the selected ski area changes
     // (any map mode; existing status/download code, no mode is forced).
     if (region && renderMobileHome.offlineStatusRegion !== region) {
@@ -11132,7 +11136,49 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (homeScreen) homeScreen.hidden = true;
   }
 
+  // Favourite picked: same path as a manual pick in #homeRegionSelect (country, course reset, weather, offline card).
+  function selectHomeRegion(id) {
+    const regionSel = $('#homeRegionSelect');
+    if (!regionSel || ![...regionSel.options].some(o => o.value && o.value === id)) { toast('이 스키장을 선택할 수 없습니다.'); return false; }
+    regionSel.value = id;
+    saveLastRegion(id);
+    regionSel.dispatchEvent(new Event('change'));
+    return true;
+  }
+  // 지도 보기: the selected ski area on the map tab, in the current map mode (offline mode keeps the offline map).
+  function openHomeRegionMap() {
+    if (mobileHomeMapMode === 'offline') { void openOfflineHomeRegion('map'); return; }
+    void deactivateNativeMap();
+    deactivatePwaOffline();
+    mobileHomeRideOn('map', 'home');
+  }
+
+  // PC web: the sidebar region select is the selection; the map is already on screen.
+  const isPcWebLayout = () => document.body.dataset.pcWeb === 'true';
+  function selectPcRegion(id) {
+    const regionSel = $('#region');
+    if (!regionSel || ![...regionSel.options].some(o => o.value === id)) { toast('이 스키장을 선택할 수 없습니다.'); return false; }
+    regionSel.value = id;
+    saveLastRegion(id);
+    regionSel.dispatchEvent(new Event('change'));
+    return true;
+  }
+  // PC weather detail = the desktop weather modal (web-weather.js); closing it brings the favourites weather tab back.
+  const pcWeather = window.PowderlineWebWeather?.create({
+    trigger: $('#pcWeatherOpenBtn'),
+    getCurrentRegion: () => $('#region')?.value || '',
+    onClose: () => document.dispatchEvent(new Event('powderline:weather-closed'))
+  });
+
   function initMobileHomeInteractions() {
+    window.PowderlineFavorites?.init({
+      client: () => supabaseClient, country: regionCountry,
+      select: id => (isPcWebLayout() ? selectPcRegion(id) : selectHomeRegion(id)),
+      openMap: () => { if (!isPcWebLayout()) openHomeRegionMap(); },
+      openDetail: id => { if (!isPcWebLayout() || !pcWeather) return undefined; void pcWeather.open(id); return pcWeather.isOpen(); },
+      region: id => { const r = regions[id]; return r && !r.custom && r.isActive !== false ? r : null; }
+    });
+    window.PowderlineFavorites?.setAccount(state.session?.user?.id || '');
     $('#homeCountrySelect')?.addEventListener('change', onHomeCountryChange);
     $('#homeRegionSelect')?.addEventListener('change', event => {
       // Only user picks are remembered (offline auto-pick dispatches a synthetic change).
@@ -11207,6 +11253,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     $('#rideLocateBtn')?.addEventListener('click', () => triggerMyLocationGps({ center: true }));
     $('#rideInfoBtn')?.addEventListener('click', () => $('#mobileMapProfileToggle')?.click());
     $('#region')?.addEventListener('change', () => {
+      window.PowderlineFavorites?.render(); // PC sidebar star
       saveLastRegion($('#region').value);
       const regionSel = $('#homeRegionSelect');
       if (regionSel && regionSel.value !== $('#region').value && regions[$('#region').value] && !regions[$('#region').value].custom) { regionSel.value = $('#region').value; renderMobileHome(); }
@@ -14202,7 +14249,8 @@ async function startPartyMemberSelectedRideOn() {
       ['#routeFollowPromptModal', '#routeFollowLaterBtn'],
       ['#weatherDetailPage', '#weatherDetailBackBtn'],
       ['#partyMembersModal', '#partyMembersModalClose'],
-      ['#offlineAllRegionsModal', '#offlineAllCloseBtn']
+      ['#offlineAllRegionsModal', '#offlineAllCloseBtn'],
+      ['#favoritesModal', '#favoritesCloseBtn']
     ];
     for (const [modalId, closeId] of modalCloseControls) {
       if (clickVisibleControl(modalId, closeId)) return true;
@@ -14255,6 +14303,15 @@ async function startPartyMemberSelectedRideOn() {
       // Return to the screen that opened ride (home when started from home region/course selection); exit button only as fallback.
       // Back is navigation only: the Ride On session stays (only 라이딩 종료 / logout end it).
       if (!goBackInAppHistory(mobileView)) setMobileAppView('map');
+      return true;
+    }
+    // Map opened from the favourites popup (지도 보기): back to the home with the popup as it was.
+    if (mobileView === 'map' && window.PowderlineFavorites?.returnsFrom('map')) {
+      if (!goBackInAppHistory(mobileView) || document.body.dataset.mobileView !== 'home') {
+        state.backNavigating = true;
+        try { setMobileAppView('home'); } finally { state.backNavigating = false; }
+      }
+      window.PowderlineFavorites.resume();
       return true;
     }
     // Previous menu from the view history (no repeated ping-pong between the same screens).

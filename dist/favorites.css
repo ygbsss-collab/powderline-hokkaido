@@ -1,0 +1,136 @@
+/* Favourites (Stitch "POWDERLINE 즐겨찾기 UI 디자인"). Home: the list button is its own full-width row (32px) between the
+   ski area box and the course title; the map mode card gives back that height, so the home keeps its total height. */
+.fav-open-bar { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; height: 32px; min-height: 0; margin: 0; padding: 0 12px;
+  border: 1px solid #1b2e47; border-radius: 9999px; background: #0e1c30; color: #f1f5f9; font: 400 12px/16px 'Noto Sans KR', sans-serif; letter-spacing: 0; cursor: pointer; }
+.fav-open-bar:hover { border-color: #facc15; }
+.fav-open-bar .fav-star { color: #facc15; }
+.fav-open-bar .material-symbols-outlined { width: 1em; overflow: hidden; color: #8a9bb0; font-size: 14px; }
+.home-filter-grid .fav-select-wrap .home-select { padding-right: 88px; }
+.fav-box-star { position: absolute; top: 1px; bottom: 1px; right: 41px; display: flex; align-items: center; justify-content: center; width: 43px;
+  min-height: 0; margin: 0; padding: 0; border: 0; background: transparent; color: #facc15; cursor: pointer; }
+.fav-box-star:disabled { opacity: .4; cursor: default; }
+.fav-box-line { position: absolute; right: 40px; top: 50%; width: 1px; height: 20px; background: #1b2e47; transform: translateY(-50%); pointer-events: none; }
+.fav-open-bar:focus-visible, .fav-box-star:focus-visible { outline: 2px solid #facc15; }
+
+.fav-modal { position: fixed; inset: 0; z-index: 10040; display: flex; align-items: center; justify-content: center;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)); background: rgba(8, 16, 29, .8); }
+.fav-modal[hidden], .fav-modal [hidden] { display: none !important; }
+.fav-modal, .fav-modal button:not(.material-symbols-outlined) { font-family: 'Noto Sans KR', sans-serif; }
+.fav-modal button { min-height: 0; margin: 0; }
+.fav-dialog { display: flex; flex-direction: column; gap: 12px; width: min(448px, 100%); max-height: 100%; min-height: 0; padding: 16px;
+  border: 1px solid #1b2e47; border-radius: 20px; background: #0e1c30; color: #f1f5f9; }
+.fav-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; }
+.fav-head h1 { margin: 0; font-size: 16px; font-weight: 700; line-height: 22px; letter-spacing: -.2px; }
+.fav-close { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 9999px; background: transparent; color: #8a9bb0; cursor: pointer; }
+.fav-close .material-symbols-outlined { font-size: 20px; }
+.fav-tabs { flex: 0 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border: 1px solid #1b2e47; border-radius: 12px; background: #0b1626; }
+.fav-tabs button { padding: 8px 12px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: #8a9bb0; font-size: 12px; font-weight: 600; line-height: 16px; cursor: pointer; }
+.fav-tabs button[aria-selected="true"] { border-color: #1ca3de; background: #0b293f; color: #f1f5f9; }
+.fav-panel { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* Weather tab: title, tabs and altitude stay put; only the list below the altitude scrolls. */
+.fav-panel-weather { display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.fav-panel-weather .fav-wx-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.fav-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.fav-row { display: flex; align-items: center; gap: 4px; padding: 12px; border: 1px solid #1b2e47; border-radius: 12px; background: #0b1626; }
+.fav-row.fav-current, .fav-wx.fav-current { border-color: #1ca3de; background: #0b293f; }
+.fav-pick { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; }
+.fav-country { flex: 0 0 auto; color: #8a9bb0; font-size: 12px; font-weight: 600; line-height: 16px; }
+.fav-current .fav-country { color: #89ceff; }
+.fav-name { min-width: 0; overflow: hidden; color: #f1f5f9; font-size: 14px; font-weight: 600; line-height: 20px; letter-spacing: -.1px; text-overflow: ellipsis; white-space: nowrap; }
+.fav-map { flex: 0 0 auto; padding: 4px 8px; border: 1px solid #0277b5; border-radius: 8px; background: #0b293f; color: #89ceff; font-size: 12px; font-weight: 600; line-height: 16px; cursor: pointer; }
+.fav-current .fav-map { border-color: #1ca3de; background: #0e1c30; color: #1ca3de; }
+.fav-toggle { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; background: transparent; color: #facc15; cursor: pointer; }
+.fav-wx { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px solid #1b2e47; border-radius: 12px; background: #0b1626; }
+.fav-wx-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fav-wx-head > span { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.fav-detail { flex: 0 0 auto; height: 24px; padding: 0 4px; border: 1px solid #1b2e47; border-radius: 8px; background: #0e1c30; color: #8a9bb0; font-size: 12px; font-weight: 400; line-height: 16px; cursor: pointer; }
+.fav-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px 16px; text-align: center; }
+.fav-empty .fav-star { color: #facc15; }
+.fav-empty h2 { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; letter-spacing: -.1px; }
+.fav-empty p { max-width: 320px; margin: 0; color: #8a9bb0; font-size: 12px; line-height: 16px; }
+
+/* Map mode card: tighter padding / gaps (font and icon sizes unchanged) = the height of the list button row. */
+@media (max-width: 768px) {
+  #mobileHomeScreen .home-map-mode-selector { gap: 1px; padding: 4px 8px; }
+  #mobileHomeScreen .home-map-mode-option { min-height: 36px; padding: 2px 8px; }
+  #mobileHomeScreen .home-offline-regions-heading { margin-bottom: 4px; }
+  #mobileHomeScreen .home-offline-region-list { gap: 4px; }
+  #mobileHomeScreen .home-offline-region-empty { margin: 2px 0; }
+  #mobileHomeScreen .home-offline-region-item { min-height: 44px; padding: 5px 10px; }
+  #mobileHomeScreen .home-offline-all-btn { min-height: 28px; margin-top: 3px; padding-top: 2px; padding-bottom: 2px; }
+}
+
+/* Weather tab: the detail page's day cards (weather.css) with its colour tokens. */
+.fav-panel-weather {
+  --wx-primary: #8ed5ff; --wx-primary-container: #38bdf8; --wx-on-primary-container: #004965;
+  --wx-surface-low: #181c21; --wx-surface-container: #1c2025; --wx-on-surface: #e0e2ea; --wx-on-surface-variant: #bdc8d1;
+  --wx-outline: #87929a; --wx-outline-variant: #3e484f; --wx-mono: 'JetBrains Mono', monospace; --wx-sans: 'Inter', 'Noto Sans KR', sans-serif;
+}
+.fav-alt { flex: 0 0 auto; padding: 2px 12px 0; border: 1px solid #1b2e47; border-radius: 12px; background: #0b1626; }
+.fav-alt-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0; color: #8a9bb0; font-size: 12px; font-weight: 600; line-height: 16px; }
+.fav-alt-head b { color: #1ca3de; font: inherit; }
+.fav-wx-list { display: flex; flex-direction: column; gap: 8px; }
+.fav-wx-head > span { flex-wrap: wrap; row-gap: 0; }
+.fav-wx-alt { color: #1ca3de; font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; }
+.fav-wx .wx-days { margin: 0 -12px; padding: 2px 12px; scroll-padding-inline: 12px; }
+.fav-wx .wx-day { cursor: default; }
+.fav-wx-empty { margin: 4px 0; color: #87929a; font-size: 12px; }
+/* Amounts: snow = cyan (as before), rain = red, 0 and no data (--) = grey. */
+.fav-panel-weather .wx-day-snow.rain, .fav-panel-weather .wx-day-rain { color: #FF6464; }
+.fav-panel-weather .wx-day-snow.zero, .fav-panel-weather .wx-day-snow.none { color: var(--wx-outline); }
+
+/* Weather tab, compact (favourites only; the detail page keeps its cards): no weather icon, tight card and row padding. */
+.fav-panel-weather .fav-wx-list { gap: 6px; }
+.fav-panel-weather .fav-wx { gap: 2px; padding: 6px 10px; }
+.fav-panel-weather .fav-wx .wx-days { margin: 0 -10px; padding: 0 10px; scroll-padding-inline: 10px; }
+/* Day cards: icon 60 %, text 85 % of the detail page, tight padding / line height (favourites only). */
+/* One card size everywhere: every line has a fixed height and is always present (empty amounts show "--"). */
+.fav-panel-weather .wx-day { gap: 0; padding: 3px 2px; line-height: 1.15; }
+.fav-panel-weather .wx-day > * { flex: 0 0 auto; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fav-panel-weather .wx-day-head { height: 10px; }
+.fav-panel-weather .wx-day-icon { height: 14px; }
+.fav-panel-weather .wx-day-snow { display: block; height: 15px; }
+.fav-panel-weather .wx-day-rain { display: block; height: 11px; margin: 0; }
+.fav-panel-weather .wx-day-temp { height: 10px; }
+.fav-panel-weather .wx-day-rain.zero, .fav-panel-weather .wx-day-rain.none { color: var(--wx-outline); }
+.fav-panel-weather .wx-day-icon { font-size: 13.2px; line-height: 1; }
+.fav-panel-weather .wx-day-head > span:first-child { font-size: calc(clamp(8.5px, 2.4vw, 10px) * .85); line-height: 1.15; }
+.fav-panel-weather .wx-day-snow { font-size: calc(clamp(13px, 3.9vw, 16px) * .85); line-height: 1.15; }
+.fav-panel-weather .wx-day-rain { font-size: calc(clamp(9.5px, 2.7vw, 11px) * .85); line-height: 1.15; }
+.fav-panel-weather .wx-day-temp { font-size: calc(clamp(9px, 2.6vw, 10px) * .85); line-height: 1.15; }
+.fav-panel-weather .wx-day-est { line-height: 1.15; }
+
+/* ---- PC web: sidebar star + list button (lime theme) and a wide centred popup ---- */
+.fav-region-wrap { position: relative; }
+body:not([data-pc-web="true"]) .fav-pc-only { display: none !important; }
+body[data-mobile-tab="routes"] .controls > .fav-region-wrap { display: none; } /* as .controls > #region before */
+body[data-pc-web="true"] .fav-region-wrap #region { padding-right: 76px; }
+body[data-pc-web="true"] .fav-region-wrap .fav-box-star { right: 33px; width: 38px; color: var(--accent, #d8ff43); }
+body[data-pc-web="true"] .fav-region-wrap .fav-box-line { right: 32px; background: var(--line, #1b2e47); }
+body[data-pc-web="true"] .fav-pc-open { margin: 8px 0 4px; border-color: var(--line, #1b2e47); background: var(--pc-card, #262a30); color: var(--ink, #f1f5f9); }
+body[data-pc-web="true"] .fav-pc-open:hover { border-color: var(--accent, #d8ff43); }
+body[data-pc-web="true"] .fav-pc-open .fav-star { color: var(--accent, #d8ff43); }
+body[data-pc-web="true"] .fav-box-star:focus-visible, body[data-pc-web="true"] .fav-pc-open:focus-visible { outline-color: var(--accent, #d8ff43); }
+body[data-pc-web="true"] .pc-header-weather-btn { border-color: var(--accent, #d8ff43); background: var(--accent, #d8ff43); color: var(--pc-on-accent, #101419); }
+body[data-pc-web="true"] .pc-header-weather-btn:hover { background: #c6ec2f; }
+body[data-pc-web="true"] .fav-modal { padding: 4vh 3vw; }
+body[data-pc-web="true"] .fav-dialog { width: min(1240px, 100%); height: min(860px, 100%); }
+body[data-pc-web="true"] .fav-panel { flex: 1 1 auto; }
+body[data-pc-web="true"] .fav-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+body[data-pc-web="true"] .fav-panel-weather .wx-days { scroll-snap-type: none; }
+body[data-pc-web="true"] .fav-panel-weather .wx-day { flex: 0 0 86px; }
+
+/* PC: shared horizontal scrollbar for every region's day strip, fixed under the list (outside its vertical scroll). */
+.fav-wx-hbar { flex: 0 0 auto; overflow-x: auto; overflow-y: hidden; height: 14px; scrollbar-color: #3e484f transparent; }
+.fav-wx-hbar > div { height: 1px; }
+
+/* Resorts list: name left, 지도 보기 right; below, three equal cells with fixed lines (same card size with or without data). */
+.fav-row { flex-wrap: wrap; row-gap: 4px; padding: 8px 10px; }
+.fav-cells2 { flex: 1 0 100%; order: 3; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.fav-cell2 { display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 2px 2px 3px; border-radius: 8px; background: #0e1c30; }
+.fav-k { height: 14px; color: #8a9bb0; font-size: 11px; line-height: 14px; white-space: nowrap; }
+.fav-v { display: inline-flex; align-items: center; justify-content: center; gap: 1px; max-width: 100%; height: 16px; overflow: hidden; color: #f1f5f9; font-size: 12px; line-height: 16px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fav-v .material-symbols-outlined { flex: 0 0 auto; font-size: 13px; color: inherit; }
+.fav-v.snow { color: #5eead4; }
+.fav-v.rain { color: #FF6464; }
+.fav-v.none { color: #8a9bb0; }
