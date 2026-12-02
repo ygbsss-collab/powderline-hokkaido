@@ -63,6 +63,8 @@
     id = id || '';
     if (id !== userId) { userId = id; records = id ? read(id) : []; serverMissing = false; render(); }
     if (id) void sync();
+    root.PowderlinePowderAlerts?.setAccount(id, () => hooks?.client?.()); // powder alert settings follow the same account
+    if (id && pendingAlert) setTimeout(runPendingAlert, 0);
   }
   // Signed out: synced records leave the device; unsynced changes stay under their account and are sent at its next login.
   function forget(id) {
@@ -71,6 +73,7 @@
     if (left.length) save(id, left);
     else { try { root.localStorage.removeItem(PREFIX + id); } catch { /* storage unavailable */ } }
     if (id === userId) { userId = ''; records = []; render(); }
+    root.PowderlinePowderAlerts?.forget(id);
   }
   async function syncOnce() {
     const client = hooks?.client?.(), id = userId;
@@ -128,10 +131,98 @@
       + `<span class="fav-v${fin(s?.wind) ? '' : ' none'}">${icon('air')}${fin(s?.wind) ? `${s.wind.toFixed(1)}m/s` : '-'}</span></span>`;
     return `<span class="fav-cells2">${now}${windowCell('과거 2일', s?.past)}${windowCell('향후 2일', s?.next)}</span>`;
   }
+  // Powder alert (파우더 알림): bell right of 지도 보기 (yellow = on, grey = off); the bell opens the setting under the card,
+  // one card at a time. Settings: PowderlinePowderAlerts (account + region, synced); the check runs on the server.
+  let alertOpen = '';
+  const alerts = () => root.PowderlinePowderAlerts;
+  function bellHtml(id) {
+    const a = alerts()?.get(id), on = Boolean(a?.enabled), open = alertOpen === id;
+    return `<button type="button" class="fav-bell${on ? ' on' : ''}" data-fav-bell="${esc(id)}" aria-expanded="${open}" aria-label="파우더 알림 ${on ? '켜짐' : '꺼짐'} · 설정">`
+      + `<span class="material-symbols-outlined${on ? ' fill' : ''}" aria-hidden="true">${on ? 'notifications_active' : 'notifications'}</span></button>`;
+  }
+  function alertPanelHtml(id) {
+    if (alertOpen !== id || !alerts()) return '';
+    const a = alerts().get(id), dis = a.enabled ? '' : ' disabled';
+    const chips = (list, value, attr, unit) => list.map(v => `<button type="button" class="fav-chip${v === value ? ' on' : ''}" data-${attr}="${v}" aria-pressed="${v === value}"${dis}>${v}${unit}</button>`).join('');
+    return `<div class="fav-alert" data-fav-alert-for="${esc(id)}">
+        <label class="fav-alert-row fav-alert-switch"><span>파우더 알림</span><input type="checkbox" data-fav-alert-toggle${a.enabled ? ' checked' : ''}${alerts().signedIn() ? '' : ' disabled'}><i aria-hidden="true"></i></label>
+        <div class="fav-alert-row"><span class="fav-alert-k">강설량</span><span class="fav-chips">${chips(alerts().THRESHOLDS, a.threshold_cm, 'fav-alert-th', 'cm')}</span></div>
+        <div class="fav-alert-row"><span class="fav-alert-k">예보 범위</span><span class="fav-chips">${chips(alerts().WINDOWS, a.window_hours, 'fav-alert-win', '시간')}</span></div>
+        <p class="fav-alert-note">${a.enabled ? `향후 ${a.window_hours}시간 예상 강설 ${a.threshold_cm}cm 이상이면 알림` : '알림이 꺼져 있습니다.'}${a.pending ? ' · 동기화 대기' : ''}</p>
+        ${a.enabled && deliveryNote ? `<p class="fav-alert-note fav-alert-warn">${esc(deliveryNote)}</p>` : ''}</div>`;
+  }
+  // Can this device receive the alert? Asked when the switch is turned on (a user tap: the permission prompt may show).
+  // Android app: native FCM permission. Mobile PWA: Web Push (VAPID). PC web: settings only, never a prompt / token.
+  let deliveryNote = '';
+  const WEB_NOTES = {
+    pc: 'PC에서는 알림 설정만 저장·동기화됩니다. 알림은 Android 앱 또는 모바일 홈 화면 앱에서 받습니다.',
+    ios_home_screen: 'iPhone은 Safari에서 홈 화면에 추가한 앱에서만 알림을 받을 수 있습니다.',
+    unsupported: '이 브라우저는 웹 푸시 알림을 지원하지 않습니다.',
+    not_configured: '모바일 웹 알림은 아직 준비 중입니다. Android 앱에서 알림을 받을 수 있습니다.',
+    denied: '알림이 차단되어 있습니다. 브라우저(사이트) 설정에서 알림을 허용해 주세요.',
+    permission_required: '알림 권한이 허용되지 않아 알림을 받을 수 없습니다.',
+    registration_error: '알림 수신 등록에 실패했습니다. 잠시 후 다시 시도해 주세요.'
+  };
+  async function ensureDelivery() {
+    const nativePush = root.PowderlinePushNotifications, webPush = root.PowderlineWebPush;
+    let note = '';
+    try {
+      if (nativePush?.getState?.().available) {
+        const st = await nativePush.requestPermissionAndRegister();
+        if (st?.permission && st.permission !== 'granted') note = '휴대폰 설정 > 앱 > POWDERLINE > 알림에서 알림을 허용해야 받을 수 있습니다.';
+      } else if (webPush) {
+        const support = webPush.support();
+        if (support === 'ok') { const st = await webPush.enable(); note = st.status === 'registered' ? '' : (WEB_NOTES[st.status] || ''); }
+        else if (support !== 'native') note = WEB_NOTES[support] || '';
+      } else {
+        note = WEB_NOTES.pc;
+      }
+    } catch { note = WEB_NOTES.registration_error; }
+    deliveryNote = note;
+    refreshAlertUi();
+  }
+
+  // Notification tap (Android system notification / in-app banner / PWA service worker, real and [TEST] alerts alike):
+  // always the favourites weather tab. Kept until the app has finished loading and the account is signed in
+  // (cold start: intro / login screen first), then opened once.
+  let pendingAlert = false, readyWatch = null;
+  function openFromAlert() {
+    pendingAlert = true;
+    runPendingAlert();
+    return true;
+  }
+  // Signed-in app on screen: account known and no intro / login screen (app.js sets body[data-mobile-auth] meanwhile).
+  const appReady = () => Boolean(hooks && userId && !root.document.body?.dataset.mobileAuth);
+  function runPendingAlert() {
+    if (!pendingAlert) return;
+    if (!appReady()) {
+      readyWatch ||= new MutationObserver(() => runPendingAlert());
+      readyWatch.observe(root.document.body, {attributes: true, attributeFilter: ['data-mobile-auth']});
+      return; // setAccount / init / the login screen closing call again
+    }
+    pendingAlert = false;
+    readyWatch?.disconnect(); readyWatch = null;
+    returnTo = keep = null;              // no "back to the popup" from an earlier map / detail visit
+    root.PowderlineWeather?.close?.();   // a weather detail left open is closed first
+    close();
+    open('weather');
+  }
+  // Only the touched card changes (the list keeps its order and scroll).
+  function refreshAlertUi() {
+    const list = el('favPanelResorts');
+    if (!list) return;
+    list.querySelectorAll('.fav-row').forEach(li => {
+      const id = li.querySelector('[data-fav-map]')?.dataset.favMap;
+      if (!id) return;
+      li.querySelector('.fav-bell')?.replaceWith(Object.assign(root.document.createElement('template'), {innerHTML: bellHtml(id)}).content.firstChild);
+      li.querySelector('.fav-alert')?.remove();
+      if (alertOpen === id) li.insertAdjacentHTML('beforeend', alertPanelHtml(id));
+    });
+  }
   function resortHtml(r) {
     const id = r.id, name = esc(hooks.region(id).label);
     return `<li class="fav-row${current('resorts', id)}"><span class="fav-pick"><span class="fav-name">${name}</span></span>
-      <button type="button" class="fav-map" data-fav-map="${esc(id)}">지도 보기</button>${cellsHtml(r.summary)}</li>`;
+      <button type="button" class="fav-map" data-fav-map="${esc(id)}">지도 보기</button>${bellHtml(id)}${cellsHtml(r.summary)}${alertPanelHtml(id)}</li>`;
   }
   // Rows of both tabs: day cards + summary at one altitude, with the score.
   const loadRows = (ids, point) => Promise.all(ids.map(async id => {
@@ -246,15 +337,16 @@
     alt = next;
     void renderWeather(shown());
   }
-  function open() {
+  function open(startTab) {
     const modal = el('favoritesModal');
     if (!modal || !modal.hidden) return;
-    if (returnTo) { resume(); return; } // PC: back from the map (지도 보기) through the list button
-    tab = 'resorts';
+    if (returnTo && !startTab) { resume(); return; } // PC: back from the map (지도 보기) through the list button
+    tab = startTab === 'weather' ? 'weather' : 'resorts';
     alt = 'summit';
     daysScroll = null;
     marked = {resorts: '', weather: ''};
     returnTo = keep = null;
+    alertOpen = '';
     modal.hidden = false;
     renderModal();
     el('favoritesCloseBtn')?.focus({preventScroll: true});
@@ -271,6 +363,15 @@
   function onClick(event) {
     const t = event.target;
     if (t === el('favoritesModal') || t.closest('#favoritesCloseBtn')) { close(); return; }
+    const a = t.closest('[data-fav-bell],[data-fav-alert-th],[data-fav-alert-win]')?.dataset;
+    if (a) {
+      if (a.favBell) alertOpen = alertOpen === a.favBell ? '' : a.favBell;
+      const id = t.closest('[data-fav-alert-for]')?.dataset.favAlertFor;
+      if (id && a.favAlertTh) alerts()?.set(id, {threshold_cm: Number(a.favAlertTh)});
+      if (id && a.favAlertWin) alerts()?.set(id, {window_hours: Number(a.favAlertWin)});
+      refreshAlertUi();
+      return;
+    }
     const d = t.closest('[data-fav-tab],[data-fav-map],[data-fav-remove],[data-fav-detail]')?.dataset;
     if (!d) return;
     if (d.favTab) { tab = d.favTab; renderModal(); return; }
@@ -308,6 +409,12 @@
     });
     el('favoritesModal')?.addEventListener('click', onClick);
     el('favoritesModal')?.addEventListener('input', onAltInput);
+    el('favoritesModal')?.addEventListener('change', e => {
+      const box = e.target.closest?.('[data-fav-alert-toggle]'), id = box?.closest('[data-fav-alert-for]')?.dataset.favAlertFor;
+      if (id && alerts()?.set(id, {enabled: box.checked}) === false) { box.checked = !box.checked; return; }
+      if (id && box.checked) void ensureDelivery();
+    });
+    alerts()?.onChange(() => { if (isOpen() && tab === 'resorts') refreshAlertUi(); });
     doc.addEventListener('keydown', e => { if (e.key === 'Escape' && isOpen()) close(); });
     // Weather detail closed (back button / gesture / ESC): back to the weather tab. Deferred so the same ESC / back
     // event does not also close the popup again.
@@ -316,10 +423,11 @@
     new MutationObserver(() => { if (returnTo === 'map' && doc.body.dataset.mobileView !== 'map') returnTo = keep = null; })
       .observe(doc.body, {attributes: true, attributeFilter: ['data-mobile-view']});
     root.addEventListener('online', () => void sync());
+    if (pendingAlert) setTimeout(runPendingAlert, 0);
     doc.addEventListener('visibilitychange', () => { if (doc.visibilityState === 'visible') void sync(); });
     render();
   }
 
-  root.PowderlineFavorites = {init, setAccount, forget, render, close, resume, returnsFrom, isFavorite, setFavorite, sync,
+  root.PowderlineFavorites = {init, setAccount, forget, render, close, resume, returnsFrom, isFavorite, setFavorite, sync, openFromAlert,
     list: () => favoriteIds(records), _test: {merge, favoriteIds, byScore, score, setHooks: h => { hooks = h; }, records: () => records}};
 })(typeof window !== 'undefined' ? window : globalThis);

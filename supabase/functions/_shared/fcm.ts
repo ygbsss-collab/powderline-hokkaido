@@ -77,11 +77,15 @@ export function sendFcmMessage(
   title: string,
   body: string,
   data: Record<string, string>,
-  options: { dataOnly?: boolean } = {},
+  options: { dataOnly?: boolean; tag?: string } = {},
 ): Promise<Response> {
+  // tag (optional, powder alerts): Android replaces a notification with the same tag instead of showing it twice.
+  const android: Record<string, unknown> = options.tag && !options.dataOnly
+    ? { priority: 'high', notification: { tag: options.tag } }
+    : { priority: 'high' }
   const message: Record<string, unknown> = options.dataOnly
-    ? { token, data: { ...data, title, body }, android: { priority: 'high' } }
-    : { token, notification: { title, body }, data, android: { priority: 'high' } }
+    ? { token, data: { ...data, title, body }, android }
+    : { token, notification: { title, body }, data, android }
   return fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`, {
     method: 'POST',
     headers: {

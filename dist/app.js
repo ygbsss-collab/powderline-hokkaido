@@ -453,7 +453,7 @@
     fcmTokenRuntime.syncing = true;
     try {
       const { data, error } = await client.functions.invoke('register-push-token', {
-        body: { token: fcmTokenRuntime.token, platform: window.Capacitor?.getPlatform?.() || 'web' }
+        body: { token: fcmTokenRuntime.token, platform: window.Capacitor?.getPlatform?.() || 'web', deviceKey: pushDeviceKey() }
       });
       if (client !== supabaseClient || state.session?.user?.id !== userId) return false;
       if (error || data?.ok !== true) throw error || new Error(data?.error || 'Push token registration failed');
@@ -467,6 +467,30 @@
     } finally {
       fcmTokenRuntime.syncing = false;
     }
+  }
+  // Random key per app install: a new token of the same install replaces the old one on the server (no duplicates).
+  function pushDeviceKey() {
+    try {
+      let key = localStorage.getItem('powderline.push.deviceKey');
+      if (!/^[A-Za-z0-9_-]{16,64}$/.test(key || '')) {
+        key = (crypto.randomUUID?.() || `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, '');
+        localStorage.setItem('powderline.push.deviceKey', key);
+      }
+      return key;
+    } catch { return undefined; }
+  }
+  // Logout: this device stops receiving the account's notifications (server row disabled) before the session ends.
+  // A later login registers the token again for whoever signs in (a different account takes the token over).
+  async function releasePushRegistration() {
+    const client = supabaseClient, token = fcmTokenRuntime.token;
+    fcmTokenRuntime.syncedUserId = ''; fcmTokenRuntime.syncedToken = '';
+    if (!client || !token || !state.session?.user?.id || navigator.onLine === false) return;
+    try {
+      await Promise.race([
+        client.functions.invoke('register-push-token', { body: { action: 'unregister', token, platform: window.Capacitor?.getPlatform?.() || 'web' } }),
+        new Promise(resolve => setTimeout(resolve, 3000))
+      ]);
+    } catch (error) { console.warn('Push token release failed:', error?.message || error); }
   }
   function syncCurrentFcmToken() {
     const token = window.PowderlinePushNotifications?.getState?.().token;
@@ -483,6 +507,8 @@
       pushPermissionCheckedFor = userId;
       void push.requestPermissionAndRegister().then(() => syncCurrentFcmToken());
     }
+    // Mobile PWA: only when notifications were already allowed (the prompt itself comes from the alert switch).
+    if (userId && window.PowderlineWebPush?.support?.() === 'ok') void window.PowderlineWebPush.refresh();
     return syncCurrentFcmToken();
   }
   window.addEventListener('powderline:push-permission-required', event => {
@@ -496,7 +522,22 @@
   window.addEventListener('powderline:push-action', event => {
     const data = event?.detail?.action?.notification?.data;
     if (data?.type === 'party_sos') void openPartySosFromPush(data);
+    if (data?.type === 'powder_alert') window.PowderlineFavorites?.openFromAlert(data.regions);
   });
+  // Mobile PWA: tap on a Web Push notification (service worker message), or the app opened by that tap (?powder_alert=).
+  navigator.serviceWorker?.addEventListener?.('message', event => {
+    const data = event?.data?.type === 'powderline:notification-click' ? event.data.data : null;
+    if (data?.type === 'powder_alert') window.PowderlineFavorites?.openFromAlert(data.regions);
+  });
+  try {
+    const startUrl = new URL(location.href);
+    if (startUrl.searchParams.has('powder_alert')) {
+      const regionsFromPush = startUrl.searchParams.get('powder_alert') || '';
+      startUrl.searchParams.delete('powder_alert');
+      history.replaceState(history.state, '', startUrl.pathname + startUrl.search + startUrl.hash);
+      setTimeout(() => window.PowderlineFavorites?.openFromAlert(regionsFromPush), 0);
+    }
+  } catch { /* URL API unavailable */ }
   // Foreground pushes (incl. SOS) are shown as banners by push-notifications.js; a banner tap re-emits
   // 'powderline:push-action', handled above with the same navigation as a system-notification tap.
   let gpxFileSaverPlugin = null; // cache for getGpxFileSaverPlugin(); declared early to avoid a TDZ error
@@ -3807,6 +3848,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       resetGpsRecordingState();
       gpsRecording.initialized=false;
       if (event === 'SIGNED_OUT') {
+        fcmTokenRuntime.syncedUserId = ''; fcmTokenRuntime.syncedToken = ''; // the next login registers this device again
         clearOfflineAccessGrant(previousUserId);
         window.PowderlineFavorites?.forget(previousUserId);
         if (previousUserId) { try { localStorage.removeItem(CLOUD_ROUTES_CACHE_PREFIX + previousUserId); localStorage.removeItem(partySharedCacheKey(previousUserId)); } catch { } }
@@ -4065,8 +4107,76 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     map.addLayer({ id: 'gps-recording-glow', type: 'line', source: 'gps-recording-route', paint: { 'line-color': '#38bdf8', 'line-width': 9, 'line-opacity': 0.25, 'line-blur': 2 } });
     map.addLayer({ id: 'gps-recording-line', type: 'line', source: 'gps-recording-route', paint: { 'line-color': '#38bdf8', 'line-width': 4, 'line-opacity': 1 } });
   }
+  const MAP_LAYER_PREFS_KEY = 'powderline.mapLayers.v1';
+  const MAP_LAYER_TOGGLES = [{ key: 'lifts', id: '#liftsToggle', label: '리프트' }, { key: 'runs', id: '#runsToggle', label: '슬로프' }, { key: 'gpx', id: '#gpxToggle', label: '내 경로' }];
+  const TERRAIN_MODES = [{ key: 'slope', id: '#slopeToggle', label: '경사도' }, { key: 'aspect', id: '#aspectToggle', label: '사면 방향' }];
+  // Terrain analysis (경사도 / 사면 방향 colour) on the online map only; the PWA offline style and the Android native map are a later step.
+  var terrainAnalysis = window.PowderlineTerrain ? window.PowderlineTerrain.create(map, {
+    isAvailable: () => !pwaOffline.active,
+    getStyleKey: () => mapStyleRequest?.style || state.mapStyle, // arrow colours per base map (style.load runs before the request is confirmed)
+    getRegion: () => {
+      const id = $('#region')?.value, r = regions[id];
+      if (!r) return null;
+      const b = r.bbox || [r.center[0] - 0.06, r.center[1] - 0.045, r.center[0] + 0.06, r.center[1] + 0.045];
+      const px = (b[2] - b[0]) * 0.1, py = (b[3] - b[1]) * 0.1; // small margin around the ski area
+      return { id, bbox: [b[0] - px, b[1] - py, b[2] + px, b[3] + py] };
+    }
+  }) : null;
+  function refreshTerrainAnalysis() { if (terrainAnalysis) void terrainAnalysis.refresh(); }
+  // 경사도와 사면 방향은 상호 배타적으로 표시한다.
+  function currentTerrainLayers() { const on = {}; TERRAIN_MODES.forEach(m => { on[m.key] = Boolean($(m.id)?.checked); }); return on; }
+  function saveMapLayerPrefs() {
+    const prefs = { ...currentTerrainLayers() };
+    MAP_LAYER_TOGGLES.forEach(l => { prefs[l.key] = Boolean($(l.id)?.checked); });
+    try { localStorage.setItem(MAP_LAYER_PREFS_KEY, JSON.stringify(prefs)); } catch { /* private mode: session only */ }
+  }
+  function setMapLayerToggle(key, on) {
+    const box = $(MAP_LAYER_TOGGLES.find(l => l.key === key)?.id);
+    if (!box || box.checked === on) return;
+    box.checked = on;
+    box.dispatchEvent(new Event('change')); // existing visibility handler + save
+  }
+  function setTerrainLayer(key, on) {
+    const box = $(TERRAIN_MODES.find(m => m.key === key)?.id);
+    if (box) box.checked = on;
+    if (on) TERRAIN_MODES.forEach(m => {
+      if (m.key === key) return;
+      const other = $(m.id);
+      if (other) other.checked = false;
+    });
+    syncLayerMenu();
+    saveMapLayerPrefs();
+    if (terrainAnalysis) void terrainAnalysis.setLayers(currentTerrainLayers());
+  }
+  function restoreMapLayerPrefs() {
+    let prefs = null;
+    try { prefs = JSON.parse(localStorage.getItem(MAP_LAYER_PREFS_KEY) || 'null'); } catch { prefs = null; }
+    MAP_LAYER_TOGGLES.forEach(l => { const box = $(l.id); if (box && typeof prefs?.[l.key] === 'boolean') box.checked = prefs[l.key]; });
+    restoreLayerVisibility();
+    // Older saves kept one mode in prefs.terrain ('slope' | 'aspect').
+    TERRAIN_MODES.forEach(m => { const box = $(m.id); if (box) box.checked = typeof prefs?.[m.key] === 'boolean' ? prefs[m.key] : prefs?.terrain === m.key; });
+    const restoredTerrainModes = TERRAIN_MODES.filter(m => $(m.id)?.checked);
+    if (restoredTerrainModes.length > 1) {
+      const keep = TERRAIN_MODES.some(m => m.key === prefs?.terrain) ? prefs.terrain : 'slope';
+      TERRAIN_MODES.forEach(m => { const box = $(m.id); if (box) box.checked = m.key === keep; });
+      saveMapLayerPrefs();
+    }
+    syncLayerMenu();
+    if (terrainAnalysis) void terrainAnalysis.setLayers(currentTerrainLayers());
+  }
+  function syncLayerMenu() {
+    const pop = document.getElementById('mapStylePopover');
+    if (!pop) return;
+    // The Android native (offline) map has its own layers: only the style list is shown there, as before.
+    const native = nativeMapOnScreen();
+    pop.querySelector('[data-layer-group="map"]')?.toggleAttribute('hidden', native);
+    pop.querySelector('[data-layer-group="terrain"]')?.toggleAttribute('hidden', native || pwaOffline.active);
+    pop.querySelectorAll('[data-layer-toggle]').forEach(box => { box.checked = Boolean($(MAP_LAYER_TOGGLES.find(l => l.key === box.dataset.layerToggle)?.id)?.checked); });
+    const on = currentTerrainLayers();
+    pop.querySelectorAll('[data-terrain-mode]').forEach(box => { box.checked = Boolean(on[box.dataset.terrainMode]); });
+  }
   function restoreLayerVisibility() { setLayerVisibility(['ski-lifts-line', 'ski-lifts-label', 'ski-lifts', 'ski-lift-terminals'], $('#liftsToggle').checked); setLayerVisibility(['ski-runs'], $('#runsToggle').checked); setLayerVisibility(['route-glow', 'route-line', 'route-points', 'route-midpoints', 'route-endpoints-dot', 'route-endpoints-label'], $('#gpxToggle').checked) }
-  map.on('style.load', () => { if (!hasMapboxToken && !pwaOffline.active) { $('#mapStatus').textContent = t('mapStatusNeedToken'); return } $('#mapStatus').textContent = t('mapStatusLoading'); setTerrain(); addSkiLayers(); addRouteLayers(); loadSkiData($('#region').value); render(); restoreLayerVisibility() });
+  map.on('style.load', () => { if (!hasMapboxToken && !pwaOffline.active) { $('#mapStatus').textContent = t('mapStatusNeedToken'); return } $('#mapStatus').textContent = t('mapStatusLoading'); setTerrain(); addSkiLayers(); addRouteLayers(); loadSkiData($('#region').value); render(); restoreLayerVisibility(); refreshTerrainAnalysis() });
   map.on('sourcedata', e => { if (e.sourceId === 'mapbox-dem' && e.isSourceLoaded) { $('#mapStatus').textContent = t('mapStatusReady'); if (profile.pending) scheduleProfile(80) } });
   map.on('idle', () => { if (profile.pending) scheduleProfile(0) });
   // Ride On 3D check (console only): route source/layers/data after a tilt, to confirm the 3D-route cause on a device.
@@ -4186,6 +4296,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       item.classList.toggle('is-current', on);
       item.setAttribute('aria-checked', String(on));
     });
+    syncLayerMenu();
   }
   // Small vertical popover next to the button that opened it (no modal / sheet).
   let mapStylePopoverAnchor = null;
@@ -4204,7 +4315,16 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     pop.setAttribute('role', 'menu');
     pop.hidden = true;
     pop.innerHTML = ['satellite', 'topo', 'winter'].map(key =>
-      `<button type="button" role="menuitemradio" data-map-style="${key}" aria-checked="false"><span class="map-style-check" aria-hidden="true">✓</span>${mapStyleLabel(key)}</button>`).join('');
+      `<button type="button" role="menuitemradio" data-map-style="${key}" aria-checked="false"><span class="map-style-check" aria-hidden="true">✓</span>${mapStyleLabel(key)}</button>`).join('')
+      + `<div class="map-layer-group" data-layer-group="map"><div class="map-layer-title">지도 레이어</div>${
+        MAP_LAYER_TOGGLES.map(l => `<label class="map-layer-item"><input type="checkbox" data-layer-toggle="${l.key}" /><span>${l.label}</span></label>`).join('')}</div>`
+      + `<div class="map-layer-group" data-layer-group="terrain"><div class="map-layer-title">지형 분석</div>${
+        TERRAIN_MODES.map(m => `<label class="map-layer-item"><input type="checkbox" data-terrain-mode="${m.key}" /><span>${m.label}</span></label>`).join('')}</div>`;
+    pop.addEventListener('change', event => {
+      const layer = event.target.closest('[data-layer-toggle]'), terrain = event.target.closest('[data-terrain-mode]');
+      if (layer) setMapLayerToggle(layer.dataset.layerToggle, layer.checked);
+      if (terrain) setTerrainLayer(terrain.dataset.terrainMode, terrain.checked);
+    });
     pop.addEventListener('click', event => {
       const item = event.target.closest('[data-map-style]');
       if (!item) return;
@@ -6330,7 +6450,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     }
   }
   function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2500) }
-  function setRegion() { const region = $('#region').value, r = regions[region]; if (!r) return; map.flyTo({ center: r.center, zoom: r.zoom, bearing: regionCameraBearing(r.bearing), pitch: r.pitch, duration: 1400 }); loadSkiData(region); clearLine(); toast(t('toastRegionMoved', r.label)) }
+  function setRegion() { const region = $('#region').value, r = regions[region]; if (!r) return; map.flyTo({ center: r.center, zoom: r.zoom, bearing: regionCameraBearing(r.bearing), pitch: r.pitch, duration: 1400 }); loadSkiData(region); refreshTerrainAnalysis(); clearLine(); toast(t('toastRegionMoved', r.label)) }
   function clearLine() {
     pushHistory();
     state.points = [];
@@ -7213,6 +7333,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   });
   $('#logoutBtn')?.addEventListener('click', async e => {
     e.currentTarget.disabled = true;
+    await releasePushRegistration();
     clearOfflineAccessGrant();
     const { error } = supabaseClient ? await supabaseClient.auth.signOut() : { error: null };
     e.currentTarget.disabled = false;
@@ -7255,6 +7376,12 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   $('#liftsToggle').addEventListener('change', e => setLayerVisibility(['ski-lifts-line', 'ski-lifts-label', 'ski-lifts', 'ski-lift-terminals'], e.target.checked));
   $('#runsToggle').addEventListener('change', e => setLayerVisibility(['ski-runs'], e.target.checked));
   $('#gpxToggle').addEventListener('change', e => setLayerVisibility(['route-glow', 'route-line', 'route-points', 'route-midpoints', 'route-endpoints-dot', 'route-endpoints-label'], e.target.checked));
+  // Map layer settings (리프트 / 슬로프 / 내 경로 + 지형 분석): the sidebar checkboxes are the state, the style popover
+  // mirrors them; saved per device so they survive style / region changes and app restarts.
+  ['#liftsToggle', '#runsToggle', '#gpxToggle'].forEach(id => $(id).addEventListener('change', saveMapLayerPrefs));
+  $('#slopeToggle')?.addEventListener('change', e => setTerrainLayer('slope', e.target.checked));
+  $('#aspectToggle')?.addEventListener('change', e => setTerrainLayer('aspect', e.target.checked));
+  restoreMapLayerPrefs();
   // PC web: cycle 위성 → 지형도 → WINTER (style only; pitch / 2D·3D kept). Other layouts keep the style popover.
   const MAP_STYLE_CYCLE = ['satellite', 'topo', 'winter'];
   $('#satelliteBtn').addEventListener('click', event => {
@@ -7773,7 +7900,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   }
   async function finishOwnAccountDeletion(uid) {
     clearOfflineAccessGrant(uid);
-    for (const prefix of [GPS_RECORDING_STORAGE_PREFIX, GPS_PENDING_ROUTES_PREFIX, CLOUD_ROUTES_CACHE_PREFIX, 'powderline.favorites.v1.']) {
+    for (const prefix of [GPS_RECORDING_STORAGE_PREFIX, GPS_PENDING_ROUTES_PREFIX, CLOUD_ROUTES_CACHE_PREFIX, 'powderline.favorites.v1.', 'powderline.powderAlerts.v1.']) {
       try { localStorage.removeItem(`${prefix}${uid}`); } catch { }
     }
     // A different account may have signed in while the request was in flight.
@@ -9011,6 +9138,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   // badgeOnly: admin menu opened -> refresh the unacknowledged count without rendering the console.
   async function loadAdminWeather({ badgeOnly = false } = {}) {
     if (!hasAdminWeatherAccess() || !supabaseClient || adminWeatherLoading) return;
+    if (!badgeOnly) window.PowderlinePowderTest?.refresh({ client: supabaseClient, regions }); // admin powder alert test (own devices)
     const status = badgeOnly ? null : $('#stitchAdminWeatherStatus');
     if (status) { status.classList.remove('error'); status.textContent = '날씨 시스템 상태를 불러오는 중입니다…'; }
     adminWeatherLoading = true;
@@ -9040,6 +9168,170 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
 
   const REGION_ID_PATTERN = /^[a-z][a-z0-9_]*$/;
   const REGION_TEXT_MAX = 30;
+  const ADMIN_REGION_SEARCH_PROVIDER_ID = 'nominatim';
+  const ADMIN_REGION_SEARCH_CACHE_KEY = 'powderline.adminRegionSearch.v1';
+  const ADMIN_REGION_SEARCH_THROTTLE_KEY = 'powderline.adminRegionSearch.nextAt';
+  const ADMIN_REGION_SEARCH_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  const ADMIN_REGION_SEARCH_CACHE_LIMIT = 50;
+  const ADMIN_REGION_SEARCH_INTERVAL_MS = 1100;
+  let adminRegionSearchQueue = Promise.resolve();
+  let adminRegionSearchNextAt = 0;
+  let adminRegionSearchResults = [];
+
+  function adminRegionSearchLanguage() {
+    const requested = [state.lang, ...(navigator.languages || []), navigator.language]
+      .filter(value => typeof value === 'string' && /^[a-z]{2,3}(?:-[a-z0-9]+)*$/i.test(value));
+    return [...new Set(requested.map(value => value.toLowerCase()))].slice(0, 4).join(',') || 'en';
+  }
+  function adminRegionSearchCacheKey(providerId, query, language) {
+    return `${providerId}|${language}|${query.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase()}`;
+  }
+  function readAdminRegionSearchCache() {
+    try {
+      const cache = JSON.parse(localStorage.getItem(ADMIN_REGION_SEARCH_CACHE_KEY) || '{}');
+      return cache && typeof cache === 'object' && !Array.isArray(cache) ? cache : {};
+    } catch { return {}; }
+  }
+  function writeAdminRegionSearchCache(key, results) {
+    const now = Date.now(), cache = readAdminRegionSearchCache();
+    cache[key] = { savedAt: now, results };
+    const entries = Object.entries(cache)
+      .filter(([, value]) => Number(value?.savedAt) > now - ADMIN_REGION_SEARCH_CACHE_TTL_MS && Array.isArray(value?.results))
+      .sort((a, b) => Number(b[1].savedAt) - Number(a[1].savedAt))
+      .slice(0, ADMIN_REGION_SEARCH_CACHE_LIMIT);
+    try { localStorage.setItem(ADMIN_REGION_SEARCH_CACHE_KEY, JSON.stringify(Object.fromEntries(entries))); } catch {}
+  }
+  function readCachedAdminRegionSearch(key) {
+    const value = readAdminRegionSearchCache()[key];
+    return Number(value?.savedAt) > Date.now() - ADMIN_REGION_SEARCH_CACHE_TTL_MS && Array.isArray(value?.results)
+      ? value.results : null;
+  }
+  function queueAdminRegionSearchRequest(request) {
+    const perform = async () => {
+      let sharedNextAt = 0;
+      try { sharedNextAt = Number(localStorage.getItem(ADMIN_REGION_SEARCH_THROTTLE_KEY)) || 0; } catch {}
+      const wait = Math.max(0, adminRegionSearchNextAt, sharedNextAt) - Date.now();
+      if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+      adminRegionSearchNextAt = Date.now() + ADMIN_REGION_SEARCH_INTERVAL_MS;
+      try { localStorage.setItem(ADMIN_REGION_SEARCH_THROTTLE_KEY, String(adminRegionSearchNextAt)); } catch {}
+      return request();
+    };
+    // Web Locks serializes same-origin tabs; localStorage keeps the interval for browsers without it.
+    const run = () => navigator.locks?.request
+      ? navigator.locks.request('powderline-nominatim-search', perform)
+      : perform();
+    const queued = adminRegionSearchQueue.then(run, run);
+    adminRegionSearchQueue = queued.catch(() => undefined);
+    return queued;
+  }
+  function nominatimResultName(item, language) {
+    const languages = language.split(',').map(value => value.split('-')[0]);
+    for (const code of languages) {
+      const translated = item?.namedetails?.[`name:${code}`];
+      if (typeof translated === 'string' && translated.trim()) return translated.trim();
+    }
+    const name = item?.namedetails?.name || item?.name || String(item?.display_name || '').split(',')[0];
+    return String(name || '').trim();
+  }
+  const ADMIN_REGION_SEARCH_PROVIDERS = {
+    // Replace this adapter to change providers; form, cache and selection logic remain provider-neutral.
+    nominatim: {
+      id: 'nominatim',
+      async search(query, language) {
+        if (!/^https?:$/.test(location.protocol)) throw new Error('위치 검색은 앱을 식별할 수 있는 웹·PWA 연결에서만 사용할 수 있습니다.');
+        const url = new URL('https://nominatim.openstreetmap.org/search');
+        url.searchParams.set('q', query);
+        url.searchParams.set('format', 'jsonv2');
+        url.searchParams.set('limit', '8');
+        url.searchParams.set('addressdetails', '1');
+        url.searchParams.set('namedetails', '1');
+        url.searchParams.set('dedupe', '1');
+        url.searchParams.set('layer', 'address,poi,natural,manmade');
+        url.searchParams.set('accept-language', language);
+        return queueAdminRegionSearchRequest(async () => {
+          const abort = new AbortController();
+          const timeout = setTimeout(() => abort.abort(), 12000);
+          try {
+            const response = await fetch(url, {
+              headers: { Accept: 'application/json', 'Accept-Language': language },
+              credentials: 'omit', cache: 'no-store', referrerPolicy: 'strict-origin-when-cross-origin', signal: abort.signal
+            });
+            if (response.status === 429) throw new Error('검색 요청이 많습니다. 잠시 후 다시 시도해 주세요.');
+            if (!response.ok) throw new Error(`위치 검색 서버 오류 (HTTP ${response.status})`);
+            const data = await response.json();
+            if (!Array.isArray(data)) throw new Error('위치 검색 응답 형식이 올바르지 않습니다.');
+            return data.map(item => {
+              const lat = Number(item?.lat), lng = Number(item?.lon);
+              return {
+                label: nominatimResultName(item, language), displayName: String(item?.display_name || ''),
+                lat, lng, category: String(item?.category || item?.class || ''), type: String(item?.type || '')
+              };
+            }).filter(item => item.label && Number.isFinite(item.lat) && Number.isFinite(item.lng));
+          } catch (error) {
+            if (error?.name === 'AbortError') throw new Error('위치 검색 시간이 초과되었습니다.');
+            throw error;
+          } finally { clearTimeout(timeout); }
+        });
+      }
+    }
+  };
+  function clearAdminRegionSearchView() {
+    const input = $('#stitchAdminRegionSearchInput'), status = $('#stitchAdminRegionSearchStatus');
+    const results = $('#stitchAdminRegionSearchResults');
+    if (input) input.value = '';
+    if (status) { status.textContent = ''; status.classList.remove('error'); }
+    if (results) { results.hidden = true; results.innerHTML = ''; }
+    adminRegionSearchResults = [];
+  }
+  function renderAdminRegionSearchResults(results) {
+    const target = $('#stitchAdminRegionSearchResults');
+    if (!target) return;
+    target.hidden = !results.length;
+    target.innerHTML = results.map((item, index) =>
+      `<button type="button" class="admin-region-search-result" role="option" data-admin-region-search-index="${index}">` +
+      `<strong>${escapeHtml(item.label)}</strong><small>${escapeHtml(item.displayName)}</small>` +
+      `<small>${item.category || item.type ? `${escapeHtml([item.category, item.type].filter(Boolean).join(' · '))} · ` : ''}${item.lat.toFixed(6)}, ${item.lng.toFixed(6)}</small></button>`
+    ).join('');
+  }
+  async function searchAdminRegionLocation() {
+    if (!hasAdminRegionAccess()) return;
+    const input = $('#stitchAdminRegionSearchInput'), button = $('#stitchAdminRegionSearchBtn');
+    const status = $('#stitchAdminRegionSearchStatus'), resultsEl = $('#stitchAdminRegionSearchResults');
+    const query = input?.value.trim() || '';
+    status?.classList.remove('error');
+    if (query.length < 2) {
+      if (status) { status.textContent = '두 글자 이상 입력해 주세요.'; status.classList.add('error'); }
+      return;
+    }
+    const provider = ADMIN_REGION_SEARCH_PROVIDERS[ADMIN_REGION_SEARCH_PROVIDER_ID];
+    const language = adminRegionSearchLanguage();
+    const cacheKey = adminRegionSearchCacheKey(provider.id, query, language);
+    const cached = readCachedAdminRegionSearch(cacheKey);
+    button.disabled = true;
+    if (status) status.textContent = cached ? '저장된 검색 결과를 불러왔습니다.' : '위치를 검색하는 중입니다…';
+    try {
+      const found = cached || await provider.search(query, language);
+      adminRegionSearchResults = found;
+      if (!cached) writeAdminRegionSearchCache(cacheKey, found);
+      renderAdminRegionSearchResults(found);
+      if (status) status.textContent = found.length ? `${found.length}개 결과${cached ? ' · 캐시 사용' : ''}` : '검색 결과가 없습니다. 수동으로 위치를 지정할 수 있습니다.';
+    } catch (error) {
+      adminRegionSearchResults = [];
+      if (resultsEl) { resultsEl.hidden = true; resultsEl.innerHTML = ''; }
+      if (status) { status.textContent = `${error?.message || '위치를 검색하지 못했습니다.'} 수동 등록은 계속 사용할 수 있습니다.`; status.classList.add('error'); }
+    } finally { button.disabled = false; }
+  }
+  function applyAdminRegionSearchResult(index) {
+    const result = adminRegionSearchResults[index], form = $('#stitchAdminRegionForm');
+    if (!result || !form) return;
+    form.elements.namedItem('label').value = result.label.slice(0, REGION_TEXT_MAX);
+    form.elements.namedItem('center_lng').value = result.lng.toFixed(6);
+    form.elements.namedItem('center_lat').value = result.lat.toFixed(6);
+    const zoom = Math.max(8, Math.min(14, Number(form.elements.namedItem('zoom').value) || 11));
+    map.flyTo({ center: [result.lng, result.lat], zoom, duration: 900, essential: true });
+    const status = $('#stitchAdminRegionSearchStatus');
+    if (status) { status.textContent = '지역명과 중심 좌표를 입력하고 지도를 이동했습니다. bbox는 지도에서 직접 지정해 주세요.'; status.classList.remove('error'); }
+  }
   // Auto ID: "region_" + 8 base36 chars (15 chars, matches the existing id rule), unique against known regions.
   function generateRegionId(existingIds = new Set([...adminRegionRows.map(row => row.id), ...catalogRegionIds, ...builtInRegionIds])) {
     for (let attempt = 0; attempt < 50; attempt++) {
@@ -9059,6 +9351,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   function resetAdminRegionForm(row = null) {
     const form = $('#stitchAdminRegionForm');
     form.reset();
+    clearAdminRegionSearchView();
     form.dataset.editId = row?.id || '';
     form.elements.namedItem('id').value = row?.id || generateRegionId();
     form.elements.namedItem('id').disabled = Boolean(row);
@@ -9826,6 +10119,16 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     });
     $('#stitchAdminRegionCancelBtn')?.addEventListener('click', () => resetAdminRegionForm());
     $('#stitchAdminRegionForm')?.addEventListener('submit', saveAdminRegion);
+    $('#stitchAdminRegionSearchBtn')?.addEventListener('click', () => { void searchAdminRegionLocation(); });
+    $('#stitchAdminRegionSearchInput')?.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      void searchAdminRegionLocation();
+    });
+    $('#stitchAdminRegionSearchResults')?.addEventListener('click', event => {
+      const result = event.target.closest('[data-admin-region-search-index]');
+      if (result) applyAdminRegionSearchResult(Number(result.dataset.adminRegionSearchIndex));
+    });
     $('#stitchAdminRegionMapPickBtn')?.addEventListener('click', enterAdminRegionPicker);
     $('#adminRegionPickCenterBtn')?.addEventListener('click', pickAdminRegionCenter);
     $('#adminRegionPickBboxBtn')?.addEventListener('click', () => {
@@ -10138,6 +10441,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     $('#stitchLogoutBtn')?.addEventListener('click', async () => {
       if (!confirm('POWDERLINE 세션을 안전하게 종료하고 로그아웃하시겠습니까?')) return;
       try {
+        await releasePushRegistration();
         clearOfflineAccessGrant();
         if (supabaseClient) await supabaseClient.auth.signOut();
         state.session = null;
@@ -10343,25 +10647,70 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
 
   // Browser PWA: delete one stored region (its own cache + metadata only). Android has no delete here (unchanged).
   function pwaOfflineDeleteButton(id) {
-    if (!isPwaBrowser() || offlineRegionDownloads.has(id) || offlineDownloadQueue.includes(id)) return '';
+    if (!isPwaBrowser() || getOfflineMapTestPlugin() || offlineRegionDownloads.has(id) || offlineDownloadQueue.includes(id)) return '';
+    if (offlineRegionDeleting.has(id)) return '<button type="button" class="secondary" disabled>삭제 중…</button>';
     return offlineRegionStatuses.get(id)?.downloaded ? `<button type="button" class="secondary" data-offline-region-delete="${escapeHtml(id)}">삭제</button>` : '';
   }
+  // One stored region: PWA (browser caches) or Android (Native TileStore regions + ski files). Shared style packs /
+  // fonts, other regions, GPX routes, favourites and the account stay. One delete per region at a time.
+  const offlineRegionDeleting = new Set();
   async function deletePwaOfflineRegion(id) {
-    const api = pwaOfflineApi();
+    const android = getOfflineMapTestPlugin();
+    const api = android ? null : pwaOfflineApi();
     const label = regions[id]?.label || id;
-    if (!api || !confirm(`${label} 오프라인 데이터(위성·지형·DEM·리프트/슬로프)를 삭제할까요? 다른 지역 데이터는 유지됩니다.`)) return;
+    if (offlineRegionDeleting.has(id) || offlineRegionDownloads.has(id) || offlineDownloadQueue.includes(id)) return;
+    if (android && !android.deleteRegion) { toast('이 앱 버전은 지역 삭제를 지원하지 않습니다. 앱을 업데이트해 주세요.'); return; }
+    if (android && state.nativeMap.shown && state.nativeMap.regionId === id) { toast('오프라인 지도에서 보고 있는 지역입니다. 지도를 닫은 뒤 삭제하세요.'); return; }
+    if ((!android && !api) || !confirm(`${label} 오프라인 데이터(위성·지형·DEM·리프트/슬로프)를 삭제할까요? 다른 지역 데이터는 유지됩니다.`)) return;
+    offlineRegionDeleting.add(id);
+    renderOfflineRegionList();
     try {
-      await api.deleteRegion({ regionId: id });
-      if (pwaOffline.active && pwaOffline.regionId === id) deactivatePwaOffline({ force: true }); // its tiles are gone
-      offlineRegionStatuses.set(id, (await api.getOfflineStatus({ regionId: id })) || {});
+      if (android) {
+        await android.deleteRegion({ regionId: id });
+        offlineRegionStatuses.set(id, (await android.getOfflineStatus({ regionId: id }).catch(() => null)) || {});
+      } else {
+        await api.deleteRegion({ regionId: id });
+        if (pwaOffline.active && pwaOffline.regionId === id) deactivatePwaOffline({ force: true }); // its tiles are gone
+        offlineRegionStatuses.set(id, (await api.getOfflineStatus({ regionId: id })) || {});
+      }
       offlineRegionOutcome.delete(id);
       toast(`${label} 오프라인 데이터를 삭제했습니다.`);
     } catch (error) {
       toast(`삭제하지 못했습니다: ${error?.message || '알 수 없는 오류'}`);
     } finally {
+      offlineRegionDeleting.delete(id);
       updateMobileHomeMapModeUi();
       renderOfflineRegionList();
+      void refreshOfflineUsage();
     }
+  }
+
+  // Stored offline map size: per region + total for the all-regions modal.
+  //   PWA: bytes written into each region's own cache (no sharing between regions) + the shared label font cache once.
+  //   Android: Native getOfflineUsage (region tiles + shared style packs once + ski files); tiles shared by overlapping
+  //   regions cannot be separated there, so with several regions the total is shown as approximate ("약").
+  const offlineUsage = { total: null, estimated: false, perRegion: new Map() };
+  let offlineUsageToken = 0;
+  async function refreshOfflineUsage() {
+    const token = ++offlineUsageToken;
+    const android = getOfflineMapTestPlugin();
+    let next = { total: null, estimated: false, perRegion: new Map() };
+    try {
+      if (android?.getOfflineUsage) {
+        const result = await android.getOfflineUsage();
+        next = { total: Number(result?.totalBytes) || 0, estimated: Boolean(result?.estimated), perRegion: new Map(Object.entries(result?.regions || {}).map(([k, v]) => [k, Number(v) || 0])) };
+      } else if (!android && pwaOfflineApi()?.usage) {
+        const result = await pwaOfflineApi().usage();
+        next = { total: result.totalBytes, estimated: false, perRegion: new Map(Object.entries(result.regions || {})) };
+      }
+    } catch (error) { console.warn('Offline usage:', error); }
+    if (token !== offlineUsageToken) return;
+    Object.assign(offlineUsage, next);
+    renderOfflineAllRegions();
+  }
+  function formatOfflineBytes(bytes) {
+    const mb = bytes / 1e6;
+    return mb >= 1000 ? `${(mb / 1000).toFixed(2)}GB` : `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)}MB`;
   }
 
   // One region's download status / label / button state. Shared by the home card and the all-regions modal.
@@ -10473,7 +10822,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     const webNotice = $('#offlineAllWebNotice');
     if (webNotice) webNotice.hidden = androidAvailable;
     const count = $('#offlineAllRegionCount');
-    if (count) count.textContent = `${shown.length}개 지역`;
+    if (count) count.textContent = `${shown.length}개 지역` + (offlineUsage.total != null ? ` · 전체 ${offlineUsage.estimated ? '약 ' : ''}${formatOfflineBytes(offlineUsage.total)}` : '');
     modal.querySelectorAll('[data-offline-all-status]').forEach(button => {
       button.setAttribute('aria-pressed', String(button.dataset.offlineAllStatus === statusFilter));
     });
@@ -10488,13 +10837,23 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       const view = offlineRegionItemView(id, details, androidAvailable);
       const { stateClass, buttonLabel, disabled, downloading } = view;
       // Web restriction is shown once at the top of the modal; the card only shows its download state.
-      const stateLabel = !androidAvailable && stateClass === 'available' ? '미다운로드' : view.stateLabel;
+      let stateLabel = !androidAvailable && stateClass === 'available' ? '미다운로드' : view.stateLabel;
+      // Completed region: its stored size right after 다운로드 완료, and a red 삭제 button instead of the disabled 완료.
+      const completed = stateClass === 'complete';
+      if (completed) {
+        const bytes = offlineUsage.perRegion.get(id) ?? (offlineRegionStatuses.get(id)?.pwaBytes || null);
+        stateLabel = stateLabel.replace(/ · [\d.]+MB/, ''); // PWA label already carries the size: shown once, up front
+        if (bytes != null) stateLabel = stateLabel.replace('다운로드 완료', `다운로드 완료 · ${formatOfflineBytes(bytes)}`);
+      }
+      const deleting = offlineRegionDeleting.has(id);
+      const actionButton = completed
+        ? `<button type="button" class="offline-all-delete" data-offline-region-delete="${escapeHtml(id)}"${deleting ? ' disabled' : ''}>${deleting ? '삭제 중…' : '삭제'}</button>`
+        : `<button type="button" data-offline-region-download="${escapeHtml(id)}"${disabled ? ' disabled' : ''}>${escapeHtml(buttonLabel)}</button>` + pwaOfflineDeleteButton(id);
       return `<article class="offline-all-item" data-offline-region-id="${escapeHtml(id)}">` +
         `<div class="offline-all-item-main"><strong>${escapeHtml(details.label)}</strong>` +
         `<span class="offline-all-state ${stateClass}"><span class="material-symbols-outlined" aria-hidden="true">${icons[stateClass] || 'cloud_download'}</span><span>${escapeHtml(stateLabel)}</span></span>` +
         (downloading ? `<i class="offline-all-bar"><b style="width:${offlineProgressPercent(offlineRegionProgress.get(id))}%"></b></i>` : '') + '</div>' +
-        `<button type="button" data-offline-region-download="${escapeHtml(id)}"${disabled ? ' disabled' : ''}>${escapeHtml(buttonLabel)}</button>` +
-        pwaOfflineDeleteButton(id) + '</article>';
+        actionButton + '</article>';
     }).join('');
   }
 
@@ -10506,6 +10865,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     offlineAllFilter.status = 'all';
     modal.hidden = false;
     renderOfflineAllRegions();
+    void refreshOfflineUsage();
     $('#offlineAllRegionList')?.scrollTo?.(0, 0);
   }
 
@@ -10697,6 +11057,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       if (offlineActiveJob === job) offlineActiveJob = null;
       offlineRegionDownloads.delete(id);
       offlineRegionProgress.delete(id);
+      void refreshOfflineUsage(); // the all-regions modal shows the new size / total
       clearInterval(offlineStallTimer);
       offlineStallTimer = null;
       updateMobileHomeMapModeUi();
@@ -11604,6 +11965,7 @@ async function signOutFromProfileGate() {
     location.reload();
     return;
   }
+  try { await releasePushRegistration(); } catch { }
   try { await supabaseClient.auth.signOut(); } catch { }
   hideProfileGate();
   closeProfileImageEditor(true);

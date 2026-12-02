@@ -143,6 +143,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import kotlin.Unit;
 import kotlin.jvm.functions.Function1;
@@ -237,6 +238,8 @@ public class OfflineMapTestPlugin extends Plugin {
     private PluginCall activeDownloadCall;
     private String activeDownloadRegionId = "";
     private String activeDownloadJobId = "";
+    // Regions whose delete is running (main thread only): a second delete of the same region is refused.
+    private final java.util.Set<String> deletingRegions = new java.util.HashSet<>();
 
     private boolean mapboxOfflineForced = false;
     private String activeRegionId = "dongtan";
@@ -972,6 +975,138 @@ public class OfflineMapTestPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("regions", regions);
             call.resolve(ret);
+        });
+    }
+
+    /** Every tile region id that belongs to one saved region (satellite / terrain / WINTER, each with its context ring). */
+    private static String[] tileRegionIdsFor(String baseTileRegionId) {
+        return new String[]{
+            baseTileRegionId, baseTileRegionId + CONTEXT_REGION_SUFFIX,
+            baseTileRegionId + TERRAIN_REGION_SUFFIX, baseTileRegionId + TERRAIN_REGION_SUFFIX + CONTEXT_REGION_SUFFIX,
+            baseTileRegionId + WINTER_REGION_SUFFIX, baseTileRegionId + WINTER_REGION_SUFFIX + CONTEXT_REGION_SUFFIX
+        };
+    }
+
+    /** Region id of a tile region id written by this plugin, or null for anything else. */
+    private static String regionIdOfTileRegion(String tileRegionId) {
+        if (tileRegionId == null) return null;
+        String base = tileRegionId;
+        if (base.endsWith(CONTEXT_REGION_SUFFIX)) base = base.substring(0, base.length() - CONTEXT_REGION_SUFFIX.length());
+        if (base.endsWith(TERRAIN_REGION_SUFFIX)) base = base.substring(0, base.length() - TERRAIN_REGION_SUFFIX.length());
+        else if (base.endsWith(WINTER_REGION_SUFFIX)) base = base.substring(0, base.length() - WINTER_REGION_SUFFIX.length());
+        if (DONGTAN_TILE_REGION_ID.equals(base)) return "dongtan";
+        if (base.startsWith(TILE_REGION_ID_PREFIX) && base.length() > TILE_REGION_ID_PREFIX.length()) return base.substring(TILE_REGION_ID_PREFIX.length());
+        return null;
+    }
+
+    /**
+     * Deletes one saved region: its own tile regions (satellite / terrain / WINTER + context rings) and its ski data /
+     * meta files. Style packs (shared by every region), other regions, GPX routes and app settings are not touched;
+     * tiles still referenced by another region stay in the TileStore. The region can be downloaded again afterwards.
+     */
+    @PluginMethod
+    public void deleteRegion(PluginCall call) {
+        final String regionId = call.getString("regionId", "").trim().toLowerCase(Locale.ROOT);
+        if (!regionId.matches("[a-z0-9][a-z0-9._-]{0,63}")) {
+            call.reject("regionId 형식이 올바르지 않습니다.");
+            return;
+        }
+        mainHandler.post(() -> {
+            if (activeDownloadCall != null && regionId.equals(activeDownloadRegionId)) {
+                call.reject("다운로드 중인 지역은 삭제할 수 없습니다.");
+                return;
+            }
+            if (embeddedContainer != null && regionId.equals(embeddedRegionId)) {
+                call.reject("오프라인 지도에서 보고 있는 지역입니다. 지도를 닫은 뒤 삭제하세요.");
+                return;
+            }
+            if (!deletingRegions.add(regionId)) {
+                call.reject("이미 삭제 중입니다.");
+                return;
+            }
+            ensureOfflineManagers();
+            JSONObject meta = readRegionMeta(regionId);
+            String base = meta != null ? meta.optString("tileRegionId", tileRegionIdFor(regionId)) : tileRegionIdFor(regionId);
+            if (!regionId.equals(regionIdOfTileRegion(base))) base = tileRegionIdFor(regionId); // never another region's ids
+            final String[] ids = tileRegionIdsFor(base);
+            final AtomicInteger left = new AtomicInteger(ids.length);
+            final AtomicInteger removed = new AtomicInteger(0);
+            for (String id : ids) {
+                tileStore.removeTileRegion(id, result -> {
+                    if (result.isValue()) removed.incrementAndGet(); // a missing part reports an error: nothing to remove
+                    if (left.decrementAndGet() != 0) return;
+                    ioExecutor.execute(() -> {
+                        boolean skiDeleted = deleteIfExists(skiFile(regionId));
+                        boolean metaDeleted = deleteIfExists(skiMetaFile(regionId));
+                        mainHandler.post(() -> {
+                            deletingRegions.remove(regionId);
+                            Log.i(TAG, "Deleted offline region " + regionId + ": tileRegions=" + removed.get() + " ski=" + skiDeleted + " meta=" + metaDeleted);
+                            JSObject ret = new JSObject();
+                            ret.put("regionId", regionId);
+                            ret.put("deleted", true);
+                            ret.put("tileRegionsRemoved", removed.get());
+                            call.resolve(ret);
+                        });
+                    });
+                });
+            }
+        });
+    }
+
+    private static boolean deleteIfExists(File file) {
+        return file != null && file.isFile() && file.delete();
+    }
+
+    /**
+     * Stored offline map sizes. Per region = completed bytes of its own tile regions + its ski data files.
+     * Total = all region tiles + style packs (shared, counted once) + ski data folder. Tiles shared by overlapping regions
+     * are counted once per region by the TileStore API, so with several regions the total is marked estimated.
+     */
+    @PluginMethod
+    public void getOfflineUsage(PluginCall call) {
+        mainHandler.post(() -> {
+            ensureOfflineManagers();
+            tileStore.getAllTileRegions(expected -> {
+                final List<TileRegion> tileRegions = expected.isValue() ? expected.getValue() : null;
+                offlineManager.getAllStylePacks(styles -> {
+                    long styleBytes = 0;
+                    if (styles.isValue() && styles.getValue() != null) {
+                        for (StylePack pack : styles.getValue()) styleBytes += pack.getCompletedResourceSize();
+                    }
+                    final long stylePackBytes = styleBytes;
+                    ioExecutor.execute(() -> {
+                        Map<String, Long> perRegion = new HashMap<>();
+                        long tileBytes = 0;
+                        if (tileRegions != null) {
+                            for (TileRegion r : tileRegions) {
+                                String regionId = regionIdOfTileRegion(r.getId());
+                                if (regionId == null) continue;
+                                long size = r.getCompletedResourceSize();
+                                Long prev = perRegion.get(regionId);
+                                perRegion.put(regionId, (prev == null ? 0L : prev) + size);
+                                tileBytes += size;
+                            }
+                        }
+                        long skiBytes = 0;
+                        File[] skiFiles = skiDir().listFiles();
+                        if (skiFiles != null) for (File f : skiFiles) if (f.isFile()) skiBytes += f.length();
+                        JSObject regionsOut = new JSObject();
+                        for (Map.Entry<String, Long> e : perRegion.entrySet()) {
+                            long own = e.getValue() + skiFile(e.getKey()).length() + skiMetaFile(e.getKey()).length();
+                            regionsOut.put(e.getKey(), own);
+                        }
+                        JSObject ret = new JSObject();
+                        ret.put("regions", regionsOut);
+                        ret.put("regionCount", perRegion.size());
+                        ret.put("tileBytes", tileBytes);
+                        ret.put("stylePackBytes", stylePackBytes);
+                        ret.put("skiBytes", skiBytes);
+                        ret.put("totalBytes", tileBytes + stylePackBytes + skiBytes);
+                        ret.put("estimated", perRegion.size() > 1);
+                        call.resolve(ret);
+                    });
+                });
+            });
         });
     }
 

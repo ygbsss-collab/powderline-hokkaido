@@ -5848,6 +5848,20 @@ select {
 .stitch-account-screen .admin-region-form label { display: grid; gap: 5px; margin: 0; font-size: 12px; }
 .stitch-account-screen .admin-region-form input { width: 100%; min-width: 0; box-sizing: border-box; padding: 9px; border: 1px solid #59636b; border-radius: 8px; background: #1c2025; color: #e0e2ea; font: inherit; }
 .stitch-account-screen .admin-region-form input:disabled { opacity: .65; }
+.stitch-account-screen .admin-region-search { display: grid; gap: 7px; margin-bottom: 6px; padding: 11px; border: 1px solid #46515a; border-radius: 10px; background: #20262b; }
+.stitch-account-screen .admin-region-search-row { display: flex; gap: 7px; }
+.stitch-account-screen .admin-region-search-row input { flex: 1 1 auto; }
+.stitch-account-screen .admin-region-search-row button { flex: 0 0 auto; min-width: 58px; padding: 8px 11px; border: 0; border-radius: 8px; background: #38bdf8; color: #00354a; font-weight: 800; cursor: pointer; }
+.stitch-account-screen .admin-region-search-row button:disabled { opacity: .55; cursor: default; }
+.stitch-account-screen .admin-region-search-hint, .stitch-account-screen .admin-region-search-status, .stitch-account-screen .admin-region-search-credit { margin: 0; color: #bdc8d1; font-size: 10px; line-height: 1.45; }
+.stitch-account-screen .admin-region-search-status.error { color: #fca5a5; }
+.stitch-account-screen .admin-region-search-results { display: grid; gap: 5px; max-height: 240px; overflow-y: auto; }
+.stitch-account-screen .admin-region-search-results[hidden] { display: none !important; }
+.stitch-account-screen .admin-region-search-result { display: grid; gap: 3px; width: 100%; padding: 8px 9px; border: 1px solid #46515a; border-radius: 8px; background: #181d21; color: #e0e2ea; text-align: left; cursor: pointer; }
+.stitch-account-screen .admin-region-search-result:hover, .stitch-account-screen .admin-region-search-result:focus-visible { border-color: #38bdf8; outline: none; }
+.stitch-account-screen .admin-region-search-result strong { font-size: 12px; }
+.stitch-account-screen .admin-region-search-result small { color: #aebbc5; font-size: 10px; line-height: 1.35; }
+.stitch-account-screen .admin-region-search-credit a { color: #8ed5ff; }
 .stitch-account-screen .admin-region-grid { display: flex; flex-wrap: wrap; gap: 8px; }
 .stitch-account-screen .admin-region-grid label { flex: 1 1 95px; }
 .stitch-account-screen .admin-region-form-hint { margin: 6px 0 0; color: #bdc8d1; font-size: 11px; }
@@ -7666,6 +7680,9 @@ body.profile-image-open { overflow: hidden; }
   background: rgba(8, 74, 96, .72); color: #e0f2fe; font-size: 11px; font-weight: 800; white-space: nowrap; cursor: pointer; touch-action: manipulation;
 }
 .offline-all-item button:disabled { border-color: rgba(100, 116, 139, .35); background: rgba(30, 41, 59, .65); color: #64748b; cursor: default; }
+/* Completed region: red 삭제 (same size as the other card buttons). */
+.offline-all-item button.offline-all-delete { border-color: rgba(248, 113, 113, .7); background: rgba(127, 29, 29, .72); color: #fee2e2; }
+.offline-all-item button.offline-all-delete:disabled { border-color: rgba(248, 113, 113, .35); background: rgba(69, 26, 26, .65); color: #fca5a5; }
 @media (max-width: 360px) {
   .offline-all-dialog { padding: 14px 12px; }
   .offline-all-tabs button { font-size: 11px; }
@@ -7885,3 +7902,43 @@ body:not([data-auth-scope="pc"]) #mobileLoginView .app-install-card-icon { font-
 body:not([data-auth-scope="pc"]) #mobileLoginView .app-install-card-text strong { font-size: 12.5px; }
 body:not([data-auth-scope="pc"]) #mobileLoginView .app-install-card-text small { font-size: 10.5px; }
 body:not([data-auth-scope="pc"]) #mobileLoginView .mobile-auth-footer { margin-top: 8px; }
+
+/* Map layer checkboxes in the style popover (지도 레이어 / 지형 분석) + terrain analysis legend. */
+.map-layer-group { display: flex; flex-direction: column; margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, .12); }
+.map-layer-group[hidden] { display: none; }
+.map-layer-title { padding: 4px 8px 2px; color: #8a9bb0; font: 600 11px 'Noto Sans KR', sans-serif; }
+.map-layer-item { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px 0 8px; border-radius: 7px; color: #e2e8f0; font: 600 13px 'Noto Sans KR', sans-serif; cursor: pointer; }
+.map-layer-item:hover { background: rgba(255, 255, 255, .06); }
+.map-layer-item input { width: 15px; height: 15px; margin: 0; accent-color: #38bdf8; }
+.layer-settings .layer-sub-legend { margin-top: 4px; color: #65736e; font: 11px 'DM Mono', monospace; }
+.layer-swatch.slope-swatch { background: linear-gradient(90deg, #4ade80, #facc15, #f97316, #ef4444, #a855f7); }
+.layer-swatch.aspect-swatch { display: inline-flex; align-items: center; justify-content: center; background: none; color: #e2e8f0; font-size: 12px; line-height: 1; }
+.terrain-legend { position: absolute; left: 12px; top: 118px; z-index: 3; max-width: 220px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 8px; background: rgba(13, 20, 33, .86); color: #e2e8f0; font: 500 11px 'Noto Sans KR', sans-serif; }
+.terrain-legend[hidden] { display: none; }
+.terrain-legend-head { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 24px; padding: 2px 4px 2px 8px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.terrain-legend-title { font-weight: 700; font-size: 12px; white-space: nowrap; }
+.terrain-legend-bar { width: 44px; height: 6px; border-radius: 3px; opacity: .9; }
+.terrain-legend-chevron { font-size: 16px; color: #8a9bb0; transition: transform .15s; }
+.terrain-legend.is-open .terrain-legend-chevron { transform: rotate(180deg); }
+.terrain-legend-body { padding: 0 9px 7px; }
+.terrain-legend-body[hidden] { display: none; }
+.terrain-legend-items { display: grid; grid-template-columns: repeat(2, auto); gap: 2px 10px; }
+.terrain-legend-items.is-aspect { grid-template-columns: repeat(4, auto); }
+.terrain-legend-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.terrain-legend-item i { width: 10px; height: 10px; border-radius: 2px; opacity: .85; }
+.terrain-legend-note { margin-top: 4px; color: #8a9bb0; font-size: 10px; }
+.terrain-legend-aspect, .terrain-legend-status { display: flex; align-items: center; gap: 4px; padding: 4px 8px; color: #cbd5e1; font-size: 10px; white-space: nowrap; }
+.terrain-legend-head + .terrain-legend-body + .terrain-legend-aspect, .terrain-legend-head + .terrain-legend-aspect { border-top: 1px solid rgba(255, 255, 255, .1); }
+.terrain-legend-arrow { font-size: 12px; font-weight: 700; color: #fff; }
+.terrain-legend-status { padding-top: 0; color: #8a9bb0; }
+
+/* Admin console: 파우더 알림 테스트 (inside 시스템 관리; existing section / toolbar / status styles reused). */
+.admin-powder-test-hint { margin: 0 0 8px; color: #94a3b8; font-size: 12px; line-height: 1.5; }
+.admin-powder-test-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 8px; }
+.admin-powder-test-grid label { display: flex; flex-direction: column; gap: 4px; color: #cbd5e1; font-size: 12px; font-weight: 600; }
+.admin-powder-test-grid select { min-height: 34px; padding: 4px 8px; border: 1px solid rgba(100, 116, 139, .45); border-radius: 8px; background: rgba(15, 23, 42, .8); color: #e2e8f0; font-size: 13px; }
+.admin-powder-test-sub { margin: 14px 0 4px; color: #e2e8f0; font-size: 13px; font-weight: 700; }
+.admin-powder-sim { display: flex; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid rgba(74, 222, 128, .35); border-radius: 8px; color: #e2e8f0; font-size: 12px; }
+.admin-powder-sim.is-bad { border-color: rgba(248, 113, 113, .6); }
+/* Foreground powder alert banner: tapping the text opens the alert's screen. */
+.pl-push-banner-main.is-link { cursor: pointer; }

@@ -7,6 +7,8 @@
 // @ts-nocheck  Deno Edge runtime; the imported pipeline is plain ESM JavaScript.
 import './node-globals.ts';
 import {runRegion, finalizeAlerts, supabaseStores, loadContext, maintain} from './worker.mjs';
+import {runPowderAlerts, deliverPendingPowderAlerts} from './powder-alerts.mjs';
+import {getFcmAccessToken, parseServiceAccount, sendFcmMessage} from '../_shared/fcm.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
@@ -51,8 +53,40 @@ async function processRegion(runHour: string | null, region: string, ctx: any, p
   return {status, ...summary};
 }
 
+// Powder alerts (favourite regions, user thresholds): published forecasts only, own tables + the existing FCM outbox.
+// Isolated: an error here never stops the model alerts / prune below. Result is kept in powder_alert_runs.
+const makePowderSender = async () => {
+  const account = parseServiceAccount();
+  if (!account) throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON unavailable');
+  const accessToken = await getFcmAccessToken(account);
+  return (token: string, title: string, body: string, data: Record<string, string>, options: {tag?: string} = {}) =>
+    sendFcmMessage(account, accessToken, token, title, body, data, options);
+};
+async function powderAlerts(runHour: string) {
+  try {
+    const result = await runPowderAlerts({
+      url: SUPABASE_URL, serviceKey: SERVICE_KEY, runHour, makeSender: makePowderSender,
+      log: (x: Record<string, unknown>) => console.log(JSON.stringify({weather_hourly: 'powder', run_hour: runHour, ...x}))
+    });
+    console.log(JSON.stringify({weather_hourly: 'powder', run_hour: runHour, ...result}));
+  } catch (e) {
+    console.error(JSON.stringify({weather_hourly: 'powder', run_hour: runHour, error: String((e as Error)?.message || e).slice(0, 300)}));
+  }
+}
+
+// Idle tick: powder alerts the finalize left over (time budget, crash, retryable FCM error). One RPC when nothing waits.
+async function powderFollowUp() {
+  try {
+    const result = await deliverPendingPowderAlerts({url: SUPABASE_URL, serviceKey: SERVICE_KEY, makeSender: makePowderSender});
+    if (result.batches) console.log(JSON.stringify({weather_hourly: 'powder_follow_up', ...result}));
+  } catch (e) {
+    console.error(JSON.stringify({weather_hourly: 'powder_follow_up', error: String((e as Error)?.message || e).slice(0, 300)}));
+  }
+}
+
 // Alert result and raw prune result are recorded separately (alerts first, before the prune starts).
 async function finalize(runHour: string, ctx: any) {
+  await powderAlerts(runHour);
   let alertsRecorded = false;
   const recordAlerts = async (result: Record<string, unknown>) => {
     console.log(JSON.stringify({weather_hourly: 'finalize', run_hour: runHour, ...result}));
@@ -101,6 +135,9 @@ Deno.serve(async (req: Request) => {
   const tick = await rpc('weather_hourly_tick', {p_regions: ctx.ids});
   if (tick?.action === 'run') EdgeRuntime.waitUntil(processRegion(tick.run_hour, tick.region, ctx));
   else if (tick?.action === 'finalize') EdgeRuntime.waitUntil(finalize(tick.run_hour, ctx));
-  else if (tick?.action === 'idle' && ctx.enabled) EdgeRuntime.waitUntil(maintainRegions(ctx));
+  else if (tick?.action === 'idle') {
+    if (ctx.enabled) EdgeRuntime.waitUntil(maintainRegions(ctx));
+    EdgeRuntime.waitUntil(powderFollowUp());
+  }
   return json(202, tick);
 });

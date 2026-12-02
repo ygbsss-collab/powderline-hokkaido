@@ -60,7 +60,7 @@
           <div class="fav-region-wrap"><select id="region"><option value="asahidake">아사히다케</option><option value="rusutsu">루스츠</option><option value="furano" selected>후라노</option><option value="niseko">니세코</option><option value="kamui">카무이 스키 링크스</option><option value="kiroro">키로로</option></select><button id="pcFavoriteBtn" type="button" class="fav-box-star fav-pc-only" data-fav-star-for="region" aria-label="즐겨찾기 등록" aria-pressed="false" disabled></button><span class="fav-box-line fav-pc-only" aria-hidden="true"></span></div><button id="pcFavoritesOpenBtn" type="button" class="fav-open-bar fav-pc-open fav-pc-only" data-fav-open aria-haspopup="dialog" aria-controls="favoritesModal" aria-label="즐겨찾기 팝업 열기"><svg class="fav-star" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg><span>즐겨찾기</span><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
           <span class="field-label layer-label" data-i18n="labelMapStyle">지도 종류</span>
           <div class="style-switch" role="group" aria-label="지도 종류"><button id="satelliteBtn" class="active" type="button" aria-pressed="true" data-i18n="btnSatellite">위성 지도</button><button id="topoBtn" type="button" aria-pressed="false" data-i18n="btnTopo">지형도 / 등고선</button></div>
-          <fieldset class="layer-settings"><legend data-i18n="legendLayers">표시 설정</legend><label><input id="liftsToggle" type="checkbox" checked /><span class="layer-swatch lift-swatch"></span><span data-i18n="layerLifts">리프트</span></label><label><input id="runsToggle" type="checkbox" checked /><span class="layer-swatch run-swatch"></span><span data-i18n="layerRuns">슬로프</span></label><label><input id="gpxToggle" type="checkbox" checked /><span class="layer-swatch gpx-swatch"></span><span data-i18n="layerGpx">내 GPX 경로</span></label><small id="facilityStatus">스키 시설 불러오는 중…</small></fieldset>
+          <fieldset class="layer-settings"><legend data-i18n="legendLayers">표시 설정</legend><label><input id="liftsToggle" type="checkbox" checked /><span class="layer-swatch lift-swatch"></span><span data-i18n="layerLifts">리프트</span></label><label><input id="runsToggle" type="checkbox" checked /><span class="layer-swatch run-swatch"></span><span data-i18n="layerRuns">슬로프</span></label><label><input id="gpxToggle" type="checkbox" checked /><span class="layer-swatch gpx-swatch"></span><span data-i18n="layerGpx">내 GPX 경로</span></label><span class="layer-sub-legend">지형 분석</span><label><input id="slopeToggle" type="checkbox" /><span class="layer-swatch slope-swatch"></span><span>경사도</span></label><label><input id="aspectToggle" type="checkbox" /><span class="layer-swatch aspect-swatch" aria-hidden="true">↘</span><span>사면 방향</span></label><small id="facilityStatus">스키 시설 불러오는 중…</small></fieldset>
           <div class="button-row"><button id="drawBtn" class="primary wide" data-i18n="btnCreateCourse">코스 만들기</button></div>
           <section id="courseEditor" class="course-editor" hidden>
             <div class="editor-heading"><div><strong data-i18n="editorTitle">코스 편집 모드</strong><small id="editorStatus" data-i18n="editorStatusDefault">도구를 선택하세요.</small></div><button id="exitEditorBtn" type="button" aria-label="코스 편집 모드 닫기" data-i18n="btnClose">닫기</button></div>
@@ -751,6 +751,14 @@
           <div id="stitchAdminRegionsList" class="admin-courses-list"></div>
           <form id="stitchAdminRegionForm" class="admin-region-form">
             <h2 id="stitchAdminRegionFormTitle">지역 추가</h2>
+            <section class="admin-region-search" aria-labelledby="stitchAdminRegionSearchLabel">
+              <label id="stitchAdminRegionSearchLabel" for="stitchAdminRegionSearchInput">전 세계 위치 검색</label>
+              <div class="admin-region-search-row"><input id="stitchAdminRegionSearchInput" type="search" maxlength="120" autocomplete="off" placeholder="스키장·산·도시·지명·주소" /><button id="stitchAdminRegionSearchBtn" type="button">검색</button></div>
+              <p class="admin-region-search-hint">검색 버튼 또는 Enter를 눌러 검색합니다. 개인·기밀 정보는 입력하지 마세요.</p>
+              <p id="stitchAdminRegionSearchStatus" class="admin-region-search-status" role="status" aria-live="polite"></p>
+              <div id="stitchAdminRegionSearchResults" class="admin-region-search-results" role="listbox" aria-label="위치 검색 결과" hidden></div>
+              <p class="admin-region-search-credit">검색 데이터 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · <a href="https://nominatim.org/" target="_blank" rel="noopener noreferrer">Nominatim</a></p>
+            </section>
             <label for="stitchRegionId">지역 ID</label><input id="stitchRegionId" name="id" required maxlength="30" pattern="[a-z][a-z0-9_]*" placeholder="자동 생성 (수정 가능)" />
             <label for="stitchRegionLabel">지역명</label><input id="stitchRegionLabel" name="label" required maxlength="30" />
             <button id="stitchAdminRegionMapPickBtn" class="admin-region-map-open" type="button">지도에서 위치 선택</button>
@@ -779,6 +787,22 @@
           <section class="admin-weather-section" aria-labelledby="adminWeatherItemsTitle"><h2 id="adminWeatherItemsTitle">감시 항목</h2>
             <div class="admin-weather-filter" role="group" aria-label="감시 항목 필터"><button type="button" data-weather-filter="problem" class="active">지연·실패</button><button type="button" data-weather-filter="all">전체</button></div>
             <div id="stitchAdminWeatherItems" class="admin-courses-list"></div></section>
+          <section id="adminPowderTestSection" class="admin-weather-section admin-powder-test" aria-labelledby="adminPowderTestTitle"><h2 id="adminPowderTestTitle">파우더 알림 테스트</h2>
+            <p class="admin-powder-test-hint">관리자 본인의 등록 기기 1대로만 [TEST] 알림을 보냅니다. 실제 알림 설정·발송 기록·날씨 데이터는 바뀌지 않습니다.</p>
+            <div class="admin-powder-test-grid">
+              <label>지역 1<select id="adminPowderTestRegion1"></select></label>
+              <label>지역 2 (통합)<select id="adminPowderTestRegion2"></select></label>
+              <label>지역 3 (통합)<select id="adminPowderTestRegion3"></select></label>
+              <label>예상 강설량<select id="adminPowderTestSnow"><option value="10">10cm</option><option value="20" selected>20cm</option><option value="30">30cm</option><option value="50">50cm</option></select></label>
+              <label>예보 범위<select id="adminPowderTestWindow"><option value="24" selected>24시간</option><option value="48">48시간</option><option value="72">72시간</option></select></label>
+              <label>내 기기<select id="adminPowderTestDevice"></select></label>
+            </div>
+            <div class="admin-weather-toolbar"><button id="adminPowderTestDevicesBtn" type="button">기기 새로고침</button><button id="adminPowderTestSendBtn" type="button">테스트 알림 발송</button></div>
+            <p id="adminPowderTestResult" class="admin-courses-status" role="status" aria-live="polite"></p>
+            <h3 class="admin-powder-test-sub">서버 판정 모의 테스트</h3>
+            <p class="admin-powder-test-hint">운영 데이터와 분리된 가상 상태로 실제 판정 함수를 실행합니다(기준 20cm: 20 → 20 → 29 → 30cm).</p>
+            <div class="admin-weather-toolbar"><button id="adminPowderTestSimulateBtn" type="button">판정 모의 실행</button></div>
+            <div id="adminPowderTestSimulation" class="admin-courses-list"></div></section>
         </main>
       </div>
 
@@ -1432,11 +1456,15 @@
     <script src="./vendor/mapbox-gl.js"></script>
     <script src="./vendor/supabase.js"></script>
     <script src="./weather.js"></script>
+    <script src="./powder-alerts.js"></script>
     <script src="./favorites.js"></script>
     <script src="./web-weather.js"></script>
+    <script src="./terrain-analysis.js"></script>
     <script src="./pwa-offline-store.js"></script>
     <script src="./app.js"></script>
     <script src="./push-notifications.js"></script>
+    <script src="./web-push.js"></script>
+    <script src="./powder-alert-admin.js"></script>
     <script src="./app-update.js"></script>
     <script>
       window.addEventListener('load', () => {

@@ -468,6 +468,18 @@
       await deleteMeta(regionId).catch(() => {});
       return { deleted: true };
     },
+    // Stored bytes: each region's own cache (regions share nothing) + the shared label font cache counted once.
+    async usage() {
+      const regions = {};
+      let total = 0;
+      for (const m of await allMeta()) { regions[m.regionId] = m.bytes || 0; total += m.bytes || 0; }
+      let fontBytes = 0;
+      try {
+        const cache = await caches.open(FONT.cache);
+        for (const req of await cache.keys()) fontBytes += (await (await cache.match(req))?.blob())?.size || 0;
+      } catch { /* no font cache yet */ }
+      return { regions, fontBytes, totalBytes: total + fontBytes };
+    },
     getRegionMeta: getMeta,
     async listCompleteRegions() { return (await allMeta()).filter(m => statusFromMeta(m).usable); }, // map-usable packs
     estimate(bbox) { return validBbox((bbox || []).map(Number)) ? estimate(bbox.map(Number)) : null; },

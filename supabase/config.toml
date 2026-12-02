@@ -23,3 +23,7 @@ verify_jwt = false
 
 [functions.weather-hourly]
 verify_jwt = false
+
+# Admin-only powder alert test send (admin checked in code with the caller JWT).
+[functions.powder-alert-test]
+verify_jwt = false

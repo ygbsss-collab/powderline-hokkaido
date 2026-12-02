@@ -1,6 +1,6 @@
 // Bump this version when the app shell changes so installed clients can update together.
 const SHELL_CACHE_PREFIX = 'powderline-pwa-shell-';
-const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v22`;
+const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v34`;
 const SHELL_FILES = [
   './',
   './index.html',
@@ -11,15 +11,19 @@ const SHELL_FILES = [
   './app.js',
   './weather.js',
   './push-notifications.js',
+  './web-push.js',
+  './powder-alert-admin.js',
   './pwa-notify.js',
   './pwa-install.js',
   './app-update.js',
   './styles.css',
   './weather.css',
+  './powder-alerts.js',
   './favorites.js',
   './favorites.css',
   './web-weather.js',
   './web-weather.css',
+  './terrain-analysis.js',
   './vendor/mapbox-gl.js',
   './vendor/mapbox-gl.css',
   './vendor/supabase.js',
@@ -82,14 +86,40 @@ self.addEventListener('activate', event => {
   })());
 });
 
-// Local test notification (pwa-notify.js → registration.showNotification). Tap: focus an open POWDERLINE window,
-// otherwise open the app. No server push is handled here.
+// Web Push (mobile PWA, FCM web token from web-push.js). One system notification per push; tag = notification id,
+// so the same alert delivered twice replaces itself instead of showing twice.
+self.addEventListener('push', event => {
+  let payload = {};
+  try { payload = event.data ? event.data.json() : {}; } catch { payload = {}; }
+  const data = payload && typeof payload.data === 'object' && payload.data ? payload.data : {};
+  const shown = payload && typeof payload.notification === 'object' && payload.notification ? payload.notification : {};
+  const title = String(shown.title || data.title || 'POWDERLINE');
+  const body = String(shown.body || data.body || '');
+  const id = typeof data.notification_id === 'string' && data.notification_id ? data.notification_id : '';
+  event.waitUntil(self.registration.showNotification(title, {
+    body, data, tag: id ? `powderline_${id}` : undefined,
+    icon: './assets/pwa-icon-192.png', badge: './assets/pwa-icon-192.png'
+  }));
+});
+
+// Tap: focus an open POWDERLINE window (the page opens the alert's screen from the message), otherwise open the app
+// with the alert in the URL (?powder_alert=<regions>) so a closed app lands on the same screen. Local test
+// notifications (pwa-notify.js) carry no data and keep the previous behaviour.
 self.addEventListener('notificationclick', event => {
   event.notification.close();
+  const data = event.notification.data && typeof event.notification.data === 'object' ? event.notification.data : {};
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const existing = windows.find(client => client.url.startsWith(self.registration.scope));
-    if (existing) return existing.focus();
+    if (existing) {
+      if (data.type) existing.postMessage({ type: 'powderline:notification-click', data });
+      return existing.focus();
+    }
+    if (data.type === 'powder_alert') {
+      const url = new URL(APP_URL, self.registration.scope);
+      url.searchParams.set('powder_alert', String(data.regions || ''));
+      return self.clients.openWindow(url.href);
+    }
     return self.clients.openWindow(APP_URL);
   })());
 });

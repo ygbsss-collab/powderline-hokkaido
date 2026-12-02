@@ -99,6 +99,13 @@
       };
     }
     const eventType = typeof data.event_type === 'string' ? data.event_type : '';
+    if (data.type === 'powder_alert') { // powder alert: tapping the banner opens the same screen as the system notification
+      return {
+        category: 'powder_alert', data, icon: 'ac_unit',
+        key: typeof data.notification_id === 'string' && data.notification_id ? `n:${data.notification_id}` : '',
+        title: title || String(data.title || 'POWDERLINE 파우더 알림'), body: body || String(data.body || ''), sticky: false, navigable: true
+      };
+    }
     return {
       category: GENERAL_TYPES[eventType] ? eventType : 'general', data, icon: GENERAL_TYPES[eventType] || 'notifications',
       key: typeof data.notification_id === 'string' && data.notification_id ? `n:${data.notification_id}` : '',
@@ -223,6 +230,14 @@
       });
       banner.append(locate);
     } else {
+      if (info.navigable) {
+        main.classList.add('is-link');
+        main.setAttribute('role', 'button');
+        main.tabIndex = 0;
+        const go = () => { dismissBanner(banner); emit('powderline:push-action', {action: {actionId: 'tap', notification: {data: info.data}}}); };
+        main.addEventListener('click', go);
+        main.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+      }
       banner.append(closeButton());
       banner._plTimer = setTimeout(() => dismissBanner(banner), GENERAL_BANNER_MS);
     }
