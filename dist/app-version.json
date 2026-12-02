@@ -1,13 +1,13 @@
 {
   "android": {
-    "versionCode": 5,
-    "versionName": "1.2.0",
+    "versionCode": 6,
+    "versionName": "1.3.0",
     "apkUrl": "https://github.com/ygbsss-collab/powderline-hokkaido/releases/latest/download/POWDERLINE.apk",
     "releaseNotes": [
-      "스키장 즐겨찾기 추가 (스키장 목록 · 날씨 보기)",
-      "계정별 즐겨찾기 기기 간 동기화",
-      "기상 적합도 기준 즐겨찾기 자동 정렬",
-      "날씨 데이터 불러오기 안정성 개선"
+      "지도 경사도·사면 방향 분석 레이어",
+      "오프라인 지도 지역별 삭제 및 용량 표시",
+      "즐겨찾기 지역 파우더(강설) 알림",
+      "알림을 누르면 즐겨찾기 날씨로 이동"
     ]
   }
 }
