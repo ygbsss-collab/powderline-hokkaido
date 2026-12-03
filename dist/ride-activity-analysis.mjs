@@ -255,7 +255,7 @@ function relevantRegion(activity) {
   return nearest?.distance <= 40000 ? nearest.region : null;
 }
 
-async function loadLiftReference(activity, fetchFn = globalThis.fetch) {
+export async function loadLiftReference(activity, fetchFn = globalThis.fetch) {
   const region = relevantRegion(activity);
   if (!region) return {liftGeojson: null, liftReferenceStatus: 'outside_known_regions'};
   if (!liftCache.has(region)) liftCache.set(region, (async () => {

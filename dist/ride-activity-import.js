@@ -93,8 +93,8 @@
         }
         return arr;
       }
-      function tripletToBase64(num) {
-        return lookup[num >> 18 & 63] + lookup[num >> 12 & 63] + lookup[num >> 6 & 63] + lookup[num & 63];
+      function tripletToBase64(num2) {
+        return lookup[num2 >> 18 & 63] + lookup[num2 >> 12 & 63] + lookup[num2 >> 6 & 63] + lookup[num2 & 63];
       }
       function encodeChunk(uint8, start, end) {
         var tmp;
@@ -716,7 +716,7 @@
         if (y < x) return 1;
         return 0;
       };
-      function bidirectionalIndexOf(buffer, val, byteOffset, encoding, dir) {
+      function bidirectionalIndexOf(buffer, val2, byteOffset, encoding, dir) {
         if (buffer.length === 0) return -1;
         if (typeof byteOffset === "string") {
           encoding = byteOffset;
@@ -738,35 +738,35 @@
           if (dir) byteOffset = 0;
           else return -1;
         }
-        if (typeof val === "string") {
-          val = Buffer3.from(val, encoding);
+        if (typeof val2 === "string") {
+          val2 = Buffer3.from(val2, encoding);
         }
-        if (Buffer3.isBuffer(val)) {
-          if (val.length === 0) {
+        if (Buffer3.isBuffer(val2)) {
+          if (val2.length === 0) {
             return -1;
           }
-          return arrayIndexOf(buffer, val, byteOffset, encoding, dir);
-        } else if (typeof val === "number") {
-          val = val & 255;
+          return arrayIndexOf(buffer, val2, byteOffset, encoding, dir);
+        } else if (typeof val2 === "number") {
+          val2 = val2 & 255;
           if (typeof Uint8Array.prototype.indexOf === "function") {
             if (dir) {
-              return Uint8Array.prototype.indexOf.call(buffer, val, byteOffset);
+              return Uint8Array.prototype.indexOf.call(buffer, val2, byteOffset);
             } else {
-              return Uint8Array.prototype.lastIndexOf.call(buffer, val, byteOffset);
+              return Uint8Array.prototype.lastIndexOf.call(buffer, val2, byteOffset);
             }
           }
-          return arrayIndexOf(buffer, [val], byteOffset, encoding, dir);
+          return arrayIndexOf(buffer, [val2], byteOffset, encoding, dir);
         }
         throw new TypeError("val must be string, number or Buffer");
       }
-      function arrayIndexOf(arr, val, byteOffset, encoding, dir) {
+      function arrayIndexOf(arr, val2, byteOffset, encoding, dir) {
         let indexSize = 1;
         let arrLength = arr.length;
-        let valLength = val.length;
+        let valLength = val2.length;
         if (encoding !== void 0) {
           encoding = String(encoding).toLowerCase();
           if (encoding === "ucs2" || encoding === "ucs-2" || encoding === "utf16le" || encoding === "utf-16le") {
-            if (arr.length < 2 || val.length < 2) {
+            if (arr.length < 2 || val2.length < 2) {
               return -1;
             }
             indexSize = 2;
@@ -786,7 +786,7 @@
         if (dir) {
           let foundIndex = -1;
           for (i = byteOffset; i < arrLength; i++) {
-            if (read(arr, i) === read(val, foundIndex === -1 ? 0 : i - foundIndex)) {
+            if (read(arr, i) === read(val2, foundIndex === -1 ? 0 : i - foundIndex)) {
               if (foundIndex === -1) foundIndex = i;
               if (i - foundIndex + 1 === valLength) return foundIndex * indexSize;
             } else {
@@ -799,7 +799,7 @@
           for (i = byteOffset; i >= 0; i--) {
             let found = true;
             for (let j = 0; j < valLength; j++) {
-              if (read(arr, i + j) !== read(val, j)) {
+              if (read(arr, i + j) !== read(val2, j)) {
                 found = false;
                 break;
               }
@@ -809,14 +809,14 @@
         }
         return -1;
       }
-      Buffer3.prototype.includes = function includes(val, byteOffset, encoding) {
-        return this.indexOf(val, byteOffset, encoding) !== -1;
+      Buffer3.prototype.includes = function includes(val2, byteOffset, encoding) {
+        return this.indexOf(val2, byteOffset, encoding) !== -1;
       };
-      Buffer3.prototype.indexOf = function indexOf(val, byteOffset, encoding) {
-        return bidirectionalIndexOf(this, val, byteOffset, encoding, true);
+      Buffer3.prototype.indexOf = function indexOf(val2, byteOffset, encoding) {
+        return bidirectionalIndexOf(this, val2, byteOffset, encoding, true);
       };
-      Buffer3.prototype.lastIndexOf = function lastIndexOf(val, byteOffset, encoding) {
-        return bidirectionalIndexOf(this, val, byteOffset, encoding, false);
+      Buffer3.prototype.lastIndexOf = function lastIndexOf(val2, byteOffset, encoding) {
+        return bidirectionalIndexOf(this, val2, byteOffset, encoding, false);
       };
       function hexWrite(buf, string, offset, length) {
         offset = Number(offset) || 0;
@@ -1060,13 +1060,13 @@
         offset = offset >>> 0;
         byteLength2 = byteLength2 >>> 0;
         if (!noAssert) checkOffset(offset, byteLength2, this.length);
-        let val = this[offset];
+        let val2 = this[offset];
         let mul = 1;
         let i = 0;
         while (++i < byteLength2 && (mul *= 256)) {
-          val += this[offset + i] * mul;
+          val2 += this[offset + i] * mul;
         }
-        return val;
+        return val2;
       };
       Buffer3.prototype.readUintBE = Buffer3.prototype.readUIntBE = function readUIntBE(offset, byteLength2, noAssert) {
         offset = offset >>> 0;
@@ -1074,12 +1074,12 @@
         if (!noAssert) {
           checkOffset(offset, byteLength2, this.length);
         }
-        let val = this[offset + --byteLength2];
+        let val2 = this[offset + --byteLength2];
         let mul = 1;
         while (byteLength2 > 0 && (mul *= 256)) {
-          val += this[offset + --byteLength2] * mul;
+          val2 += this[offset + --byteLength2] * mul;
         }
-        return val;
+        return val2;
       };
       Buffer3.prototype.readUint8 = Buffer3.prototype.readUInt8 = function readUInt8(offset, noAssert) {
         offset = offset >>> 0;
@@ -1134,15 +1134,15 @@
         offset = offset >>> 0;
         byteLength2 = byteLength2 >>> 0;
         if (!noAssert) checkOffset(offset, byteLength2, this.length);
-        let val = this[offset];
+        let val2 = this[offset];
         let mul = 1;
         let i = 0;
         while (++i < byteLength2 && (mul *= 256)) {
-          val += this[offset + i] * mul;
+          val2 += this[offset + i] * mul;
         }
         mul *= 128;
-        if (val >= mul) val -= Math.pow(2, 8 * byteLength2);
-        return val;
+        if (val2 >= mul) val2 -= Math.pow(2, 8 * byteLength2);
+        return val2;
       };
       Buffer3.prototype.readIntBE = function readIntBE(offset, byteLength2, noAssert) {
         offset = offset >>> 0;
@@ -1150,13 +1150,13 @@
         if (!noAssert) checkOffset(offset, byteLength2, this.length);
         let i = byteLength2;
         let mul = 1;
-        let val = this[offset + --i];
+        let val2 = this[offset + --i];
         while (i > 0 && (mul *= 256)) {
-          val += this[offset + --i] * mul;
+          val2 += this[offset + --i] * mul;
         }
         mul *= 128;
-        if (val >= mul) val -= Math.pow(2, 8 * byteLength2);
-        return val;
+        if (val2 >= mul) val2 -= Math.pow(2, 8 * byteLength2);
+        return val2;
       };
       Buffer3.prototype.readInt8 = function readInt8(offset, noAssert) {
         offset = offset >>> 0;
@@ -1167,14 +1167,14 @@
       Buffer3.prototype.readInt16LE = function readInt16LE(offset, noAssert) {
         offset = offset >>> 0;
         if (!noAssert) checkOffset(offset, 2, this.length);
-        const val = this[offset] | this[offset + 1] << 8;
-        return val & 32768 ? val | 4294901760 : val;
+        const val2 = this[offset] | this[offset + 1] << 8;
+        return val2 & 32768 ? val2 | 4294901760 : val2;
       };
       Buffer3.prototype.readInt16BE = function readInt16BE(offset, noAssert) {
         offset = offset >>> 0;
         if (!noAssert) checkOffset(offset, 2, this.length);
-        const val = this[offset + 1] | this[offset] << 8;
-        return val & 32768 ? val | 4294901760 : val;
+        const val2 = this[offset + 1] | this[offset] << 8;
+        return val2 & 32768 ? val2 | 4294901760 : val2;
       };
       Buffer3.prototype.readInt32LE = function readInt32LE(offset, noAssert) {
         offset = offset >>> 0;
@@ -1194,8 +1194,8 @@
         if (first === void 0 || last === void 0) {
           boundsError(offset, this.length - 8);
         }
-        const val = this[offset + 4] + this[offset + 5] * 2 ** 8 + this[offset + 6] * 2 ** 16 + (last << 24);
-        return (BigInt(val) << BigInt(32)) + BigInt(first + this[++offset] * 2 ** 8 + this[++offset] * 2 ** 16 + this[++offset] * 2 ** 24);
+        const val2 = this[offset + 4] + this[offset + 5] * 2 ** 8 + this[offset + 6] * 2 ** 16 + (last << 24);
+        return (BigInt(val2) << BigInt(32)) + BigInt(first + this[++offset] * 2 ** 8 + this[++offset] * 2 ** 16 + this[++offset] * 2 ** 24);
       });
       Buffer3.prototype.readBigInt64BE = defineBigIntMethod(function readBigInt64BE(offset) {
         offset = offset >>> 0;
@@ -1205,9 +1205,9 @@
         if (first === void 0 || last === void 0) {
           boundsError(offset, this.length - 8);
         }
-        const val = (first << 24) + // Overflow
+        const val2 = (first << 24) + // Overflow
         this[++offset] * 2 ** 16 + this[++offset] * 2 ** 8 + this[++offset];
-        return (BigInt(val) << BigInt(32)) + BigInt(this[++offset] * 2 ** 24 + this[++offset] * 2 ** 16 + this[++offset] * 2 ** 8 + last);
+        return (BigInt(val2) << BigInt(32)) + BigInt(this[++offset] * 2 ** 24 + this[++offset] * 2 ** 16 + this[++offset] * 2 ** 8 + last);
       });
       Buffer3.prototype.readFloatLE = function readFloatLE(offset, noAssert) {
         offset = offset >>> 0;
@@ -1508,8 +1508,8 @@
         }
         return len;
       };
-      Buffer3.prototype.fill = function fill(val, start, end, encoding) {
-        if (typeof val === "string") {
+      Buffer3.prototype.fill = function fill(val2, start, end, encoding) {
+        if (typeof val2 === "string") {
           if (typeof start === "string") {
             encoding = start;
             start = 0;
@@ -1524,16 +1524,16 @@
           if (typeof encoding === "string" && !Buffer3.isEncoding(encoding)) {
             throw new TypeError("Unknown encoding: " + encoding);
           }
-          if (val.length === 1) {
-            const code = val.charCodeAt(0);
+          if (val2.length === 1) {
+            const code = val2.charCodeAt(0);
             if (encoding === "utf8" && code < 128 || encoding === "latin1") {
-              val = code;
+              val2 = code;
             }
           }
-        } else if (typeof val === "number") {
-          val = val & 255;
-        } else if (typeof val === "boolean") {
-          val = Number(val);
+        } else if (typeof val2 === "number") {
+          val2 = val2 & 255;
+        } else if (typeof val2 === "boolean") {
+          val2 = Number(val2);
         }
         if (start < 0 || this.length < start || this.length < end) {
           throw new RangeError("Out of range index");
@@ -1543,17 +1543,17 @@
         }
         start = start >>> 0;
         end = end === void 0 ? this.length : end >>> 0;
-        if (!val) val = 0;
+        if (!val2) val2 = 0;
         let i;
-        if (typeof val === "number") {
+        if (typeof val2 === "number") {
           for (i = start; i < end; ++i) {
-            this[i] = val;
+            this[i] = val2;
           }
         } else {
-          const bytes = Buffer3.isBuffer(val) ? val : Buffer3.from(val, encoding);
+          const bytes = Buffer3.isBuffer(val2) ? val2 : Buffer3.from(val2, encoding);
           const len = bytes.length;
           if (len === 0) {
-            throw new TypeError('The value "' + val + '" is invalid for argument "value"');
+            throw new TypeError('The value "' + val2 + '" is invalid for argument "value"');
           }
           for (i = 0; i < end - start; ++i) {
             this[i + start] = bytes[i % len];
@@ -1627,14 +1627,14 @@
         },
         RangeError
       );
-      function addNumericalSeparator(val) {
+      function addNumericalSeparator(val2) {
         let res = "";
-        let i = val.length;
-        const start = val[0] === "-" ? 1 : 0;
+        let i = val2.length;
+        const start = val2[0] === "-" ? 1 : 0;
         for (; i >= start + 4; i -= 3) {
-          res = `_${val.slice(i - 3, i)}${res}`;
+          res = `_${val2.slice(i - 3, i)}${res}`;
         }
-        return `${val.slice(0, i)}${res}`;
+        return `${val2.slice(0, i)}${res}`;
       }
       function checkBounds(buf, offset, byteLength2) {
         validateNumber(offset, "offset");
@@ -21582,7 +21582,7 @@
         method: optionalText(segment.method)
       };
     });
-    const pointCount = tracks.reduce((sum, track) => sum + track.points.length, 0);
+    const pointCount2 = tracks.reduce((sum, track) => sum + track.points.length, 0);
     const timedCount = tracks.reduce((sum, track) => sum + track.points.filter((point) => point.time !== null).length, 0);
     return {
       schemaVersion: RIDE_ACTIVITY_SCHEMA_VERSION,
@@ -21598,7 +21598,7 @@
       linkedRouteId: optionalText(input.linkedRouteId),
       tracks,
       segments,
-      analysisState: pointCount < 2 ? "INSUFFICIENT_POINTS" : timedCount !== pointCount ? "MISSING_TIME" : "READY",
+      analysisState: pointCount2 < 2 ? "INSUFFICIENT_POINTS" : timedCount !== pointCount2 ? "MISSING_TIME" : "READY",
       summary: input.summary ?? null
     };
   }
@@ -21904,22 +21904,6 @@
       if (error instanceof RideImportError) throw error;
       throw new RideImportError("INVALID_FILE", `${format} file could not be read`, error);
     }
-  }
-  async function importRideFile(file, options2 = {}) {
-    const started = performance.now();
-    const format = fileFormat(file);
-    if (!file?.size || file.size > MAX_FILE_BYTES) throw new RideImportError("INVALID_SIZE", "File is empty or exceeds 100 MB");
-    const fingerprint = await fingerprintFile(format, file, options2.cryptoApi);
-    const existing = await getRideActivityByFingerprint(fingerprint, options2.indexedDB);
-    if (existing) return { status: "duplicate", activity: existing, durationMs: performance.now() - started };
-    const activity = await convertRideFile(file, { ...options2, fingerprint });
-    const result = await saveRideActivity(activity, options2.indexedDB);
-    return {
-      ...result,
-      durationMs: performance.now() - started,
-      storedBytes: new Blob([JSON.stringify(result.activity)]).size,
-      sourceBytes: file.size
-    };
   }
 
   // dist/ride-on-activity.mjs
@@ -22250,155 +22234,784 @@
     return saveRideActivityAnalysis(id, result, indexedDb);
   }
 
-  // src/ride-activity-entry.mjs
-  async function analyzeLocally(activity) {
-    if (!activity || activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== "unavailable") return;
+  // dist/ride-activity-view.mjs
+  var SEGMENT_STYLE = Object.freeze({
+    RUN: { label: "\uD65C\uC8FC", color: "#38BDF8", dash: null },
+    LIFT: { label: "\uB9AC\uD504\uD2B8", color: "#F59E0B", dash: "6 4" },
+    ASCENT: { label: "\uD558\uC774\uD06C\uC5C5", color: "#10B981", dash: "2 3" },
+    STOP: { label: "\uC815\uC9C0", color: "#87929A", dash: null },
+    UNKNOWN: { label: "\uBBF8\uBD84\uB958", color: "#A78BFA", dash: "1 4" }
+  });
+  var SEGMENT_ORDER = ["RUN", "LIFT", "ASCENT", "STOP", "UNKNOWN"];
+  var AREAS = [
+    { id: "kiroro", name: "\uD0A4\uB85C\uB85C", lng: 140.99, lat: 43.07 },
+    { id: "niseko", name: "\uB2C8\uC138\uCF54", lng: 140.69, lat: 42.86 },
+    { id: "rusutsu", name: "\uB8E8\uC2A4\uCE20", lng: 140.88, lat: 42.74 },
+    { id: "furano", name: "\uD6C4\uB77C\uB178", lng: 142.355, lat: 43.325 },
+    { id: "kamui", name: "\uCE74\uBB34\uC774 \uC2A4\uD0A4 \uB9C1\uD06C\uC2A4", lng: 142.19, lat: 43.7 },
+    { id: "asahidake", name: "\uC544\uC0AC\uD788\uB2E4\uCF00", lng: 142.854, lat: 43.663 }
+  ];
+  var AREA_RADIUS_M = 4e4;
+  var SOURCE_LABEL = { RIDE_ON: "RIDE ON", FIT: "\uC678\uBD80 GPS \xB7 FIT", TCX: "\uC678\uBD80 GPS \xB7 TCX", GPX: "\uC678\uBD80 GPS \xB7 GPX" };
+  function meters2(a, b) {
+    const rad = Math.PI / 180, dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+    return 2 * 63710088e-1 * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  var allPoints = (activity) => activity.tracks.flatMap((track) => track.points);
+  var pointCount = (activity) => activity.tracks.reduce((sum, track) => sum + track.points.length, 0);
+  var sourceLabel = (activity) => SOURCE_LABEL[activity.source?.format] || activity.source?.format || "";
+  var isExternal = (activity) => activity.source?.format !== "RIDE_ON";
+  var hasTime = (activity) => activity.analysisState === "READY";
+  function resortOf(activity) {
+    const points = allPoints(activity);
+    if (!points.length) return null;
+    const mid = points[Math.floor(points.length / 2)];
+    let best = null;
+    for (const area of AREAS) {
+      const d = meters2(mid, area);
+      if (d <= AREA_RADIUS_M && (!best || d < best.d)) best = { area, d };
+    }
+    return best ? { id: best.area.id, name: best.area.name } : null;
+  }
+  var pad = (n) => String(n).padStart(2, "0");
+  var DAYS = ["\uC77C", "\uC6D4", "\uD654", "\uC218", "\uBAA9", "\uAE08", "\uD1A0"];
+  var activityDate = (activity) => activity.startedAt || activity.importedAt;
+  var dateLabel = (activity, opts) => activity.startedAt ? formatDate(activity.startedAt, opts) : `\uAC00\uC838\uC628 \uB0A0 ${formatDate(activity.importedAt)}`;
+  function formatDate(iso, { weekday = false } = {}) {
+    if (!iso) return "\u2014";
+    const d = new Date(iso);
+    return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}${weekday ? ` (${DAYS[d.getDay()]})` : ""}`;
+  }
+  function formatDuration(ms) {
+    if (ms == null || !Number.isFinite(ms)) return "\u2014";
+    const s = Math.round(ms / 1e3);
+    return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+  }
+  function formatShortDuration(ms) {
+    if (ms == null || !Number.isFinite(ms)) return "\u2014";
+    const m = Math.round(ms / 6e4);
+    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+  }
+  var num = (value, digits = 0) => value == null || !Number.isFinite(value) ? null : value.toLocaleString("ko-KR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  var km = (m) => num(m == null ? null : m / 1e3, 1);
+  var kmh = (mps) => num(mps == null ? null : mps * 3.6, 1);
+  var whole = (value) => num(value == null ? null : Math.round(value));
+  function formatBytes(value) {
+    if (value == null) return "\u2014";
+    return value < 1024 ? `${value} B` : value < 1048576 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1048576).toFixed(1)} MB`;
+  }
+  function seasonOf(iso) {
+    if (!iso) return null;
+    const d = new Date(iso), start = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1;
+    return `${String(start % 100).padStart(2, "0")}/${String((start + 1) % 100).padStart(2, "0")}`;
+  }
+  function seasonsOf(activities) {
+    return [...new Set(activities.map((a) => seasonOf(activityDate(a))).filter(Boolean))].sort().reverse();
+  }
+  function seasonStats(activities) {
+    const days = new Set(activities.map((a) => formatDate(activityDate(a))));
+    const sum = (key) => {
+      const values = activities.map((a) => a.summary?.[key]).filter((v) => v != null && Number.isFinite(v));
+      return values.length ? values.reduce((s, v) => s + v, 0) : null;
+    };
+    return { days: activities.length ? days.size : 0, runDistanceM: sum("runDistanceM"), descentM: sum("descentM"), rideCount: sum("rideCount") };
+  }
+  function filterActivities(activities, { season = "all", resort = "all", query = "", order = "desc" } = {}) {
+    const q = query.trim().toLowerCase();
+    const out = activities.filter((a) => {
+      if (season !== "all" && seasonOf(activityDate(a)) !== season) return false;
+      const r = resortOf(a);
+      if (resort !== "all" && (r?.id || "unknown") !== resort) return false;
+      if (!q) return true;
+      return [a.name, r?.name, formatDate(activityDate(a)), a.source?.fileName].some((v) => v && String(v).toLowerCase().includes(q));
+    });
+    out.sort((a, b) => String(activityDate(a)).localeCompare(String(activityDate(b))));
+    return order === "desc" ? out.reverse() : out;
+  }
+  function resortChips(activities) {
+    const counts = /* @__PURE__ */ new Map();
+    for (const a of activities) {
+      const r = resortOf(a) || { id: "unknown", name: "\uC704\uCE58 \uBBF8\uD655\uC778" };
+      counts.set(r.id, { ...r, count: (counts.get(r.id)?.count || 0) + 1 });
+    }
+    return [...counts.values()].sort((a, b) => b.count - a.count);
+  }
+  function typedRuns(activity) {
+    const runs = [];
+    activity.tracks.forEach((track, trackIndex) => {
+      const segs = activity.segments.filter((s) => s.trackIndex === trackIndex);
+      const typeAt = new Array(Math.max(0, track.points.length - 1)).fill(null);
+      for (const s of segs) for (let e = s.startPoint; e < s.endPoint && e < typeAt.length; e++) typeAt[e] = s.type;
+      const cuts = new Set(track.breaks.map((b) => b.afterPointIndex));
+      let cur = null;
+      for (let e = 0; e < typeAt.length; e++) {
+        if (cuts.has(e)) {
+          cur = null;
+          continue;
+        }
+        const type = typeAt[e] || (segs.length ? "UNKNOWN" : null);
+        if (!cur || cur.type !== type) {
+          cur = { trackIndex, type, start: e, end: e + 1 };
+          runs.push(cur);
+        } else cur.end = e + 1;
+      }
+    });
+    return runs;
+  }
+  function routeGeometry(activity, { w = 320, h = 180, p = 14, maxPoints = 1500 } = {}) {
+    const pts = allPoints(activity);
+    if (!pts.length) return null;
+    let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
+    for (const q of pts) {
+      west = Math.min(west, q.lng);
+      east = Math.max(east, q.lng);
+      south = Math.min(south, q.lat);
+      north = Math.max(north, q.lat);
+    }
+    const kx = Math.cos((north + south) / 2 * Math.PI / 180);
+    const spanX = Math.max((east - west) * kx, 1e-6), spanY = Math.max(north - south, 1e-6);
+    const scale = Math.min((w - 2 * p) / spanX, (h - 2 * p) / spanY);
+    const ox = (w - spanX * scale) / 2, oy = (h - spanY * scale) / 2;
+    const xy = (q) => [+(ox + (q.lng - west) * kx * scale).toFixed(1), +(h - oy - (q.lat - south) * scale).toFixed(1)];
+    const stride = Math.max(1, Math.ceil(pts.length / maxPoints));
+    const lines = [];
+    const pieces = activity.segments.length && hasTime(activity) ? typedRuns(activity) : activity.tracks.flatMap((track, trackIndex) => {
+      const out = [], cuts = new Set(track.breaks.map((b) => b.afterPointIndex));
+      let start = 0;
+      for (let e = 0; e < track.points.length - 1; e++) if (cuts.has(e)) {
+        out.push({ trackIndex, type: null, start, end: e });
+        start = e + 1;
+      }
+      out.push({ trackIndex, type: null, start, end: track.points.length - 1 });
+      return out;
+    });
+    for (const piece of pieces) {
+      const points = activity.tracks[piece.trackIndex].points;
+      const coords = [];
+      for (let i = piece.start; i <= piece.end; i++) if (i === piece.start || i === piece.end || i % stride === 0) coords.push(xy(points[i]));
+      if (coords.length >= 2) lines.push({ type: piece.type, coords });
+    }
+    const first = activity.tracks.find((t) => t.points.length)?.points[0];
+    const lastTrack = [...activity.tracks].reverse().find((t) => t.points.length);
+    return { w, h, lines, start: first ? xy(first) : null, end: lastTrack ? xy(lastTrack.points.at(-1)) : null };
+  }
+  function telemetrySeries(activity, { maxPoints = 300 } = {}) {
+    const timed = hasTime(activity);
+    const raw = [];
+    for (const track of activity.tracks) {
+      const cuts = new Set(track.breaks.map((b) => b.afterPointIndex));
+      track.points.forEach((q, i) => {
+        const prev = i && !cuts.has(i - 1) ? track.points[i - 1] : null;
+        let speed = q.speedMps;
+        if (speed == null && prev && timed) {
+          const dt = (Date.parse(q.time) - Date.parse(prev.time)) / 1e3;
+          speed = dt > 0 && dt <= 120 ? meters2(prev, q) / dt : null;
+        }
+        if (speed != null && speed > 45) speed = null;
+        raw.push({ x: timed ? Date.parse(q.time) : raw.length, elevation: q.elevationM, speed, gapBefore: i === 0 ? raw.length > 0 : cuts.has(i - 1) });
+      });
+    }
+    const stride = Math.max(1, Math.ceil(raw.length / maxPoints));
+    const out = [];
+    for (let i = 0; i < raw.length; i += stride) {
+      const bucket = raw.slice(i, i + stride);
+      const vals = (key) => bucket.map((b) => b[key]).filter((v) => v != null && Number.isFinite(v));
+      const el = vals("elevation"), sp = vals("speed");
+      out.push({
+        x: bucket[0].x,
+        gapBefore: bucket.some((b) => b.gapBefore),
+        elevation: el.length ? el.reduce((s, v) => s + v, 0) / el.length : null,
+        speed: sp.length ? Math.max(...sp) : null
+      });
+    }
+    return out;
+  }
+  function heartRate(activity) {
+    const hr = allPoints(activity).map((q) => q.heartRateBpm).filter((v) => v != null && v > 0);
+    return hr.length ? { avg: Math.round(hr.reduce((s, v) => s + v, 0) / hr.length), max: Math.max(...hr) } : null;
+  }
+  function elevationRange(activity) {
+    const z = allPoints(activity).map((q) => q.elevationM).filter((v) => v != null && Number.isFinite(v));
+    if (!z.length) return null;
+    let min = Infinity, max = -Infinity;
+    for (const v of z) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    return { min, max };
+  }
+  function timeShares(summary) {
+    if (!summary) return null;
+    const ms = {
+      RUN: summary.runDurationMs,
+      LIFT: summary.liftDurationMs,
+      ASCENT: summary.ascentDurationMs,
+      STOP: summary.stopDurationMs,
+      UNKNOWN: summary.unknownDurationMs
+    };
+    const total = Object.values(ms).reduce((s, v) => s + (v || 0), 0);
+    if (!total) return null;
+    return { total, items: SEGMENT_ORDER.map((type) => ({ type, ms: ms[type] || 0, pct: Math.round((ms[type] || 0) / total * 1e3) / 10 })) };
+  }
+  function runList(activity) {
+    const out = [];
+    for (const s of activity.segments) {
+      if (s.type !== "RUN") continue;
+      const track = activity.tracks[s.trackIndex];
+      if (!track) continue;
+      const cuts = new Set(track.breaks.map((b) => b.afterPointIndex));
+      let distanceM = 0, maxSpeed = null, top = null, bottom = null;
+      for (let e = s.startPoint; e < s.endPoint; e++) {
+        const a = track.points[e], b = track.points[e + 1];
+        if (!a || !b || cuts.has(e)) continue;
+        const d = meters2(a, b), dt = (Date.parse(b.time) - Date.parse(a.time)) / 1e3;
+        distanceM += d;
+        const v = b.speedMps ?? (dt > 0 ? d / dt : null);
+        if (v != null && v <= 45) maxSpeed = Math.max(maxSpeed ?? 0, v);
+      }
+      for (let i = s.startPoint; i <= s.endPoint; i++) {
+        const z = track.points[i]?.elevationM;
+        if (z == null) continue;
+        top = top == null ? z : Math.max(top, z);
+        bottom = bottom == null ? z : Math.min(bottom, z);
+      }
+      const t0 = Date.parse(track.points[s.startPoint]?.time), t1 = Date.parse(track.points[Math.min(s.endPoint, track.points.length - 1)]?.time);
+      out.push({
+        index: out.length + 1,
+        startedAt: Number.isFinite(t0) ? new Date(t0).toISOString() : null,
+        distanceM,
+        dropM: top != null ? top - bottom : null,
+        durationMs: Number.isFinite(t0) && Number.isFinite(t1) ? t1 - t0 : null,
+        maxSpeedMps: maxSpeed
+      });
+    }
+    return out;
+  }
+  function segmentCounts(activity) {
+    const counts = Object.fromEntries(SEGMENT_ORDER.map((t) => [t, 0]));
+    for (const s of activity.segments) counts[s.type] = (counts[s.type] || 0) + 1;
+    return counts;
+  }
+  function approxBytes(activity) {
     try {
-      await analyzeAndSaveRideActivity(activity.id);
+      return new Blob([JSON.stringify(activity)]).size;
+    } catch {
+      return null;
+    }
+  }
+
+  // src/ride-activity-entry.mjs
+  var needsAnalysis = (activity) => Boolean(activity) && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== "unavailable");
+  async function analyzeLocally(activity) {
+    if (!needsAnalysis(activity)) return null;
+    try {
+      return await analyzeAndSaveRideActivity(activity.id);
     } catch (error) {
       console.warn("RideActivity analysis deferred:", error);
+      return null;
     }
   }
   async function saveAndAnalyzeRideOn(recording, details) {
     const result = await saveRideOnRecording(recording, details);
     await analyzeLocally(result.activity);
+    invalidate();
     return result;
   }
-  if (typeof window !== "undefined") window.PowderlineRideActivity = Object.freeze({ saveRideOnRecording: saveAndAnalyzeRideOn });
   var $ = (id) => document.getElementById(id);
-  var formatBytes = (value) => value < 1024 ? `${value} B` : value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KB` : `${(value / (1024 * 1024)).toFixed(1)} MB`;
-  function svgPreview(activity, container) {
-    container.replaceChildren();
-    const tracks = activity.tracks.map((track) => track.points).filter((points) => points.length);
-    const all = tracks.flat();
-    if (!all.length) return;
-    let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
-    for (const point of all) {
-      west = Math.min(west, point.lng);
-      east = Math.max(east, point.lng);
-      south = Math.min(south, point.lat);
-      north = Math.max(north, point.lat);
-    }
-    const dx = Math.max(east - west, 1e-5);
-    const dy = Math.max(north - south, 1e-5);
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 320 160");
-    svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", `${activity.name} GPS \uACBD\uB85C`);
-    for (const track of activity.tracks) {
-      const cuts = new Set(track.breaks.map((item) => item.afterPointIndex));
-      let part = [];
-      const draw = () => {
-        if (part.length < 2) return;
-        const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
-        const stride = Math.max(1, Math.ceil(part.length / 2e3));
-        const previewPoints = part.filter((_, index) => index % stride === 0 || index === part.length - 1);
-        line.setAttribute("points", previewPoints.map((point) => `${12 + (point.lng - west) / dx * 296},${148 - (point.lat - south) / dy * 136}`).join(" "));
-        line.setAttribute("fill", "none");
-        line.setAttribute("stroke", "#2aa9c2");
-        line.setAttribute("stroke-width", "3");
-        line.setAttribute("stroke-linecap", "round");
-        line.setAttribute("stroke-linejoin", "round");
-        svg.append(line);
-      };
-      track.points.forEach((point, index) => {
-        part.push(point);
-        if (cuts.has(index)) {
-          draw();
-          part = [];
-        }
-      });
-      draw();
-    }
-    container.append(svg);
+  var esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  var icon = (name, extra = "") => `<span class="material-symbols-outlined${extra ? ` ${extra}` : ""}" aria-hidden="true">${name}</span>`;
+  var val = (value, unit) => value == null ? '<span class="mr-na">\u2014</span>' : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
+  var MAX_FILE_BYTES2 = 100 * 1024 * 1024;
+  var state = {
+    view: "list",
+    activities: null,
+    detailId: null,
+    filters: { season: "all", resort: "all", query: "", order: "desc" },
+    pending: null,
+    importing: false,
+    returnFocus: null,
+    sizes: /* @__PURE__ */ new Map()
+  };
+  var screen = null;
+  function invalidate() {
+    state.activities = null;
+    if (screen && !screen.hidden) void render({ focus: false });
+    else void refreshEntry();
   }
-  async function renderActivities() {
-    const list = $("myRideImportList");
-    const activities = await listRideActivities();
-    list.replaceChildren();
-    if (!activities.length) {
-      const empty = document.createElement("p");
-      empty.textContent = "\uAE30\uAE30\uC5D0 \uC800\uC7A5\uB41C \uB77C\uC774\uB529 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.";
-      list.append(empty);
-      return;
+  async function loadActivities() {
+    if (!state.activities) state.activities = await listRideActivities();
+    return state.activities;
+  }
+  function sizeOf(activity) {
+    const key = `${activity.id}:${activity.summary?.analysisVersion ?? 0}:${activity.name}`;
+    if (!state.sizes.has(key)) state.sizes.set(key, approxBytes(activity) ?? 0);
+    return state.sizes.get(key);
+  }
+  async function refreshEntry() {
+    const cards = document.querySelectorAll("[data-mr-entry]");
+    if (!cards.length) return;
+    let count = "\u2014", bytes = "\u2014";
+    try {
+      const list = await loadActivities();
+      count = `${list.length}\uAC1C`;
+      bytes = formatBytes(list.reduce((sum, a) => sum + sizeOf(a), 0));
+    } catch {
     }
-    for (const activity of activities) {
-      const details = document.createElement("details");
-      const heading = document.createElement("summary");
-      heading.textContent = `${activity.name} \xB7 ${activity.source.format} \xB7 ${activity.tracks.reduce((sum, track) => sum + track.points.length, 0)}\uC810`;
-      const info = document.createElement("p");
-      info.textContent = activity.analysisState === "MISSING_TIME" ? "\uC2DC\uAC01 \uC815\uBCF4 \uC5C6\uC74C \xB7 \uACBD\uB85C \uBBF8\uB9AC\uBCF4\uAE30\uB9CC \uAC00\uB2A5" : "\uAE30\uAE30\uC5D0 \uC800\uC7A5\uB428 \xB7 \uAD6C\uAC04 \uBD84\uC11D\uC740 \uC774\uD6C4 \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5";
-      const preview = document.createElement("div");
-      preview.className = "my-ride-route-preview";
-      svgPreview(activity, preview);
-      details.append(heading, info, preview);
-      list.append(details);
+    cards.forEach((card) => {
+      card.querySelector("[data-mr-count]").textContent = count;
+      card.querySelector("[data-mr-bytes]").textContent = bytes;
+    });
+  }
+  function header({ kicker, title, back, actions = "" }) {
+    return `<header class="mr-header"><div class="mr-header-in">
+    <div class="mr-header-left"><button type="button" class="mr-round" data-action="${back}" aria-label="\uB4A4\uB85C \uAC00\uAE30">${icon("arrow_back")}</button>
+    <div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title">${esc(title)}</h1></div></div>
+    <div class="mr-header-right">${actions}</div></div></header>`;
+  }
+  var soon = (label, iconName) => `<button type="button" class="mr-round mr-soon" disabled aria-disabled="true" title="${esc(label)} \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5" aria-label="${esc(label)} (\uC900\uBE44 \uC911)">${icon(iconName)}</button>`;
+  function routeSvg(activity, { w = 320, h = 180, cls = "mr-route", label = "GPS \uACBD\uB85C" } = {}) {
+    const g = routeGeometry(activity, { w, h });
+    if (!g) return `<div class="${cls} mr-route-empty">${icon("location_off")}<span>\uD45C\uC2DC\uD560 GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4</span></div>`;
+    const lines = g.lines.map((line) => {
+      const style = SEGMENT_STYLE[line.type] || { color: "#38BDF8", dash: null };
+      const width = line.type === "RUN" || line.type == null ? 3 : 2.2;
+      return `<polyline points="${line.coords.map((c) => c.join(",")).join(" ")}" stroke="${style.color}" stroke-width="${width}"${style.dash ? ` stroke-dasharray="${style.dash}"` : ""} fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }).join("");
+    const dot = (p, color) => p ? `<circle cx="${p[0]}" cy="${p[1]}" r="4.5" fill="${color}" stroke="#0F1418" stroke-width="2"/>` : "";
+    return `<svg class="${cls}" viewBox="0 0 ${g.w} ${g.h}" role="img" aria-label="${esc(activity.name)} ${esc(label)}">${lines}${dot(g.end, "#38BDF8")}${dot(g.start, "#10B981")}</svg>`;
+  }
+  function legend(activity) {
+    if (!activity.segments.length || !hasTime(activity)) return "";
+    const counts = segmentCounts(activity);
+    const types = SEGMENT_ORDER.filter((t) => counts[t] || t === "RUN" || t === "LIFT");
+    return `<div class="mr-legend">${types.map((t) => `<span><i style="background:${SEGMENT_STYLE[t].color}"></i>${SEGMENT_STYLE[t].label}</span>`).join("")}</div>`;
+  }
+  function chart(series, key, color, { fill = false } = {}) {
+    if (series.filter((p) => p[key] != null).length < 2) return '<div class="mr-chart-empty">\uB370\uC774\uD130 \uC5C6\uC74C</div>';
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const p of series) {
+      x0 = Math.min(x0, p.x);
+      x1 = Math.max(x1, p.x);
+      if (p[key] != null) {
+        y0 = Math.min(y0, p[key]);
+        y1 = Math.max(y1, p[key]);
+      }
+    }
+    if (y1 - y0 < 1) {
+      y0 -= 1;
+      y1 += 1;
+    }
+    const X = (x) => ((x - x0) / Math.max(x1 - x0, 1) * 300).toFixed(1), Y = (y) => (86 - (y - y0) / (y1 - y0) * 78).toFixed(1);
+    const parts = [];
+    let cur = [];
+    for (const p of series) {
+      if (p.gapBefore || p[key] == null) {
+        if (cur.length > 1) parts.push(cur);
+        cur = [];
+      }
+      if (p[key] != null) cur.push([X(p.x), Y(p[key])]);
+    }
+    if (cur.length > 1) parts.push(cur);
+    const areas = fill ? parts.map((c) => `<path d="M${c[0][0]},90 L${c.map((q) => q.join(",")).join(" L")} L${c.at(-1)[0]},90 Z" fill="${color}" fill-opacity="0.14"/>`).join("") : "";
+    return `<svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${areas}${parts.map((c) => `<polyline points="${c.map((q) => q.join(",")).join(" ")}" stroke="${color}" stroke-width="2" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join("")}</svg>`;
+  }
+  function rideCard(activity) {
+    const s = activity.summary || {};
+    const resort = resortOf(activity);
+    const status = activity.analysisState === "MISSING_TIME" ? '<span class="mr-badge">\uC2DC\uAC01 \uC815\uBCF4 \uC5C6\uC74C</span>' : needsAnalysis(activity) ? '<span class="mr-badge">\uBD84\uC11D \uB300\uAE30</span>' : "";
+    return `<button type="button" class="mr-card mr-ride-card" data-action="open-detail" data-id="${esc(activity.id)}">
+    <div class="mr-ride-thumb">${routeSvg(activity, { w: 320, h: 160, cls: "mr-thumb-svg" })}
+      <div class="mr-thumb-tags"><span class="mr-source ${isExternal(activity) ? "mr-source-ext" : ""}">${esc(sourceLabel(activity))}</span>${status}</div>
+      <span class="mr-thumb-note">GPS \uACBD\uB85C \uC378\uB124\uC77C</span></div>
+    <div class="mr-ride-body">
+      <div><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778")}</span><span class="mr-date">${dateLabel(activity)}</span></div>
+      <h3 class="mr-ride-name">${esc(activity.name)}</h3></div>
+      <div class="mr-ride-stats">
+        <div><span>\uD65C\uC8FC \uAC70\uB9AC</span><b>${val(km(s.runDistanceM), "km")}</b></div>
+        <div><span>\uCD5C\uACE0 \uC18D\uB3C4</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
+        <div><span>\uD558\uAC15 \uACE0\uB3C4</span><b class="mr-accent">${val(whole(s.descentM), "m")}</b></div>
+        <div><span>\uB77C\uC774\uB529</span><b>${val(s.rideCount, "\uD68C")}</b></div>
+      </div></div></button>`;
+  }
+  function listView(all) {
+    const f = state.filters;
+    const seasons = seasonsOf(all);
+    if (f.season !== "all" && !seasons.includes(f.season)) f.season = "all";
+    const inSeason = f.season === "all" ? all : filterActivities(all, { season: f.season });
+    const stats = seasonStats(inSeason);
+    const chips = resortChips(inSeason);
+    if (f.resort !== "all" && !chips.some((c) => c.id === f.resort)) f.resort = "all";
+    const shown = filterActivities(all, f);
+    const chip = (action, current, id, label) => `<button type="button" class="mr-chip ${current === id ? "is-on" : ""}" aria-pressed="${current === id}" data-action="${action}" data-value="${esc(id)}">${esc(label)}</button>`;
+    return `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D", back: "close", actions: soon("\uAE30\uB85D \uBC0F \uC800\uC7A5 \uACF5\uAC04 \uAD00\uB9AC", "database") })}
+  <main class="mr-main">
+    <section class="mr-card mr-pad mr-stack">
+      <div class="mr-row mr-wrap"><div class="mr-h2">${icon("analytics", "mr-accent")}<h2>\uC2DC\uC98C \uB204\uC801 \uD1B5\uACC4</h2></div>
+        <div class="mr-chips">${seasons.map((s) => chip("season", f.season, s, `${s} \uC2DC\uC98C`)).join("")}${chip("season", f.season, "all", "\uC804\uCCB4")}</div></div>
+      <div class="mr-stat-grid">
+        <div class="mr-stat"><span>\uCD1D \uB77C\uC774\uB529 \uC77C\uC218</span><b class="mr-big">${val(stats.days, "\uC77C")}</b></div>
+        <div class="mr-stat"><span>\uCD1D \uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-big mr-accent">${val(km(stats.runDistanceM), "km")}</b></div>
+        <div class="mr-stat"><span>\uB204\uC801 \uD558\uAC15 \uACE0\uB3C4</span><b class="mr-big">${val(whole(stats.descentM), "m")}</b></div>
+        <div class="mr-stat"><span>\uCD1D \uB77C\uC774\uB529 \uD69F\uC218</span><b class="mr-big">${val(stats.rideCount, "\uD68C")}</b></div>
+      </div>
+    </section>
+    <section class="mr-card mr-pad mr-import-banner">
+      <div class="mr-banner-text"><div class="mr-icon-box">${icon("upload_file")}</div>
+        <div><h3>\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30</h3><p>FIT \xB7 TCX \xB7 GPX \uD30C\uC77C\uC744 \uBD88\uB7EC\uC640 RIDE ON \uAE30\uB85D\uACFC \uB3D9\uC77C\uD558\uAC8C \uBD84\uC11D\uD569\uB2C8\uB2E4.</p></div></div>
+      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon("add")}<span>\uD30C\uC77C \uAC00\uC838\uC624\uAE30</span></button>
+    </section>
+    ${!all.length ? `<section class="mr-card mr-empty">
+      <div class="mr-empty-icon">${icon("route")}</div>
+      <h3>\uC544\uC9C1 \uC800\uC7A5\uB41C \uB77C\uC774\uB529 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4</h3>
+      <p>\uC2AC\uB85C\uD504\uC5D0\uC11C RIDE ON\uC73C\uB85C \uC9C1\uC811 \uAE30\uB85D\uD558\uAC70\uB098, GPS \uC6CC\uCE58\xB7\uD0C0 \uC571\uC758 FIT, TCX, GPX \uD30C\uC77C\uC744 \uAC00\uC838\uC640 \uC0C1\uC138 \uBD84\uC11D\uC744 \uC2DC\uC791\uD558\uC138\uC694.</p>
+      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon("upload_file")}<span>\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30</span></button>
+    </section>` : `<section class="mr-controls">
+      <div class="mr-search-row">
+        <label class="mr-search">${icon("search")}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="\uB0A0\uC9DC, \uC2A4\uD0A4\uC7A5\uBA85, \uB77C\uC774\uB529 \uC81C\uBAA9 \uAC80\uC0C9" aria-label="\uB77C\uC774\uB529 \uAE30\uB85D \uAC80\uC0C9"></label>
+        <button type="button" class="mr-tool" data-action="sort">${icon("swap_vert", "mr-accent")}<span>${f.order === "desc" ? "\uCD5C\uC2E0\uC21C" : "\uC624\uB798\uB41C \uC21C"}</span></button>
+        <button type="button" class="mr-tool mr-soon" disabled aria-disabled="true" title="\uC120\uD0DD \uC0AD\uC81C \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon("checklist")}<span>\uC120\uD0DD</span></button>
+      </div>
+      <div class="mr-chips mr-scroll">${chip("resort", f.resort, "all", `\uC804\uCCB4 (${inSeason.length})`)}${chips.map((c) => chip("resort", f.resort, c.id, c.name)).join("")}</div>
+    </section>
+    <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join("") : '<p class="mr-none">\uC870\uAC74\uC5D0 \uB9DE\uB294 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</section>`}
+  </main>`;
+  }
+  function importView() {
+    const p = state.pending;
+    let preview = "";
+    if (p?.error) preview = `<section class="mr-card mr-pad mr-alert" role="alert">${icon("error", "mr-err")}<div><b>${esc(p.fileName)}</b><p>${esc(p.error)}</p></div></section>`;
+    else if (p?.busy) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon("progress_activity", "mr-spin mr-accent")}<div><b>${esc(p.fileName)}</b><p>${esc(p.busy)}</p></div></section>`;
+    else if (p?.duplicate) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon("info", "mr-accent")}<div><b>${esc(p.fileName)}</b><p>\uC774\uBBF8 \uAC00\uC838\uC628 \uD30C\uC77C\uC785\uB2C8\uB2E4. (${esc(p.duplicate.name)})</p>
+      <button type="button" class="mr-link" data-action="open-detail" data-id="${esc(p.duplicate.id)}">\uAE30\uC874 \uAE30\uB85D \uC5F4\uAE30</button></div></section>`;
+    else if (p?.activity) {
+      const a = p.activity, s = a.summary || {}, resort = resortOf(a);
+      preview = `<section class="mr-card mr-pad mr-stack mr-preview">
+      <div class="mr-row"><div class="mr-file">${icon("check_circle", "mr-ok")}<span>${esc(p.fileName)}</span></div><span class="mr-mono">${formatBytes(p.fileBytes)}</span></div>
+      <div class="mr-sub mr-pad-sm mr-stack-sm">
+        <div class="mr-row"><span class="mr-label mr-accent">${resort ? `${esc(resort.name)} \xB7 \uB0A0\uC9DC \uC790\uB3D9 \uC778\uC2DD\uB428` : "\uC2A4\uD0A4\uC7A5 \uBBF8\uC778\uC2DD \xB7 \uB0A0\uC9DC \uC790\uB3D9 \uC778\uC2DD\uB428"}</span><span class="mr-mono mr-warn">\uC678\uBD80 GPS</span></div>
+        <label class="mr-field"><span>\uC790\uB3D9 \uC0DD\uC131\uB41C \uB77C\uC774\uB529 \uC81C\uBAA9 (\uC218\uC815 \uAC00\uB2A5)</span><input type="text" data-input="title" maxlength="80" value="${esc(p.title)}"></label>
+        <span class="mr-small">${dateLabel(a, { weekday: true })} \xB7 GPS ${pointCount(a).toLocaleString("ko-KR")}\uC810</span>
+      </div>
+      ${a.analysisState !== "READY" ? `<p class="mr-note">${icon("schedule")}\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\uC740 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>` : ""}
+      <div class="mr-stat-grid">
+        <div class="mr-stat"><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(s.runDistanceM), "km")}</b></div>
+        <div class="mr-stat"><span>\uCD5C\uACE0 \uC18D\uB3C4</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
+        <div class="mr-stat"><span>\uD558\uAC15 \uACE0\uB3C4</span><b>${val(whole(s.descentM), "m")}</b></div>
+        <div class="mr-stat"><span>\uB77C\uC774\uB529 \uD69F\uC218</span><b>${val(s.rideCount, "\uD68C")}</b></div>
+      </div>
+      <div class="mr-sub mr-preview-route">${routeSvg(a, { w: 320, h: 150 })}${legend(a)}</div>
+    </section>`;
+    }
+    const canSave = Boolean(p?.activity) && !state.importing;
+    return `${header({ kicker: "IMPORT GPS RIDE", title: "\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30", back: "back" })}
+  <main class="mr-main mr-main-dock">
+    <section class="mr-card mr-pad mr-stack">
+      <div class="mr-row"><h2 class="mr-h2-text">\uD45C\uC900 GPS \uD30C\uC77C \uC120\uD0DD</h2><span class="mr-mono mr-accent">FIT \xB7 TCX \xB7 GPX</span></div>
+      <label class="mr-drop${state.importing ? " is-disabled" : ""}">
+        <input type="file" accept=".fit,.tcx,.gpx" class="mr-sr" data-input="file" ${state.importing || p?.busy ? "disabled" : ""}>
+        <span class="mr-drop-icon">${icon("upload_file")}</span>
+        <b>\uAE30\uAE30\uC5D0\uC11C GPS \uD30C\uC77C \uC120\uD0DD\uD558\uAE30</b>
+        <span>\uD2B9\uC815 \uC6CC\uCE58 \uC81C\uC870\uC0AC\uB098 \uC571\uC5D0 \uC885\uC18D\uB418\uC9C0 \uC54A\uC73C\uBA70, \uBAA8\uB4E0 \uD45C\uC900 FIT, TCX, GPX \uD30C\uC77C\uC744 \uC9C0\uC6D0\uD569\uB2C8\uB2E4. (\uCD5C\uB300 100 MB)</span>
+      </label>
+    </section>
+    ${preview}
+    <section class="mr-card-low mr-pad mr-info">${icon("layers", "mr-accent")}
+      <div><b>RIDE ON \uAE30\uB85D\uACFC \uB3D9\uC77C\uD55C \uD1B5\uD569 \uAD00\uB9AC</b>
+      <p>\uAC00\uC838\uC628 \uC678\uBD80 GPS \uAE30\uB85D\uC740 \uC774 \uAE30\uAE30 \uB0B4\uBD80(IndexedDB)\uC5D0\uB9CC \uC800\uC7A5\uB418\uBA70, RIDE ON \uC9C1\uC811 \uAE30\uB85D\uACFC \uB3D9\uC77C\uD558\uAC8C \uAD6C\uAC04 \uBD84\uC11D\uACFC \uC0C1\uC138 \uD1B5\uACC4\uB97C \uC81C\uACF5\uD569\uB2C8\uB2E4. 3D \uB9AC\uD50C\uB808\uC774, \uC0AC\uC9C4 \uC568\uBC94, SNS \uACF5\uC720 \uCE74\uB4DC\uB294 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5\uB429\uB2C8\uB2E4.</p></div>
+    </section>
+  </main>
+  <footer class="mr-dock mr-dock-2">
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${state.importing ? "disabled" : ""}>\uCDE8\uC18C</button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="save-import" ${canSave ? "" : "disabled"}>${state.importing ? "\uC800\uC7A5 \uC911\u2026" : "MY RIDE\uC5D0 \uC800\uC7A5"}</button>
+  </footer>`;
+  }
+  function detailView(a) {
+    const s = a.summary || {};
+    const resort = resortOf(a);
+    const untimed = a.analysisState !== "READY";
+    const range = elevationRange(a);
+    const hr = heartRate(a);
+    const shares = timeShares(a.summary);
+    const runs = runList(a);
+    const series = telemetrySeries(a);
+    const stat = (label, value, cls = "", hl = false) => `<div class="mr-stat${hl ? " mr-stat-hl" : ""}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
+    const time = (ms) => esc(formatDuration(ms));
+    const notice = untimed ? `<p class="mr-note">${icon("schedule")}\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\xB7\uB9AC\uD50C\uB808\uC774\uB294 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>` : needsAnalysis(a) ? `<p class="mr-note">${icon("progress_activity", "mr-spin")}\uAD6C\uAC04 \uBD84\uC11D \uC911\uC785\uB2C8\uB2E4\u2026</p>` : s.liftReferenceStatus && s.liftReferenceStatus !== "available" ? `<p class="mr-note">${icon("info")}\uB9AC\uD504\uD2B8 \uB370\uC774\uD130\uAC00 \uC5C6\uB294 \uC9C0\uC5ED\uC774\uB77C \uB9AC\uD504\uD2B8\uB294 \uC774\uB3D9 \uD328\uD134\uC73C\uB85C\uB9CC \uAD6C\uBD84\uD588\uC2B5\uB2C8\uB2E4.</p>` : "";
+    return `${header({
+      kicker: "RIDE DETAILS",
+      title: "\uB77C\uC774\uB529 \uC0C1\uC138 \uBD84\uC11D",
+      back: "back",
+      actions: `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="\uD3B8\uC9D1 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon("edit")}<span>\uD3B8\uC9D1</span></button>${soon("\uAE30\uB85D \uAD00\uB9AC \uBA54\uB274", "more_vert")}`
+    })}
+  <main class="mr-main mr-main-dock">
+    <section class="mr-card mr-hero">
+      <div class="mr-hero-art">${routeSvg(a, { w: 400, h: 220, cls: "mr-hero-svg" })}</div>
+      <div class="mr-hero-shade"></div>
+      <span class="mr-source mr-hero-tag ${isExternal(a) ? "mr-source-ext" : ""}">${a.source.format === "RIDE_ON" ? "RIDE ON \uC9C1\uC811 \uAE30\uB85D" : esc(sourceLabel(a))}</span>
+      <div class="mr-hero-text"><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778")}</span><span>\xB7</span><span class="mr-date">${dateLabel(a, { weekday: true })}</span></div>
+        <h2>${esc(a.name)}</h2></div>
+    </section>
+    ${notice}
+    <section class="mr-card mr-map-card">
+      <div class="mr-card-head"><div class="mr-h2">${icon("terrain", "mr-accent")}<h3>GPS \uACBD\uB85C</h3></div>${legend(a)}</div>
+      <div class="mr-map-box">${routeSvg(a, { w: 400, h: 240 })}
+        <div class="mr-map-foot"><span class="mr-chip-mono">${range ? `PEAK ${whole(range.max)}m \u2192 BASE ${whole(range.min)}m` : "\uACE0\uB3C4 \uC815\uBCF4 \uC5C6\uC74C"}</span>
+          <button type="button" class="mr-btn mr-btn-primary mr-soon" disabled aria-disabled="true" title="3D \uB9AC\uD50C\uB808\uC774 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon("play_arrow", "mr-fill")}<span>\uB9AC\uD50C\uB808\uC774 \uC900\uBE44 \uC911</span></button></div>
+      </div>
+    </section>
+    ${untimed ? "" : `<section class="mr-card mr-pad mr-stack">
+      <div class="mr-row"><h3 class="mr-h2-text">\uB77C\uC774\uB529 \uD1B5\uACC4 (TELEMETRY)</h3>${hr ? '<span class="mr-label mr-ok">\uC2EC\uBC15 \uB370\uC774\uD130 \uAE30\uB85D\uB428</span>' : ""}</div>
+      <div class="mr-stat-grid mr-stat-4">
+        ${stat("\uCD1D \uC774\uB3D9 \uAC70\uB9AC", val(km(s.totalDistanceM), "km"), "mr-mid")}
+        ${stat("\uC2E4\uC81C \uD65C\uC8FC \uAC70\uB9AC", val(km(s.runDistanceM), "km"), "mr-mid mr-accent", true)}
+        ${stat("\uCD5C\uACE0 \uC18D\uB3C4", val(kmh(s.maxSpeedMps), "km/h"), "mr-mid")}
+        ${stat("\uD3C9\uADE0 \uD65C\uC8FC \uC18D\uB3C4", val(kmh(s.averageRunSpeedMps), "km/h"), "mr-mid")}
+        ${stat("\uB204\uC801 \uD558\uAC15 \uACE0\uB3C4", val(whole(s.descentM), "m"), "mr-mid mr-accent")}
+        ${stat("\uCD5C\uACE0 \uACE0\uB3C4", val(whole(s.highestElevationM), "m"), "mr-mid")}
+        ${stat("\uB77C\uC774\uB529 \uD69F\uC218", val(s.rideCount, "\uD68C"), "mr-mid")}
+        ${stat("\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uD69F\uC218", val(s.liftCount, "\uD68C"), "mr-mid mr-warn")}
+        ${stat("\uC804\uCCB4 \uC774\uC6A9 \uC2DC\uAC04", time(s.totalElapsedMs), "mr-time")}
+        ${stat("\uC2E4\uC81C \uD65C\uC8FC \uC2DC\uAC04", time(s.runDurationMs), "mr-time mr-accent")}
+        ${stat("\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uC2DC\uAC04", time(s.liftDurationMs), "mr-time mr-warn")}
+        ${stat("\uD558\uC774\uD06C\uC5C5 \uC2DC\uAC04", time(s.ascentDurationMs), "mr-time mr-ok")}
+        ${stat("\uC815\uC9C0 \uBC0F \uD734\uC2DD \uC2DC\uAC04", time(s.stopDurationMs), "mr-time mr-muted")}
+        ${stat("\uBBF8\uBD84\uB958(UNKNOWN) \uC2DC\uAC04", time(s.unknownDurationMs), "mr-time mr-unknown")}
+      </div>
+      ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon("favorite", "mr-err mr-fill")}<div><b class="mr-block">\uC2EC\uBC15\uC218 (HEART RATE)</b><span class="mr-small">\uAE30\uB85D \uD30C\uC77C\uC758 \uC2EC\uBC15 \uB370\uC774\uD130</span></div></div>
+        <div class="mr-right"><b class="mr-block">\uD3C9\uADE0 ${hr.avg} bpm</b><span class="mr-small">\uCD5C\uB300 ${hr.max} bpm</span></div></div>` : ""}
+    </section>
+    <section class="mr-card mr-pad mr-stack-lg">
+      <div><div class="mr-row"><h3 class="mr-h2-text">\uC2DC\uAC04 \uBE44\uC728 \uBD84\uC11D</h3><span class="mr-mono">${shares ? `TOTAL ${formatShortDuration(shares.total)}` : ""}</span></div>
+        ${shares ? `<div class="mr-ratio">${shares.items.filter((i) => i.ms > 0).map((i) => `<div style="width:${i.pct}%;background:${SEGMENT_STYLE[i.type].color}" title="${SEGMENT_STYLE[i.type].label} ${i.pct}%"></div>`).join("")}</div>
+        <div class="mr-ratio-legend">${shares.items.filter((i) => i.ms > 0).map((i) => `<span><i style="background:${SEGMENT_STYLE[i.type].color}"></i>${SEGMENT_STYLE[i.type].label} ${i.pct}%</span>`).join("")}</div>` : '<p class="mr-small">\uAD6C\uAC04 \uBD84\uC11D \uACB0\uACFC\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>
+      <div class="mr-chart-grid">
+        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>\uACE0\uB3C4 \uBCC0\uD654 \uADF8\uB798\uD504</b><span class="mr-mono mr-accent">${range ? `${whole(range.min)}m \u2013 ${whole(range.max)}m` : "\u2014"}</span></div>${chart(series, "elevation", "#38BDF8", { fill: true })}</div>
+        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>\uC18D\uB3C4 \uBCC0\uD654 \uADF8\uB798\uD504</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${kmh(s.maxSpeedMps)} km/h` : "\u2014"}</span></div>${chart(series, "speed", "#10B981")}</div>
+      </div>
+    </section>
+    <section class="mr-card mr-pad mr-stack">
+      <div class="mr-row"><h3 class="mr-h2-text">\uAC1C\uBCC4 \uB77C\uC774\uB529 \uAD6C\uAC04 (RUNS)</h3><span class="mr-mono">\uCD1D ${runs.length}\uAC1C \uAD6C\uAC04</span></div>
+      <div class="mr-runs">${runs.length ? runs.map((r) => `<div class="mr-sub mr-pad-sm mr-row">
+        <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} \uCD9C\uBC1C` : `\uD65C\uC8FC ${r.index}`}</b>
+          <span class="mr-small">\uAC70\uB9AC ${km(r.distanceM) ?? "\u2014"}km \xB7 \uD558\uAC15 ${whole(r.dropM) ?? "\u2014"}m \xB7 ${formatDuration(r.durationMs)}</span></div></div>
+        <div class="mr-right"><b class="mr-accent mr-block">${kmh(r.maxSpeedMps) ?? "\u2014"} km/h</b><span class="mr-small">\uCD5C\uACE0 \uC18D\uB3C4</span></div></div>`).join("") : '<p class="mr-small">\uBD84\uC11D\uB41C \uD65C\uC8FC \uAD6C\uAC04\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>
+    </section>`}
+    <section class="mr-card mr-pad mr-stack-sm">
+      <div class="mr-row"><h3 class="mr-h2-text">\uB77C\uC774\uB529 \uBA54\uBAA8</h3><button type="button" class="mr-link mr-soon" disabled aria-disabled="true" title="\uBA54\uBAA8 \uC218\uC815 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">\uBA54\uBAA8 \uC218\uC815 (\uC900\uBE44 \uC911)</button></div>
+      <p class="mr-small">\uB4F1\uB85D\uB41C \uBA54\uBAA8\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</p>
+    </section>
+  </main>
+  <footer class="mr-dock mr-dock-4">
+    ${[["photo_library", "\uC0AC\uC9C4 \uC568\uBC94"], ["edit_note", "\uB77C\uC774\uB529 \uBA54\uBAA8"], ["3d_rotation", "3D \uB9AC\uD50C\uB808\uC774"], ["share", "SNS \uACF5\uC720"]].map(([i, l]) => `<button type="button" class="mr-dock-item mr-soon" disabled aria-disabled="true" title="${l} \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon(i)}<span>${l}</span><small>\uC900\uBE44 \uC911</small></button>`).join("")}
+  </footer>`;
+  }
+  async function render({ focus = true } = {}) {
+    if (!screen || screen.hidden) return;
+    let html;
+    try {
+      if (state.view === "import") html = importView();
+      else if (state.view === "detail") {
+        const activity = (await loadActivities()).find((a) => a.id === state.detailId) || await getRideActivity(state.detailId);
+        if (!activity) {
+          state.view = "list";
+          return render({ focus });
+        }
+        html = detailView(activity);
+        queueAnalysis(activity);
+      } else {
+        const all = await loadActivities();
+        html = listView(all);
+        all.forEach(queueAnalysis);
+      }
+    } catch (error) {
+      console.warn("MY RIDE render failed:", error);
+      html = `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D", back: "close" })}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon("error", "mr-err")}<div><b>\uAE30\uAE30 \uC800\uC7A5\uC18C\uB97C \uC5F4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.</b><p>\uBE0C\uB77C\uC6B0\uC800 \uC800\uC7A5 \uACF5\uAC04 \uC124\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694.</p></div></section></main>`;
+    }
+    if (screen.hidden) return;
+    const searching = document.activeElement?.dataset?.input === "query";
+    screen.innerHTML = html;
+    screen.dataset.view = state.view;
+    if (searching) {
+      const q = screen.querySelector('[data-input="query"]');
+      q?.focus();
+      q?.setSelectionRange(q.value.length, q.value.length);
+    } else if (focus) {
+      screen.scrollTop = 0;
+      screen.querySelector(".mr-header .mr-round")?.focus({ preventScroll: true });
+    }
+    void refreshEntry();
+  }
+  var analysing = /* @__PURE__ */ new Set();
+  function queueAnalysis(activity) {
+    if (!needsAnalysis(activity) || analysing.has(activity.id)) return;
+    analysing.add(activity.id);
+    void analyzeLocally(activity).then((updated) => {
+      analysing.delete(activity.id);
+      if (!updated) return;
+      state.activities = null;
+      if (screen && !screen.hidden && (state.view === "list" || state.detailId === activity.id)) void render({ focus: false });
+    });
+  }
+  function open(origin) {
+    if (!screen) return;
+    state.returnFocus = origin || document.activeElement;
+    state.view = "list";
+    state.openedView = document.body.dataset.mobileView;
+    screen.hidden = false;
+    document.body.classList.add("my-ride-open");
+    void render();
+  }
+  function close() {
+    if (!screen || screen.hidden) return;
+    screen.hidden = true;
+    screen.replaceChildren();
+    state.pending = null;
+    document.body.classList.remove("my-ride-open");
+    state.returnFocus?.focus?.({ preventScroll: true });
+    void refreshEntry();
+  }
+  function go(view, extra = {}) {
+    Object.assign(state, extra, { view });
+    void render();
+  }
+  function handleBack() {
+    if (!screen || screen.hidden) return false;
+    if (state.importing) return true;
+    if (state.view === "list") close();
+    else go("list", { pending: null });
+    return true;
+  }
+  async function choose(file) {
+    if (!file) return;
+    const fileName = file.name;
+    const step = async (busy) => {
+      state.pending = { fileName, busy };
+      await render({ focus: false });
+    };
+    await step("\uD30C\uC77C \uD655\uC778 \uC911\u2026");
+    try {
+      const format = (fileName.split(".").pop() || "").toUpperCase();
+      if (!["FIT", "TCX", "GPX"].includes(format)) throw new RideImportError("UNSUPPORTED_FORMAT", "unsupported");
+      if (!file.size || file.size > MAX_FILE_BYTES2) throw new RideImportError("INVALID_SIZE", "size");
+      const fingerprint = await fingerprintFile(format, file);
+      const existing = await getRideActivityByFingerprint(fingerprint);
+      if (existing) {
+        state.pending = { fileName, duplicate: existing };
+        return;
+      }
+      const activity = await convertRideFile(file, { fingerprint });
+      let analysed = activity;
+      if (activity.analysisState === "READY") {
+        await step("\uAD6C\uAC04 \uBD84\uC11D \uC911\u2026");
+        analysed = { ...activity, ...analyzeRideActivity(activity, await loadLiftReference(activity)) };
+      }
+      state.pending = { fileName, fileBytes: file.size, activity: analysed, title: activity.name };
+    } catch (error) {
+      state.pending = { fileName, error: messageFor(error) };
+      console.warn("MY RIDE import failed:", error?.code || error?.name || "unknown");
+    } finally {
+      if (state.view === "import") await render({ focus: false });
+    }
+  }
+  async function saveImport() {
+    const p = state.pending;
+    if (!p?.activity || state.importing) return;
+    state.importing = true;
+    await render({ focus: false });
+    try {
+      const name = (p.title || "").trim() || p.activity.name;
+      const result = await saveRideActivity({ ...p.activity, name });
+      state.activities = null;
+      state.importing = false;
+      go("detail", { detailId: result.activity.id, pending: null });
+    } catch (error) {
+      state.importing = false;
+      state.pending = { fileName: p.fileName, error: messageFor(error) };
+      console.warn("MY RIDE save failed:", error?.name || "unknown");
+      await render({ focus: false });
     }
   }
   function messageFor(error) {
     if (error?.code === "UNSUPPORTED_FORMAT") return "FIT, TCX \uB610\uB294 GPX \uD30C\uC77C\uC744 \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.";
     if (error?.code === "INVALID_SIZE") return "\uBE44\uC5B4 \uC788\uAC70\uB098 100 MB\uB97C \uB118\uB294 \uD30C\uC77C\uC740 \uAC00\uC838\uC62C \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.";
     if (error?.code === "NO_TRACK") return "GPS \uD2B8\uB799 \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.";
-    if (error?.code?.startsWith("INVALID_")) return "\uD30C\uC77C \uD615\uC2DD \uB610\uB294 \uB370\uC774\uD130\uAC00 \uC190\uC0C1\uB418\uC5C8\uC2B5\uB2C8\uB2E4.";
+    if (typeof error?.code === "string" && error.code.startsWith("INVALID_")) return "\uD30C\uC77C \uD615\uC2DD \uB610\uB294 \uB370\uC774\uD130\uAC00 \uC190\uC0C1\uB418\uC5C8\uC2B5\uB2C8\uB2E4.";
+    if (error?.name === "QuotaExceededError") return "\uAE30\uAE30 \uC800\uC7A5 \uACF5\uAC04\uC774 \uBD80\uC871\uD569\uB2C8\uB2E4.";
     return "\uAC00\uC838\uC624\uAE30\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4. \uC800\uC7A5 \uACF5\uAC04\uACFC \uD30C\uC77C\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694.";
   }
-  async function initialize() {
-    const input = $("myRideImportFile");
-    const status = $("myRideImportStatus");
-    if (!input || !status) return;
-    const dialog = $("myRideImportDialog");
-    const openButton = $("myRideOpenBtn");
-    const closeButton = $("myRideCloseBtn");
-    openButton?.addEventListener("click", () => {
-      dialog.hidden = false;
-      input.focus();
+  var searchTimer = 0;
+  function bind() {
+    screen.addEventListener("click", (event) => {
+      const el = event.target.closest("[data-action]");
+      if (!el || el.disabled) return;
+      const { action, value, id } = el.dataset;
+      if (action === "close") close();
+      else if (action === "back") handleBack();
+      else if (action === "open-import") go("import", { pending: null });
+      else if (action === "open-detail") go("detail", { detailId: id, pending: null });
+      else if (action === "season") {
+        state.filters.season = value;
+        state.filters.resort = "all";
+        void render({ focus: false });
+      } else if (action === "resort") {
+        state.filters.resort = value;
+        void render({ focus: false });
+      } else if (action === "sort") {
+        state.filters.order = state.filters.order === "desc" ? "asc" : "desc";
+        void render({ focus: false });
+      } else if (action === "save-import") void saveImport();
     });
-    closeButton?.addEventListener("click", () => {
-      dialog.hidden = true;
-      openButton.focus();
+    screen.addEventListener("input", (event) => {
+      const input = event.target;
+      if (input.dataset.input === "query") {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          state.filters.query = input.value;
+          void render({ focus: false });
+        }, 200);
+      } else if (input.dataset.input === "title" && state.pending) state.pending.title = input.value;
     });
-    dialog?.addEventListener("click", (event) => {
-      if (event.target === dialog) {
-        dialog.hidden = true;
-        openButton.focus();
-      }
-    });
-    dialog?.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        dialog.hidden = true;
-        openButton.focus();
-      }
-    });
-    try {
-      await renderActivities();
-      void listRideActivities().then(async (activities) => {
-        for (const activity of activities) await analyzeLocally(activity);
-      }).catch((error) => console.warn("RideActivity analysis deferred:", error));
-    } catch {
-      status.textContent = "\uAE30\uAE30 \uC800\uC7A5\uC18C\uB97C \uC5F4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.";
-    }
-    input.addEventListener("change", async () => {
+    screen.addEventListener("change", (event) => {
+      const input = event.target;
+      if (input.dataset.input !== "file") return;
       const file = input.files?.[0];
       input.value = "";
-      if (!file) return;
-      input.disabled = true;
-      status.textContent = `${file.name} \uD655\uC778 \uC911\u2026`;
-      try {
-        const result = await importRideFile(file);
-        await analyzeLocally(result.activity);
-        status.textContent = result.status === "duplicate" ? "\uC774\uBBF8 \uAC00\uC838\uC628 \uD30C\uC77C\uC785\uB2C8\uB2E4." : `${result.activity.name} \uC800\uC7A5 \uC644\uB8CC \xB7 ${formatBytes(result.storedBytes)} \xB7 ${Math.round(result.durationMs)}ms`;
-        await renderActivities();
-      } catch (error) {
-        status.textContent = messageFor(error);
-        console.warn("MY RIDE import failed:", error?.code || error?.name || "unknown");
-      } finally {
-        input.disabled = false;
+      void choose(file);
+    });
+    screen.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        handleBack();
       }
     });
+    document.addEventListener("click", (event) => {
+      const entry = event.target.closest("[data-mr-open]");
+      if (entry) {
+        event.preventDefault();
+        if ($("pcAccountModal") && !$("pcAccountModal").hidden) $("pcAccountCloseBtn")?.click();
+        open(entry);
+        return;
+      }
+      if (event.target.closest(".mobile-hud-bottom-nav .mobile-nav-item")) close();
+    });
+  }
+  function initialize() {
+    screen = $("myRideScreen");
+    if (!screen) return;
+    bind();
+    void refreshEntry();
+    new MutationObserver(() => {
+      if (document.body.dataset.mobileView !== state.openedView) close();
+    }).observe(document.body, { attributes: true, attributeFilter: ["data-mobile-view"] });
+  }
+  if (typeof window !== "undefined") {
+    window.PowderlineRideActivity = Object.freeze({ saveRideOnRecording: saveAndAnalyzeRideOn });
+    window.PowderlineMyRide = Object.freeze({ open, close, handleBack, isOpen: () => Boolean(screen && !screen.hidden) });
   }
   if (typeof document !== "undefined") {
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initialize, { once: true });
-    else void initialize();
+    else initialize();
   }
 })();
 /*! Bundled license information:

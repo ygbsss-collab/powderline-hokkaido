@@ -115,6 +115,7 @@
             <button id="logoutBtn" class="ghost" type="button" data-i18n="btnLogout">로그아웃</button>
           </div>
           <small id="authStatus" data-i18n="authReady">Supabase 연결 완료 — 로그인하면 코스를 동기화합니다.</small>
+          <button type="button" class="mr-entry mr-entry-pc" data-mr-entry data-mr-open aria-label="내 라이딩 기록 (MY RIDE) 열기"><span class="mr-entry-top"><span class="mr-entry-left"><span class="mr-entry-icon material-symbols-outlined" aria-hidden="true">downhill_skiing</span><span class="mr-entry-text"><b>내 라이딩 기록 (MY RIDE)</b><small>라이딩 분석 · 3D 리플레이 · 사진 · 공유</small></span></span><span class="material-symbols-outlined mr-entry-chevron" aria-hidden="true">chevron_right</span></span><span class="mr-entry-stats"><span><small>전체 기록</small><b data-mr-count>—</b></span><span><small>기기 저장 용량</small><b class="mr-entry-accent" data-mr-bytes>—</b></span></span></button>
         </section>
         <section id="adminPanel" class="admin-panel" hidden>
           <div class="section-title">
@@ -541,6 +542,8 @@
 </button>
 </div>
 </div>
+<!-- MY RIDE entry (Stitch 1): below the profile for members, below the admin console for admins -->
+<button type="button" class="mr-entry" data-mr-entry data-mr-open aria-label="내 라이딩 기록 (MY RIDE) 열기"><span class="mr-entry-top"><span class="mr-entry-left"><span class="mr-entry-icon material-symbols-outlined" aria-hidden="true">downhill_skiing</span><span class="mr-entry-text"><b>내 라이딩 기록 (MY RIDE)</b><small>라이딩 분석 · 3D 리플레이 · 사진 · 공유</small></span></span><span class="material-symbols-outlined mr-entry-chevron" aria-hidden="true">chevron_right</span></span><span class="mr-entry-stats"><span><small>전체 기록</small><b data-mr-count>—</b></span><span><small>기기 저장 용량</small><b class="mr-entry-accent" data-mr-bytes>—</b></span></span></button>
 <!-- 3. Account Settings Card -->
 <div class="rounded-xl bg-surface-container p-space-md shadow-md space-y-space-md">
 <div class="flex items-center gap-space-xs">
@@ -1453,17 +1456,7 @@
         <div id="weatherDetailBody" class="weather-detail-body"></div>
       </div>
     </section>
-    <button id="myRideOpenBtn" class="my-ride-open" type="button" aria-haspopup="dialog" aria-controls="myRideImportDialog">MY RIDE</button>
-    <div id="myRideImportDialog" class="my-ride-dialog" role="dialog" aria-modal="true" aria-labelledby="myRideImportTitle" hidden>
-      <section class="my-ride-import">
-        <div class="my-ride-heading"><h2 id="myRideImportTitle">외부 라이딩 기록 가져오기</h2><button id="myRideCloseBtn" type="button" aria-label="닫기">닫기</button></div>
-        <p>외부 라이딩 기록 가져오기</p>
-        <label for="myRideImportFile">FIT, TCX, GPX 파일 선택</label>
-        <input id="myRideImportFile" type="file" accept=".fit,.tcx,.gpx" />
-        <p id="myRideImportStatus" role="status" aria-live="polite"></p>
-        <div id="myRideImportList"></div>
-      </section>
-    </div>
+    <section id="myRideScreen" class="mr-screen" role="dialog" aria-labelledby="mrTitle" hidden></section>
     <script src="./config.js"></script>
     <script src="./vendor/mapbox-gl.js"></script>
     <script src="./vendor/supabase.js"></script>

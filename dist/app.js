@@ -14617,6 +14617,8 @@ async function startPartyMemberSelectedRideOn() {
 
     if (isProfileGateOpen()) return true; // profile state not confirmed: stay until retry succeeds or sign-out
 
+    if (window.PowderlineMyRide?.handleBack?.()) return true; // MY RIDE: detail/import -> list -> account
+
     if (isProfileImageEditorOpen()) {
       if (isProfileSetupBlocking()) showProfileEditorError('프로필 사진을 등록하거나 기본 아바타를 선택해 저장해 주세요.');
       else closeProfileImageEditor();

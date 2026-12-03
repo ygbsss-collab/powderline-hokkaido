@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {readFile, mkdtemp, rm} from 'node:fs/promises';
+import {readFile, mkdtemp, rm, mkdir} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright-core';
 
+// MY RIDE (Stitch screens 1/2/10/3) in real Chrome: import -> preview -> save -> details, RIDE ON hook, restart
+// persistence, duplicates, untimed GPX, back navigation. SCREENSHOT_DIR=<dir> also saves mobile screenshots.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
-const mime = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml'};
+const fixtures = path.resolve('scripts/fixtures/ride-import');
+const shots = process.env.SCREENSHOT_DIR ? path.resolve(process.env.SCREENSHOT_DIR) : null;
+const mime = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
+  '.geojson': 'application/geo+json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png'};
 const server = createServer(async (request, response) => {
   const requested = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
   const filePath = path.resolve(root, `.${requested === '/' ? '/index.html' : requested}`);
@@ -22,20 +27,54 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
 const profile = await mkdtemp(path.join(os.tmpdir(), 'powderline-ride-browser-'));
 const executablePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const launch = () => chromium.launchPersistentContext(profile, {executablePath, headless: true, args: ['--no-sandbox']});
+const launch = () => chromium.launchPersistentContext(profile, {executablePath, headless: true, args: ['--no-sandbox'], viewport: {width: 390, height: 844}, deviceScaleFactor: 2});
+const errors = [];
+
+async function openPage(browser) {
+  const page = await browser.newPage();
+  page.on('pageerror', error => errors.push(String(error)));
+  page.on('console', message => { if (message.type() === 'error' && /ride|MY RIDE|mr-/i.test(message.text())) errors.push(message.text()); });
+  await page.goto(`http://127.0.0.1:${port}/`, {waitUntil: 'domcontentloaded'});
+  await page.waitForFunction(() => window.PowderlineMyRide && document.getElementById('myRideScreen'));
+  // Logged-out mobile web shows the login gate over everything; emulate the signed-in screen for MY RIDE only.
+  await page.addStyleTag({content: '#mobileAuthContainer, #mobileIntroScreen, .mobile-intro { display: none !important; }'});
+  await page.waitForFunction(() => document.body.dataset.mobileView === 'home');
+  await page.waitForTimeout(500); // let the app finish its start-up screen switches
+  return page;
+}
+const screen = page => page.locator('#myRideScreen');
+const shot = async (page, name) => { if (shots) await page.screenshot({path: path.join(shots, `${name}.png`)}); };
+async function importFile(page, name, title) {
+  await screen(page).locator('[data-action="open-import"]').first().click();
+  await screen(page).locator('[data-input="file"]').setInputFiles(path.join(fixtures, name));
+  await page.waitForFunction(() => document.querySelector('#myRideScreen [data-action="save-import"]:not([disabled])') || document.querySelector('#myRideScreen .mr-alert[role="alert"]'));
+  if (title) await screen(page).locator('[data-input="title"]').fill(title);
+  if (name === 'kiroro-day-sample.gpx') await shot(page, '3-import-preview');
+  await screen(page).locator('[data-action="save-import"]').click();
+  await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'detail');
+  await screen(page).locator('.mr-header [data-action="back"]').click();
+  await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'list');
+}
+
 let browser;
 try {
+  if (shots) await mkdir(shots, {recursive: true});
   browser = await launch();
-  let page = await browser.newPage();
-  await page.goto(`http://127.0.0.1:${port}/`, {waitUntil: 'domcontentloaded'});
-  const input = page.locator('#myRideImportFile');
-  await input.waitFor({state: 'attached'});
-  await page.locator('#myRideOpenBtn').click();
-  const fixtures = ['ride-sample.fit', 'ride-sample.tcx', 'ride-sample.gpx', 'untimed-sample.gpx'];
-  for (const name of fixtures) {
-    await input.setInputFiles(path.resolve('scripts/fixtures/ride-import', name));
-    await page.waitForFunction(() => document.getElementById('myRideImportStatus').textContent.includes('저장 완료'));
-  }
+  let page = await openPage(browser);
+  assert.equal(await page.locator('#myRideOpenBtn').count(), 0, 'temporary map button removed');
+  assert.equal(await page.locator('#mobileAccountScreen [data-mr-entry]').count(), 1, 'entry card in the account screen');
+  assert.equal(await page.locator('.auth-panel [data-mr-entry]').count(), 1, 'entry card in the PC account panel');
+  await page.evaluate(() => window.PowderlineMyRide.open());
+  await screen(page).locator('.mr-empty').waitFor();
+  await shot(page, '2-list-empty');
+
+  await importFile(page, 'ride-sample.fit');
+  await importFile(page, 'ride-sample.tcx');
+  await importFile(page, 'ride-sample.gpx');
+  await importFile(page, 'untimed-sample.gpx');
+  await importFile(page, 'kiroro-day-sample.gpx', '키로로 화면 검수');
+  assert.equal(await screen(page).locator('.mr-ride-card').count(), 5);
+
   const rideOn = await page.evaluate(async () => window.PowderlineRideActivity.saveRideOnRecording({
     id: 'browser-ride-on', ownerId: 'browser-local-user', region: 'furano', startedAt: '2026-12-03T01:00:00Z',
     points: [
@@ -47,35 +86,59 @@ try {
   assert.equal((await page.evaluate(() => window.PowderlineRideActivity.saveRideOnRecording({
     id: 'browser-ride-on', points: [{lat: 43.1, lng: 142.4, time: '2026-12-03T01:00:00Z'}]
   }, {name: 'Duplicate'}))).status, 'duplicate');
-  assert.equal(await page.locator('#myRideImportList details').count(), 4);
-  assert.equal(await page.locator('#gpxInput').getAttribute('accept'), '.gpx,application/gpx+xml');
+  await page.waitForFunction(() => document.querySelectorAll('#myRideScreen .mr-ride-card').length === 6);
+  assert.equal(await page.locator('#gpxInput').getAttribute('accept'), '.gpx,application/gpx+xml', 'course GPX import untouched');
+  await shot(page, '2-list');
+
+  // details of the Kiroro sample: hike-up / unknown legend, telemetry, heart rate, runs; later-step features disabled
+  await screen(page).locator('.mr-ride-card', {hasText: '키로로 화면 검수'}).click();
+  await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'detail');
+  const detail = await screen(page).innerText();
+  for (const text of ['키로로', '하이크업', '미분류', '라이딩 통계', '심박수', '개별 라이딩 구간', 'R1']) assert.ok(detail.includes(text), text);
+  assert.ok(await screen(page).locator('.mr-dock-item[disabled]').count() === 4, 'photo/memo/replay/share disabled');
+  assert.ok(await screen(page).locator('.mr-map-box polyline').count() > 3);
+  await shot(page, '4-detail');
+  for (const [i, frac] of [[2, .45], [3, 1]]) {
+    const scrolled = await screen(page).evaluate((el, f) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * f; return [el.scrollTop, el.scrollHeight, el.clientHeight, getComputedStyle(el).overflowY, el.dataset.view]; }, frac);
+    assert.ok(scrolled[0] > 0, 'detail screen scrolls ' + JSON.stringify(scrolled));
+    if (shots) await page.screenshot({path: path.join(shots, `4-detail-${i}.png`)});
+  }
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'list');
+
+  await screen(page).locator('.mr-ride-card', {hasText: '시각 정보 없음'}).click();
+  await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'detail');
+  assert.ok((await screen(page).innerText()).includes('전체 경로 표시만 지원'));
+  assert.equal(await screen(page).locator('.mr-stat-4').count(), 0, 'no telemetry for untimed GPX');
+  await shot(page, '4-detail-untimed');
+  assert.equal(await page.evaluate(() => window.PowderlineMyRide.handleBack()), true);
+  assert.equal(await page.evaluate(() => window.PowderlineMyRide.handleBack()), true);
+  assert.equal(await page.evaluate(() => window.PowderlineMyRide.isOpen()), false, 'back closes MY RIDE from the list');
   await browser.close();
+
+  // restart: everything persisted in IndexedDB and analysed once
   browser = await launch();
-  page = await browser.newPage();
-  await page.goto(`http://127.0.0.1:${port}/`, {waitUntil: 'domcontentloaded'});
-  await page.waitForFunction(() => document.querySelectorAll('#myRideImportList details').length === 5);
-  const names = await page.locator('#myRideImportList summary').allTextContents();
-  assert.equal(names.length, 5);
-  assert.ok(names.some(name => name.includes('Browser RIDE ON')));
-  const analysisStates = await page.evaluate(() => new Promise((resolve, reject) => {
+  page = await openPage(browser);
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-mr-count]')].some(n => n.textContent === '6개'));
+  await page.evaluate(() => window.PowderlineMyRide.open());
+  await page.waitForFunction(() => document.querySelectorAll('#myRideScreen .mr-ride-card').length === 6);
+  const versions = await page.evaluate(() => new Promise((resolve, reject) => {
     const request = indexedDB.open('powderline.rideActivity', 1);
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
-      const db = request.result;
-      const read = db.transaction('activities', 'readonly').objectStore('activities').getAll();
-      read.onsuccess = () => { db.close(); resolve(read.result.map(activity => activity.summary?.analysisVersion)); };
-      read.onerror = () => { db.close(); reject(read.error); };
+      const read = request.result.transaction('activities', 'readonly').objectStore('activities').getAll();
+      read.onsuccess = () => { request.result.close(); resolve(read.result.map(a => a.summary?.analysisVersion)); };
     };
   }));
-  assert.deepEqual(analysisStates, [1, 1, 1, 1, 1]);
-  assert.equal((await page.evaluate(() => window.PowderlineRideActivity.saveRideOnRecording({
-    id: 'browser-ride-on', points: [{lat: 43.1, lng: 142.4, time: '2026-12-03T01:00:00Z'}]
-  }, {name: 'Duplicate after restart'}))).status, 'duplicate');
-  assert.ok(await page.locator('#myRideImportList').getByText('시각 정보 없음', {exact: false}).count() >= 1);
-  await page.locator('#myRideImportFile').setInputFiles(path.resolve('scripts/fixtures/ride-import/ride-sample.fit'));
-  await page.waitForFunction(() => document.getElementById('myRideImportStatus').textContent.includes('이미 가져온 파일'));
-  assert.equal(await page.locator('#myRideImportList details').count(), 5);
-  console.log(JSON.stringify({browser: 'Chrome headless', imported: 4, rideOnSaved: true, afterRestart: names.length, duplicateBlocked: true, routeOnlyPreview: true}));
+  assert.deepEqual(versions, [1, 1, 1, 1, 1, 1]);
+  await screen(page).locator('[data-input="query"]').fill('키로로');
+  await page.waitForFunction(() => document.querySelectorAll('#myRideScreen .mr-ride-card').length === 1);
+  await screen(page).locator('[data-action="open-import"]').first().click();
+  await screen(page).locator('[data-input="file"]').setInputFiles(path.join(fixtures, 'ride-sample.fit'));
+  await page.waitForFunction(() => document.getElementById('myRideScreen').innerText.includes('이미 가져온 파일'));
+  assert.equal(await screen(page).locator('[data-action="save-import"]').isDisabled(), true);
+  assert.deepEqual(errors, []);
+  console.log(JSON.stringify({browser: 'Chrome headless', imported: 5, rideOnSaved: true, afterRestart: 6, duplicateBlocked: true, untimedRouteOnly: true, screenshots: shots}));
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));
