@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {DOMParser} from '@xmldom/xmldom';
 import {indexedDB} from 'fake-indexeddb';
+import {FitBaseType, FitEncoder} from 'fit-file-parser/encoder';
 import {convertRideFile, importRideFile, parseFit, RideImportError} from '../dist/ride-activity-import.mjs';
 import {getRideActivity, listRideActivities} from '../dist/ride-activity-store.mjs';
 
@@ -73,4 +74,39 @@ test('Garmin SDK Activity.fit sample decodes as an actual FIT file', async t => 
   assert.equal(parsed.tracks[0].points.length, 3601);
   assert.equal(parsed.tracks[0].points[0].heartRateBpm, 126);
   assert.equal(parsed.tracks[0].points[0].speedMps, 1);
+});
+
+test('standard files require no manufacturer or vendor extension fields', async () => {
+  const encoder = new FitEncoder();
+  const field = (number, size, baseType, value) => ({number, size, baseType, value});
+  for (const [index, second] of [0, 10].entries()) {
+    encoder.writeMessage(20, [
+      field(253, 4, FitBaseType.Uint32, FitEncoder.toFitTimestamp(new Date(`2026-01-10T00:00:${String(second).padStart(2, '0')}Z`))),
+      field(0, 4, FitBaseType.Sint32, Math.round((43.1 + index * 0.001) * 2 ** 31 / 180)),
+      field(1, 4, FitBaseType.Sint32, Math.round(142.4 * 2 ** 31 / 180))
+    ]);
+  }
+  const fit = await convertRideFile(new File([encoder.close()], 'generic.fit'), options);
+  assert.equal(fit.tracks[0].points.length, 2);
+  assert.equal(fit.tracks[0].points[0].elevationM, null);
+  assert.equal(fit.tracks[0].points[0].heartRateBpm, null);
+  assert.equal(fit.tracks[0].points[0].speedMps, null);
+
+  const tcx = await convertRideFile(new File([`<?xml version="1.0"?><TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Other"><Lap StartTime="2026-01-10T00:00:00Z"><Track><Trackpoint><Time>2026-01-10T00:00:00Z</Time><Position><LatitudeDegrees>43.1</LatitudeDegrees><LongitudeDegrees>142.4</LongitudeDegrees></Position></Trackpoint><Trackpoint><Time>2026-01-10T00:00:10Z</Time><Position><LatitudeDegrees>43.2</LatitudeDegrees><LongitudeDegrees>142.5</LongitudeDegrees></Position></Trackpoint></Track></Lap></Activity></Activities></TrainingCenterDatabase>`], 'generic.tcx'), options);
+  assert.equal(tcx.tracks[0].points[0].elevationM, null);
+  assert.equal(tcx.tracks[0].points[0].speedMps, null);
+  assert.equal(tcx.tracks[0].points[0].heartRateBpm, null);
+
+  const gpx = await convertRideFile(new File([`<?xml version="1.0"?><gpx version="1.1" creator="independent-exporter" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg><trkpt lat="43.1" lon="142.4"><time>2026-01-10T00:00:00Z</time></trkpt><trkpt lat="43.2" lon="142.5"><time>2026-01-10T00:00:10Z</time></trkpt></trkseg></trk></gpx>`], 'generic.gpx'), options);
+  assert.equal(gpx.tracks[0].points[0].elevationM, null);
+  assert.equal(gpx.tracks[0].points[0].speedMps, null);
+  assert.equal(gpx.tracks[0].points[0].heartRateBpm, null);
+});
+
+test('GPX heart-rate extensions with different vendor-neutral names are optional', async () => {
+  const xml = `<?xml version="1.0"?><gpx version="1.1" creator="external" xmlns="http://www.topografix.com/GPX/1/1" xmlns:x="urn:external"><trk><trkseg><trkpt lat="43.1" lon="142.4"><time>2026-01-10T00:00:00Z</time><extensions><x:heartrate>123</x:heartrate><x:Speed>3.2</x:Speed></extensions></trkpt><trkpt lat="43.2" lon="142.5"><time>2026-01-10T00:00:10Z</time></trkpt></trkseg></trk></gpx>`;
+  const activity = await convertRideFile(new File([xml], 'extended.gpx'), options);
+  assert.equal(activity.tracks[0].points[0].heartRateBpm, 123);
+  assert.equal(activity.tracks[0].points[0].speedMps, 3.2);
+  assert.equal(activity.tracks[0].points[1].heartRateBpm, null);
 });

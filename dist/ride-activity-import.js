@@ -21694,6 +21694,11 @@
   var firstText = (node, name) => child(node, name)?.textContent?.trim() || null;
   var nestedText = (node, names) => names.reduce((current, name) => current && child(current, name), node)?.textContent?.trim() || null;
   var metric = (value) => value == null || value === "" ? null : Number(value);
+  var extensionMetric = (node, names) => {
+    const wanted = new Set(names.map((name) => name.toLowerCase()));
+    const field = Array.from(node?.getElementsByTagName("*") || []).find((item) => wanted.has(localName(item)?.toLowerCase()));
+    return metric(field?.textContent?.trim());
+  };
   function xmlDocument(text, expectedRoot, DOMParserCtor) {
     if (!DOMParserCtor) throw new RideImportError("UNAVAILABLE", "XML parser is unavailable");
     if (/<!DOCTYPE|<!ENTITY/i.test(text)) throw new RideImportError("INVALID_XML", "XML entities and DTDs are unsupported");
@@ -21739,8 +21744,8 @@
             lng: metric(pointNode.getAttribute("lon")),
             time: firstText(pointNode, "time"),
             elevationM: metric(firstText(pointNode, "ele")),
-            speedMps: metric(firstText(pointNode, "speed") || descendants(extensions, "speed")[0]?.textContent?.trim()),
-            heartRateBpm: metric(descendants(extensions, "hr")[0]?.textContent?.trim())
+            speedMps: metric(firstText(pointNode, "speed")) ?? extensionMetric(extensions, ["speed"]),
+            heartRateBpm: extensionMetric(extensions, ["hr", "heartrate", "HeartRateBpm"])
           }));
         }
       }
@@ -21774,7 +21779,7 @@
               lng: metric(firstText(position, "LongitudeDegrees")),
               time: firstText(node, "Time"),
               elevationM: metric(firstText(node, "AltitudeMeters")),
-              speedMps: metric(descendants(extension, "Speed")[0]?.textContent?.trim()),
+              speedMps: extensionMetric(extension, ["Speed"]),
               heartRateBpm: metric(nestedText(node, ["HeartRateBpm", "Value"])),
               distanceM: metric(firstText(node, "DistanceMeters"))
             }));

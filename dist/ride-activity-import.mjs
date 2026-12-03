@@ -23,6 +23,12 @@ const descendants = (node, name) => Array.from(node?.getElementsByTagName('*') |
 const firstText = (node, name) => child(node, name)?.textContent?.trim() || null;
 const nestedText = (node, names) => names.reduce((current, name) => current && child(current, name), node)?.textContent?.trim() || null;
 const metric = value => value == null || value === '' ? null : Number(value);
+const extensionMetric = (node, names) => {
+  const wanted = new Set(names.map(name => name.toLowerCase()));
+  const field = Array.from(node?.getElementsByTagName('*') || [])
+    .find(item => wanted.has(localName(item)?.toLowerCase()));
+  return metric(field?.textContent?.trim());
+};
 
 function xmlDocument(text, expectedRoot, DOMParserCtor) {
   if (!DOMParserCtor) throw new RideImportError('UNAVAILABLE', 'XML parser is unavailable');
@@ -69,8 +75,8 @@ export function parseGpx(text, DOMParserCtor = globalThis.DOMParser) {
           sourceIndex: track.points.length, sourceSegmentIndex: segmentIndex,
           lat: metric(pointNode.getAttribute('lat')), lng: metric(pointNode.getAttribute('lon')),
           time: firstText(pointNode, 'time'), elevationM: metric(firstText(pointNode, 'ele')),
-          speedMps: metric(firstText(pointNode, 'speed') || descendants(extensions, 'speed')[0]?.textContent?.trim()),
-          heartRateBpm: metric(descendants(extensions, 'hr')[0]?.textContent?.trim())
+          speedMps: metric(firstText(pointNode, 'speed')) ?? extensionMetric(extensions, ['speed']),
+          heartRateBpm: extensionMetric(extensions, ['hr', 'heartrate', 'HeartRateBpm'])
         }));
       }
     }
@@ -103,7 +109,7 @@ export function parseTcx(text, DOMParserCtor = globalThis.DOMParser) {
             lat: metric(firstText(position, 'LatitudeDegrees')),
             lng: metric(firstText(position, 'LongitudeDegrees')),
             time: firstText(node, 'Time'), elevationM: metric(firstText(node, 'AltitudeMeters')),
-            speedMps: metric(descendants(extension, 'Speed')[0]?.textContent?.trim()),
+            speedMps: extensionMetric(extension, ['Speed']),
             heartRateBpm: metric(nestedText(node, ['HeartRateBpm', 'Value'])),
             distanceM: metric(firstText(node, 'DistanceMeters'))
           }));
