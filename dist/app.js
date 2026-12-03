@@ -9008,7 +9008,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   // Item state from weather_admin_overview(): 실패 = last attempt failed; 지연 = no fresh data (models: run available
   // longer than 2 update intervals + 1 h ago, same rule as scripts/weather-model-watch.mjs freshness(); Best Match:
   // last collection > 5 h, i.e. more than one missed 2 h run) or recovered but not yet confirmed; 정상 otherwise.
-  const WEATHER_ADMIN_MODEL_LABEL = { jma_msm: 'JMA MSM', ecmwf_ifs025: 'ECMWF', gfs_seamless: 'GFS', best_match: 'Best Match' };
+  const WEATHER_ADMIN_MODEL_LABEL = { jma_msm: 'JMA MSM', ecmwf_ifs025: 'ECMWF', ecmwf_ifs: 'ECMWF (9km)', gfs_seamless: 'GFS', best_match: 'Best Match' };
   const WEATHER_ADMIN_POINT_LABEL = { summit: '정상', mid: '중간', base: '하단' };
   const WEATHER_ADMIN_REGISTRY = { pending: '등록 처리 중', ready: '수집 중', capacity_wait: '수집 한도 대기', needs_review: '확인 필요', inactive: '수집 중지' };
   const WEATHER_ADMIN_REGISTRY_REASON = { coordinates_unverified: '좌표 확인 실패로 수집 보류', duplicate_point: '다른 지역과 같은 지점', ski_capacity_wait: '3지점 전환 대기' };
