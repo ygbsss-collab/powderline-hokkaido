@@ -21610,6 +21610,9 @@
     const hash = await cryptoApi.subtle.digest("SHA-256", await file.arrayBuffer());
     return `${normalizedFormat}:${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
   }
+  function rideOnFingerprint(recordingId) {
+    return `RIDE_ON:${requiredText(recordingId, "recordingId")}`;
+  }
   function openRideActivityDatabase(indexedDb = globalThis.indexedDB) {
     if (!indexedDb?.open) return Promise.reject(new Error("IndexedDB is unavailable"));
     return new Promise((resolve, reject) => {
@@ -21886,7 +21889,53 @@
     };
   }
 
+  // dist/ride-on-activity.mjs
+  var finiteOrNull = (value) => value == null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value);
+  var nonnegativeOrNull = (value) => {
+    const number = finiteOrNull(value);
+    return number !== null && number >= 0 ? number : null;
+  };
+  function convertRideOnRecording(recording, { name, finishedAt = (/* @__PURE__ */ new Date()).toISOString() } = {}) {
+    if (!recording?.id || !Array.isArray(recording.points) || !recording.points.length) return null;
+    const points = recording.points.map((point, index) => ({
+      sourceIndex: index,
+      sourceSegmentIndex: Number.isInteger(point.sourceSegmentIndex) && point.sourceSegmentIndex >= 0 ? point.sourceSegmentIndex : 0,
+      lat: point.lat,
+      lng: point.lng,
+      time: point.time ?? null,
+      elevationM: finiteOrNull(point.elevation ?? point.altitude),
+      accuracyM: nonnegativeOrNull(point.accuracy),
+      speedMps: nonnegativeOrNull(point.speed),
+      heartRateBpm: null,
+      distanceM: null
+    }));
+    const breaks = [];
+    for (let index = 1; index < points.length; index++) {
+      if (points[index].sourceSegmentIndex !== points[index - 1].sourceSegmentIndex) {
+        breaks.push({ afterPointIndex: index - 1, kind: "RECORDING_PAUSE", time: points[index].time });
+      }
+    }
+    return normalizeRideActivity({
+      schemaVersion: RIDE_ACTIVITY_SCHEMA_VERSION,
+      id: recording.id,
+      ownerId: recording.ownerId ?? null,
+      name: name || `RIDE ON ${recording.startedAt || points[0].time || ""}`.trim(),
+      source: { format: "RIDE_ON", fingerprint: rideOnFingerprint(recording.id), fileName: null },
+      startedAt: recording.startedAt ?? points[0].time,
+      endedAt: finishedAt,
+      regionId: recording.region ?? null,
+      linkedRouteId: recording.id,
+      tracks: [{ sourceTrackIndex: 0, points, breaks }],
+      segments: []
+    });
+  }
+  async function saveRideOnRecording(recording, details = {}, indexedDb = globalThis.indexedDB) {
+    const activity = convertRideOnRecording(recording, details);
+    return activity ? saveRideActivity(activity, indexedDb) : { status: "empty", activity: null };
+  }
+
   // src/ride-activity-entry.mjs
+  if (typeof window !== "undefined") window.PowderlineRideActivity = Object.freeze({ saveRideOnRecording });
   var $ = (id) => document.getElementById(id);
   var formatBytes = (value) => value < 1024 ? `${value} B` : value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KB` : `${(value / (1024 * 1024)).toFixed(1)} MB`;
   function svgPreview(activity, container) {

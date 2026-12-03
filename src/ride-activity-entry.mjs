@@ -1,5 +1,8 @@
 import {importRideFile} from '../dist/ride-activity-import.mjs';
 import {listRideActivities} from '../dist/ride-activity-store.mjs';
+import {saveRideOnRecording} from '../dist/ride-on-activity.mjs';
+
+if (typeof window !== 'undefined') window.PowderlineRideActivity = Object.freeze({saveRideOnRecording});
 
 const $ = id => document.getElementById(id);
 const formatBytes = value => value < 1024 ? `${value} B` : value < 1024 * 1024

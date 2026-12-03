@@ -36,20 +36,35 @@ try {
     await input.setInputFiles(path.resolve('scripts/fixtures/ride-import', name));
     await page.waitForFunction(() => document.getElementById('myRideImportStatus').textContent.includes('저장 완료'));
   }
+  const rideOn = await page.evaluate(async () => window.PowderlineRideActivity.saveRideOnRecording({
+    id: 'browser-ride-on', ownerId: 'browser-local-user', region: 'furano', startedAt: '2026-12-03T01:00:00Z',
+    points: [
+      {lat: 43.1, lng: 142.4, time: '2026-12-03T01:00:00Z', elevation: 850, accuracy: 5, speed: 0, sourceSegmentIndex: 0},
+      {lat: 43.2, lng: 142.5, time: '2026-12-03T01:00:20Z', elevation: 840, accuracy: 5, speed: 8, sourceSegmentIndex: 0}
+    ]
+  }, {name: 'Browser RIDE ON'}));
+  assert.equal(rideOn.status, 'saved');
+  assert.equal((await page.evaluate(() => window.PowderlineRideActivity.saveRideOnRecording({
+    id: 'browser-ride-on', points: [{lat: 43.1, lng: 142.4, time: '2026-12-03T01:00:00Z'}]
+  }, {name: 'Duplicate'}))).status, 'duplicate');
   assert.equal(await page.locator('#myRideImportList details').count(), 4);
   assert.equal(await page.locator('#gpxInput').getAttribute('accept'), '.gpx,application/gpx+xml');
   await browser.close();
   browser = await launch();
   page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${port}/`, {waitUntil: 'domcontentloaded'});
-  await page.waitForFunction(() => document.querySelectorAll('#myRideImportList details').length === 4);
+  await page.waitForFunction(() => document.querySelectorAll('#myRideImportList details').length === 5);
   const names = await page.locator('#myRideImportList summary').allTextContents();
-  assert.equal(names.length, 4);
+  assert.equal(names.length, 5);
+  assert.ok(names.some(name => name.includes('Browser RIDE ON')));
+  assert.equal((await page.evaluate(() => window.PowderlineRideActivity.saveRideOnRecording({
+    id: 'browser-ride-on', points: [{lat: 43.1, lng: 142.4, time: '2026-12-03T01:00:00Z'}]
+  }, {name: 'Duplicate after restart'}))).status, 'duplicate');
   assert.ok(await page.locator('#myRideImportList').getByText('시각 정보 없음', {exact: false}).count() >= 1);
   await page.locator('#myRideImportFile').setInputFiles(path.resolve('scripts/fixtures/ride-import/ride-sample.fit'));
   await page.waitForFunction(() => document.getElementById('myRideImportStatus').textContent.includes('이미 가져온 파일'));
-  assert.equal(await page.locator('#myRideImportList details').count(), 4);
-  console.log(JSON.stringify({browser: 'Chrome headless', imported: 4, afterRestart: names.length, duplicateBlocked: true, routeOnlyPreview: true}));
+  assert.equal(await page.locator('#myRideImportList details').count(), 5);
+  console.log(JSON.stringify({browser: 'Chrome headless', imported: 4, rideOnSaved: true, afterRestart: names.length, duplicateBlocked: true, routeOnlyPreview: true}));
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));

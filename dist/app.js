@@ -636,7 +636,7 @@
   const GPS_ROUTE_RENDER_INTERVAL_MS = 1000;
   const GPS_PERSIST_INTERVAL_MS = 5000;
   const gpsRecording = {
-    id: '', ownerId: '', status: 'idle', points: [], region: '', startedAt: null,
+    id: '', ownerId: '', status: 'idle', points: [], segmentIndex: 0, region: '', startedAt: null,
     elapsedBeforePauseMs: 0, lastResumedAt: null, watcherId: null, webWatcherId: null,
     watcherGeneration: 0, lastError: '', initialized: false
   };
@@ -5309,6 +5309,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         ownerId: gpsRecording.ownerId,
         status: gpsRecording.status,
         points: gpsRecording.points,
+        segmentIndex: gpsRecording.segmentIndex,
         region: gpsRecording.region,
         startedAt: gpsRecording.startedAt,
         elapsedBeforePauseMs: gpsRecording.elapsedBeforePauseMs,
@@ -5350,7 +5351,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     gpsRecordingDistanceKmValue = 0;
     gpsRecordingAction = '';
     Object.assign(gpsRecording, {
-      id: '', ownerId: '', status: 'idle', points: [], region: '', startedAt: null,
+      id: '', ownerId: '', status: 'idle', points: [], segmentIndex: 0, region: '', startedAt: null,
       elapsedBeforePauseMs: 0, lastResumedAt: null, watcherId: null, webWatcherId: null,
       lastError: ''
     });
@@ -5575,13 +5576,17 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (gpsRecording.status !== 'recording' || !location || location.simulated === true) return;
     const lat = Number(location.latitude ?? location.coords?.latitude);
     const lng = Number(location.longitude ?? location.coords?.longitude);
-    const accuracy = Number(location.accuracy ?? location.coords?.accuracy);
+    const rawAccuracy = location.accuracy ?? location.coords?.accuracy;
+    const accuracy = rawAccuracy == null ? NaN : Number(rawAccuracy);
     const rawTime = Number(location.time ?? location.timestamp ?? Date.now());
     const receivedAt = Date.now();
     const time = Number.isFinite(rawTime) ? rawTime : receivedAt; // measurement time is kept as-is (never replaced by receive time when present)
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return;
-    const altitude = Number.isFinite(Number(location.altitude ?? location.coords?.altitude)) ? Number(location.altitude ?? location.coords?.altitude) : null;
-    const fix = { lng, lat, elevation: altitude, altitude, time: new Date(time).toISOString(), timeMs: time, accuracy };
+    const rawAltitude = location.altitude ?? location.coords?.altitude;
+    const altitude = rawAltitude == null || !Number.isFinite(Number(rawAltitude)) ? null : Number(rawAltitude);
+    const rawSpeed = location.speed ?? location.coords?.speed;
+    const speed = rawSpeed == null || !Number.isFinite(Number(rawSpeed)) || Number(rawSpeed) < 0 ? null : Number(rawSpeed);
+    const fix = { lng, lat, elevation: altitude, altitude, speed, time: new Date(time).toISOString(), timeMs: time, accuracy };
     const previous = gpsRecording.points.at(-1);
     const previousTimed = previous ? { ...previous, timeMs: new Date(previous.time).getTime() } : null;
     const result = gpsFixFilter.evaluate(fix, { previous: previousTimed, receivedAt, resumeAt: gpsRecordingResumeAt, startedAtMs: new Date(gpsRecording.startedAt || receivedAt).getTime() });
@@ -5600,7 +5605,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       const last = gpsRecording.points.at(-1);
       const { timeMs, ...point } = accepted;
       if (last) gpsRecordingDistanceKmValue += horizontalMeters(last, point) / 1000;
-      gpsRecording.points.push(point);
+      gpsRecording.points.push({ ...point, sourceSegmentIndex: gpsRecording.segmentIndex });
     }
     gpsRecording.lastError = '';
     scheduleGpsRecordingPersist();
@@ -5714,7 +5719,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     const finishProcessing = beginGpsProcessing('panel');
     const transitionStartedAt = performance.now();
     Object.assign(gpsRecording, {
-      id: createRouteUuid(), ownerId, status: 'idle', points: [], region: $('#region')?.value || 'furano',
+      id: createRouteUuid(), ownerId, status: 'idle', points: [], segmentIndex: 0, region: $('#region')?.value || 'furano',
       startedAt: new Date().toISOString(), elapsedBeforePauseMs: 0, lastResumedAt: null, lastError: ''
     });
     gpsRecordingDistanceKmValue = 0;
@@ -5791,6 +5796,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         gpsRecordingResumeAt = Date.now();
       }
       if (gpsRecordingAction !== 'resuming' || gpsRecording.status !== 'paused') return;
+      if (gpsRecording.points.length) gpsRecording.segmentIndex += 1;
       gpsRecording.status = 'recording';
       armMyLocationFollow();
       gpsRecording.lastResumedAt = Date.now();
@@ -5854,14 +5860,27 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     try {
       await waitForGpsUiPaint();
       await waitForGpsWatcherTransition();
+      if (gpsRecording.status === 'recording') {
+        gpsRecording.elapsedBeforePauseMs = getGpsRecordingElapsedMs();
+        gpsRecording.lastResumedAt = null;
+        gpsRecording.status = 'paused';
+        persistGpsRecording();
+      }
       const ownerId = gpsRecording.ownerId;
       const points = gpsRecording.points.map(point => ({ ...point }));
+      const routePoints = points.map(({speed, sourceSegmentIndex, ...point}) => point);
+      if (points.length) {
+        if (!window.PowderlineRideActivity?.saveRideOnRecording) throw new Error('RideActivity storage is unavailable');
+        await window.PowderlineRideActivity.saveRideOnRecording({
+          id: gpsRecording.id, ownerId, points, region: gpsRecording.region, startedAt: gpsRecording.startedAt
+        }, {name});
+      }
       const savedRoute = {
         id: gpsRecording.id,
         name,
         region: gpsRecording.region,
-        km: distanceKm(points),
-        points,
+        km: distanceKm(routePoints),
+        points: routePoints,
         createdAt: gpsRecording.startedAt,
         updatedAt: new Date().toISOString(),
         source: 'local',
@@ -5879,6 +5898,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       void syncPendingGpsRoutes();
     } catch (error) {
       console.warn('GPS recording save failed:', error);
+      updateGpsRecordingUi();
       toast('기록을 로컬에 저장하지 못했습니다. 다시 시도하세요.');
     } finally {
       if (saveButton) {
@@ -5990,6 +6010,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       Object.assign(gpsRecording, {
         id: saved.id || createRouteUuid(), ownerId, status: saved.status,
         points: saved.points.filter(point => Number.isFinite(Number(point?.lng)) && Number.isFinite(Number(point?.lat))),
+        segmentIndex: Math.max(0, Number.isInteger(saved.segmentIndex) ? saved.segmentIndex : 0),
         region: saved.region || $('#region')?.value || 'furano', startedAt: saved.startedAt || new Date().toISOString(),
         elapsedBeforePauseMs: Number(saved.elapsedBeforePauseMs) || 0,
         lastResumedAt: saved.status === 'recording' ? (Number(saved.lastResumedAt) || Date.now()) : null,
@@ -5999,6 +6020,8 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       renderGpsRecordingRoute();
       updateGpsRecordingUi();
       if (gpsRecording.status === 'recording') {
+        if (gpsRecording.points.length) gpsRecording.segmentIndex += 1;
+        persistGpsRecording();
         gpsRecordingAction = 'starting';
         const finishTransition = beginGpsWatcherTransition();
         updateGpsRecordingUi();
