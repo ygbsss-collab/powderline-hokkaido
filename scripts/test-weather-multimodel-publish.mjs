@@ -87,7 +87,9 @@ const leadIdx = (mm, lead) => mm.hourly.time.findIndex(t => Math.round((Date.par
 {
   const {mm} = await publishRegion(region, {now, metaFn: META_STUB, previous: null, fetchFn: stub({holeAt: 20})});
   const src = mm.multimodel.hourly_source.summit, at = l => leadIdx(mm, l);
-  check('fallback.missing_value_not_zero_hour_to_best_match', src[at(20)] === 'best_match' && near(mm.hourly.summit.temperature_2m[at(20)], bm.hourly.summit.temperature_2m[at(20)]) && src[at(21)] === 'd0_3');
+  // JMA hole: that hour = the collected ECMWF 9 km alone (d0_3 min weight 0.35), never 0, never Best Match
+  check('fallback.jma_missing_hour_ecmwf_9km_only', src[at(20)] === 'd0_3' && JSON.stringify(mm.multimodel.hourly_weights.summit[at(20)]) === '{"ecmwf_ifs":1}'
+    && near(mm.hourly.summit.temperature_2m[at(20)], -4) && JSON.stringify(mm.multimodel.hourly_weights.summit[at(21)]) === '{"jma_msm":0.65,"ecmwf_ifs":0.35}');
 }
 {
   const {mm, issues} = await publishRegion(region, {now, metaFn: META_STUB, previous: null, fetchFn: stub({fail: ['best_match', 'jma_msm', 'ecmwf_ifs', 'gfs_seamless']})});

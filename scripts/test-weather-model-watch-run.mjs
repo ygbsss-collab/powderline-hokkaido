@@ -173,6 +173,36 @@ await test('admin alerts: 24 h stale -> one alert with region/model/point; 48 h 
   assert.equal(Object.values(A.store.db.alerts).length, 3, 'no new alert while healthy');
   assert(alerts.every(a => a.status === 'pending'), 'queued only (sending is a separate approved step)');
 });
+await test('JMA recovery notice does not wait for GFS: partial recovered (JMA items only) once; final recovered lists no JMA', async () => {
+  const A = env(); const two = ALL.filter(t => ['kiroro', 'yongpyong'].includes(t.region));
+  runTag = 70; NOW = Date.parse('2026-11-27T00:00:00Z'); bmAt = NOW - 30 * MIN;
+  await go(A, two);
+  const lat = String(JSON.parse(await readBmText('kiroro')).points.find(p => p.point_type === 'base').latitude);
+  failing = new Set([`${lat}|jma_msm`, `${lat}|gfs_seamless`]);
+  const step = async h => { NOW += h * HOUR; runTag++; bmAt = NOW - 30 * MIN; return go(A, two); };
+  for (let i = 0; i < 4; i++) await step(6);       // 24 h: one stale_24h with both items
+  const ids = a => a.items.map(i => `${i.region}/${i.model}/${i.point}`).sort();
+  let alerts = Object.values(A.store.db.alerts);
+  assert.deepEqual(alerts.map(a => a.kind), ['stale_24h']);
+  assert.deepEqual(ids(alerts[0]), ['kiroro/gfs_seamless/base', 'kiroro/jma_msm/base']);
+  failing = new Set([`${lat}|gfs_seamless`]);       // JMA back, GFS still down
+  await step(3);
+  alerts = Object.values(A.store.db.alerts);
+  const partial = alerts.filter(a => a.kind === 'recovered');
+  assert.equal(partial.length, 1, JSON.stringify(alerts.map(a => a.alert_key)));
+  assert.deepEqual(ids(partial[0]), ['kiroro/jma_msm/base']);
+  assert.match(partial[0].body, /JMA MSM/);
+  assert(Object.values(A.store.db.incidents).some(i => !i.closed_at), 'incident still open (GFS)');
+  await step(3); await step(3);                    // no repeat while GFS stays down
+  assert.equal(Object.values(A.store.db.alerts).filter(a => a.kind === 'recovered').length, 1);
+  failing = new Set();                             // GFS back: final recovered, without JMA (not sent by policy)
+  await step(6);
+  const rec = Object.values(A.store.db.alerts).filter(a => a.kind === 'recovered');
+  assert.equal(rec.length, 2);
+  const last = rec.find(a => a.alert_key.endsWith(':recovered'));
+  assert(last && !last.items.some(i => /^jma_/.test(i.model)), 'final notice carries no JMA item');
+  assert(Object.values(A.store.db.incidents).every(i => i.closed_at));
+});
 await test('Best Match not updated by the 2 h pipeline for 24 h -> its 3 points alert too', async () => {
   const B = env(); const one = ALL.filter(t => t.region === 'yongpyong');
   runTag = 50; NOW = Date.parse('2026-11-25T00:00:00Z'); bmAt = NOW - 30 * MIN;

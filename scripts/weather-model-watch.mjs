@@ -786,6 +786,7 @@ export function recordBestMatchFailures(state, targets, failures = [], now = Dat
 // item -> one 'stale_24h' alert; any item >= 48 h -> one 'stale_48h' alert; all recovered -> one 'recovered' alert and
 // the incident closes. alert_key = <incident_key>:<kind>: inserted once (DB on conflict do nothing).
 export const STALE_ALERT_MS = 24 * HOUR, STALE_REALERT_MS = 48 * HOUR;
+export const SHORT_RANGE_MODEL = /^(jma_|kma)/; // same rule as dispatch-weather-admin-alert/handler.ts
 const MODEL_LABEL = {jma_msm: 'JMA MSM', ecmwf_ifs025: 'ECMWF', ecmwf_ifs: 'ECMWF', gfs_seamless: 'GFS', best_match: 'Best Match'};
 const POINT_LABEL = {summit: '정상', mid: '중간', base: '하단'};
 export function staleItems(state, targets, now) {
@@ -820,6 +821,12 @@ export function evaluateAlerts({state, targets, incident = null, now = Date.now(
     inc.alerted_48h_at = iso(now);
     alerts.push(mk(inc, 'stale_48h', `날씨 데이터 48시간 미갱신 ${over48.length}건`, itemText(over48), over48));
   }
+  // Short-range (JMA / KMA) items that were stale in the previous check and are fresh now get their own recovery
+  // notice while other models keep the incident open; the final 'recovered' then no longer lists them (no repeat).
+  const key = i => `${i.region}|${i.model}|${i.point}`, still = new Set(stale.map(key));
+  const back = (inc.items || []).filter(i => SHORT_RANGE_MODEL.test(String(i.model || '')) && !still.has(key(i)));
+  if (back.length) alerts.push({...mk(inc, 'recovered', '날씨 데이터 갱신 정상화', `${itemText(back)} 복구 (다른 장애 ${stale.length}건 지속)`, back),
+    alert_key: `${inc.incident_key}:recovered:${iso(now)}`});
   return {incident: {...inc, items: stale}, alerts, stale};
 }
 

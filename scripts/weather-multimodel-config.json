@@ -14,7 +14,7 @@
   "past_window_h": 72,
   "past_source": "published Best Match file dist/data/weather/<region>.json (past_days) + JMA observations where available",
   "bands": [
-    {"id": "d0_3",   "label": "0~3일",   "lead_h": [1, 72],    "weights": {"jma_msm": 0.65, "ecmwf_ifs": 0.35}},
+    {"id": "d0_3",   "label": "0~3일",   "lead_h": [1, 72],    "weights": {"jma_msm": 0.65, "ecmwf_ifs": 0.35}, "min_available_weight": 0.35},
     {"id": "d4_7",   "label": "4~7일",   "lead_h": [73, 168],  "weights": {"ecmwf_ifs": 0.75, "gfs_seamless": 0.25}},
     {"id": "d8_10",  "label": "8~10일",  "lead_h": [169, 240], "weights": {"ecmwf_ifs": 1.0}},
     {"id": "d11_16", "label": "11~16일", "lead_h": [241, 384], "weights": {"best_match": 1.0}}
@@ -51,7 +51,8 @@
   },
   "missing_model_policy": {
     "rule": "renormalize weights over models with a real value at that hour; never treat a missing model as 0",
-    "min_available_weight": 0.6
+    "min_available_weight": 0.6,
+    "band_override": "a band's own min_available_weight wins (JP d0_3 = 0.35: JMA missing -> the already collected ECMWF 9 km alone, JMA back -> 65:35 again)"
   },
   "bias": {
     "variables": ["temperature_2m", "precipitation"],

@@ -88,11 +88,13 @@ for (const miss of ['ecmwf_ifs', 'gfs_seamless']) {
   const s = mm.multimodel.hourly_source.summit;
   check(`missing.${miss}_valid_no_missing_hours`, (miss === 'ecmwf_ifs' ? issues.some(i => i.includes('ECMWF IFS HRES 9km unavailable')) : issues.length === 0) && !s.includes('missing') && mm.hourly.summit.temperature_2m.every(v => v != null), {issues});
 }
-// 6. partial data (JMA hole 20..30 h) -> those hours Best Match, rest blended
+// 6. partial data (JMA hole 20..30 h) -> those hours ECMWF 9 km 100 %, 65:35 again before / after
 {
   const {mm, issues} = await pub({fetch: {partial: {id: 'jma_msm', from: 20, to: 30}}});
-  const s = mm.multimodel.hourly_source.summit;
-  check('partial.hole_hours_fallback_rest_blended', issues.length === 0 && s[lead(mm, 25)] === 'best_match' && s[lead(mm, 19)] === 'd0_3' && s[lead(mm, 31)] === 'd0_3');
+  const s = mm.multimodel.hourly_source.summit, w = mm.multimodel.hourly_weights.summit;
+  check('partial.jma_hole_hours_ecmwf_9km_rest_blended', issues.length === 0 && s[lead(mm, 25)] === 'd0_3' && JSON.stringify(w[lead(mm, 25)]) === '{"ecmwf_ifs":1}'
+    && mm.hourly.summit.temperature_2m[lead(mm, 25)] === -4
+    && JSON.stringify(w[lead(mm, 19)]) === '{"jma_msm":0.65,"ecmwf_ifs":0.35}' && JSON.stringify(w[lead(mm, 31)]) === '{"jma_msm":0.65,"ecmwf_ifs":0.35}');
   check('partial.weights_sum_1_everywhere', mm.multimodel.hourly_weights.summit.every(w => Math.abs(Object.values(w).reduce((x, y) => x + y, 0) - 1) < 0.002));
 }
 // 7. 429 then success (retry) / persistent timeout (fails after retries) / meta endpoint down
@@ -118,6 +120,21 @@ for (const miss of ['ecmwf_ifs', 'gfs_seamless']) {
   check('allfail.reused_best_match_values', !mm.multimodel.hourly_source.summit.includes('missing') &&
     mm.multimodel.model_sources.summit.best_match.reused_published_file === true &&
     mm.hourly.summit.temperature_2m.every((v, i) => v === bm.hourly.summit.temperature_2m[i] || (v == null && bm.hourly.summit.temperature_2m[i] == null)));
+}
+// 8b. JP short range: JMA down -> d0_3 = ECMWF 9 km 100 % (already collected data, no extra request);
+//     JMA back -> 65:35 again automatically; other bands unchanged
+{
+  const asked = [];
+  const counting = inner => async (id, ...rest) => { asked.push(id); return inner(id, ...rest); };
+  const run = async fetch => { asked.length = 0; const r = await publishRegion(region, {now, previous: null, fetchFn: counting(stubFetch(fetch)), metaFn: metaStub(RUN1)}); return {...r, asked: [...asked].sort()}; };
+  const ok = await run({}), down = await run({fail: ['jma_msm']}), back = await run({});
+  const w = r => r.mm.multimodel.hourly_weights.summit, s = r => r.mm.multimodel.hourly_source.summit, T = r => r.mm.hourly.summit.temperature_2m;
+  const d03 = r => [1, 10, 40, 66].map(L => lead(r.mm, L));
+  check('jp.jma_ok_d0_3_65_35', d03(ok).every(i => s(ok)[i] === 'd0_3' && JSON.stringify(w(ok)[i]) === '{"jma_msm":0.65,"ecmwf_ifs":0.35}'));
+  check('jp.jma_down_d0_3_ecmwf_9km_100', down.issues.length === 0 && d03(down).every(i => s(down)[i] === 'd0_3' && JSON.stringify(w(down)[i]) === '{"ecmwf_ifs":1}' && T(down)[i] === -4));
+  check('jp.jma_down_other_bands_unchanged', [100, 200, 300].every(L => T(down)[lead(down.mm, L)] === T(ok)[lead(ok.mm, L)]));
+  check('jp.jma_down_no_extra_request', JSON.stringify(down.asked) === JSON.stringify(ok.asked), {ok: ok.asked, down: down.asked});
+  check('jp.jma_back_65_35_again', JSON.stringify(back.mm.hourly.summit) === JSON.stringify(ok.mm.hourly.summit) && JSON.stringify(w(back)) === JSON.stringify(w(ok)));
 }
 // 9. older run arrives after a newer one was published -> that model excluded (fallback), recorded
 {

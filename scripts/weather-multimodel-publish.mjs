@@ -161,8 +161,9 @@ export function buildPoint(cfg, runs, bm, p, anchorMs) {
     if (band) {
       const vals = {}, fails = [];
       let used = null, switched = null;
+      const bandMinW = cfg.bands.find(x => x.id === band.band)?.min_available_weight ?? minW;
       for (const v of CORE) {
-        const b = blendAt(band.weights, runs, v, t, minW);
+        const b = blendAt(band.weights, runs, v, t, bandMinW);
         if (b.value == null) fails.push(`${v}: ${b.reason}`);
         else { vals[v] = NON_NEG.includes(v) ? Math.max(0, b.value) : b.value; if (v === 'temperature_2m') { used = b.used; switched = b.horizon_switch; } }
       }
