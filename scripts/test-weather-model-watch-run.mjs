@@ -188,7 +188,7 @@ await test('Best Match not updated by the 2 h pipeline for 24 h -> its 3 points 
 // ---------------- app: Supabase manifest path in dist/weather.js (real code in a vm) ----------------
 const src = readFileSync(path.join(ROOT, 'dist/weather.js'), 'utf8');
 const grab = (start, end) => { const a = src.indexOf(start), b = src.indexOf(end, a); if (a < 0 || b < 0) throw new Error(`section not found: ${start}`); return src.slice(a, b); };
-const code = grab('  const cache = new Map();', '  let regionId') + grab('  const getJson = url =>', '  // "2026-11-18T16:45:00+09:00"')
+const code = grab('  const STALE_MS = ', '  let regionId') + grab('  const getJson = url =>', '  // "2026-11-18T16:45:00+09:00"')
   + grab('  const wallTime = iso =>', '  function renderCard');
 function app(files, {native = true} = {}) {
   const storage = new Map(), calls = [];
@@ -214,9 +214,16 @@ const manifest = () => JSON.parse(sbText(MANIFEST_PATH));
 const ghFiles = sw => ({[`${GH}weather-source.json`]: sw, [`${GH}weather/kiroro.json`]: JSON.parse(readRepoBmText('kiroro')),
   [`${GH}weather-multimodel/kiroro.json`]: JSON.parse(readFileSync(path.join(ROOT, 'dist/data/weather-multimodel/kiroro.json'), 'utf8'))});
 const sbFiles = () => ({[`${SB}manifest.json`]: sbText(MANIFEST_PATH), [`${SB}weather/kiroro.json`]: sbText('weather/kiroro.json'), [`${SB}weather-multimodel/kiroro.json`]: sbText('weather-multimodel/kiroro.json')});
+// GitHub copies dated 1 h before the test's Supabase copy (in-memory only), so "newest wins" does not depend on the
+// fetched_at of the repo's committed weather data.
+const olderGhFiles = sw => {
+  const files = ghFiles(sw), at = iso(Date.parse(JSON.parse(sbText('weather-multimodel/kiroro.json')).fetched_at) - HOUR);
+  for (const k of [`${GH}weather/kiroro.json`, `${GH}weather-multimodel/kiroro.json`]) files[k].fetched_at = at;
+  return files;
+};
 
 await test('app: switch {"supabase": true} -> newest valid file from the manifest wins, saved for offline', async () => {
-  const A = app({...ghFiles({primary: 'multimodel', supabase: true}), ...sbFiles()});
+  const A = app({...olderGhFiles({primary: 'multimodel', supabase: true}), ...sbFiles()});
   const r = await A.ctx.load('kiroro');
   assert.equal(r.dataOrigin, 'supabase');
   assert.equal(r.forecastSource, 'multimodel');
@@ -225,7 +232,7 @@ await test('app: switch {"supabase": true} -> newest valid file from the manifes
   assert(A.calls.some(c => c.startsWith(`${SB}weather-multimodel/kiroro.json?v=`)));
 });
 await test('app: unchanged sha256 -> served from the device copy, no file download', async () => {
-  const A = app({...ghFiles({primary: 'multimodel', supabase: true}), ...sbFiles()});
+  const A = app({...olderGhFiles({primary: 'multimodel', supabase: true}), ...sbFiles()});
   await A.ctx.load('kiroro');
   A.ctx.cache.clear();
   const n = A.calls.filter(c => c.startsWith(`${SB}weather`)).length;
