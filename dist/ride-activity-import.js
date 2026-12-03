@@ -21952,7 +21952,7 @@
   }
 
   // dist/ride-activity-analysis.mjs
-  var RIDE_ANALYSIS_VERSION = 1;
+  var RIDE_ANALYSIS_VERSION = 2;
   var RAD = Math.PI / 180;
   var EARTH_M = 6371e3;
   var MAX_GAP_MS = 12e4;
@@ -22077,6 +22077,7 @@
   function makeEdges(track, liftLines, totals) {
     const points = track.points;
     const boundaries = new Set(track.breaks.map((entry) => entry.afterPointIndex));
+    const boundaryKinds = new Map(track.breaks.map((entry) => [entry.afterPointIndex, entry.kind]));
     const { badPosition, badElevation } = pointOutliers(points, boundaries);
     const edges = [];
     for (let index = 0; index + 1 < points.length; index++) {
@@ -22104,7 +22105,20 @@
         }
       }
       const speedMps = durationMs === null ? null : distanceM / (durationMs / 1e3);
-      const edge = { index, a, b, distanceM: invalid ? 0 : distanceM, durationMs, speedMps, elevationDelta, invalid };
+      const edge = {
+        index,
+        a,
+        b,
+        distanceM: invalid ? 0 : distanceM,
+        durationMs,
+        speedMps,
+        elevationDelta,
+        invalid,
+        // An interruption is not riding time: an explicit pause / segment split marked by the recorder or file, or a plain
+        // GPS gap (no marker, > MAX_GAP_MS between two fixes of the same segment).
+        interruption: broken ? "PAUSE" : durationMs !== null && durationMs > MAX_GAP_MS ? "GPS_GAP" : null,
+        boundaryKind: boundaryKinds.get(index) ?? null
+      };
       const candidate = candidateFor(edge, liftLines);
       edge.type = candidate.type;
       edge.liftId = candidate.liftId || null;
@@ -22147,14 +22161,15 @@
         const type = confirmCandidate(group[0].type, group) ? group[0].type : "UNKNOWN";
         const durationMs = group.reduce((sum, edge) => sum + (edge.durationMs || 0), 0);
         const distanceM = group.reduce((sum, edge) => sum + edge.distanceM, 0);
-        classified.push({ type, durationMs, distanceM, edges: group });
+        const interruption = group.length === 1 ? group[0].interruption : null;
+        classified.push({ type, durationMs, distanceM, edges: group, interruption });
         segments.push({
           type,
           trackIndex,
           startPoint: cursor,
           endPoint: end,
           confidence: { LIFT: 0.85, RUN: 0.75, ASCENT: 0.7, STOP: 0.7, UNKNOWN: 0.1 }[type],
-          method: type === "LIFT" ? "lift_geometry_direction_speed_ascent_v1" : "gps_motion_elevation_v1"
+          method: interruption === "PAUSE" ? `recording_pause_v2:${group[0].boundaryKind}` : interruption === "GPS_GAP" ? "gps_gap_v2" : type === "LIFT" ? "lift_geometry_direction_speed_ascent_v1" : "gps_motion_elevation_v1"
         });
         cursor = end;
       }
@@ -22185,7 +22200,9 @@
       liftDurationMs: hasTimedEdges ? liftGroups.reduce((sum, group) => sum + group.durationMs, 0) : null,
       ascentDurationMs: hasTimedEdges ? ascentGroups.reduce((sum, group) => sum + group.durationMs, 0) : null,
       stopDurationMs: hasTimedEdges ? stopGroups.reduce((sum, group) => sum + group.durationMs, 0) : null,
-      unknownDurationMs: hasTimedEdges ? classified.filter((group) => group.type === "UNKNOWN").reduce((sum, group) => sum + group.durationMs, 0) : null
+      unknownDurationMs: hasTimedEdges ? classified.filter((group) => group.type === "UNKNOWN" && !group.interruption).reduce((sum, group) => sum + group.durationMs, 0) : null,
+      pauseDurationMs: hasTimedEdges ? classified.filter((group) => group.interruption === "PAUSE").reduce((sum, group) => sum + group.durationMs, 0) : null,
+      gpsGapDurationMs: hasTimedEdges ? classified.filter((group) => group.interruption === "GPS_GAP").reduce((sum, group) => sum + group.durationMs, 0) : null
     };
     return { segments, summary };
   }
@@ -22240,9 +22257,14 @@
     LIFT: { label: "\uB9AC\uD504\uD2B8", color: "#F59E0B", dash: "6 4" },
     ASCENT: { label: "\uD558\uC774\uD06C\uC5C5", color: "#10B981", dash: "2 3" },
     STOP: { label: "\uC815\uC9C0", color: "#87929A", dash: null },
-    UNKNOWN: { label: "\uBBF8\uBD84\uB958", color: "#A78BFA", dash: "1 4" }
+    UNKNOWN: { label: "\uBBF8\uBD84\uB958", color: "#A78BFA", dash: "1 4" },
+    // not segment types: time the recording was paused / had no GPS fix (analysis v2), shown in the time ratio only
+    PAUSE: { label: "\uC77C\uC2DC\uC815\uC9C0", color: "#475569", dash: null },
+    GPS_GAP: { label: "GPS \uB2E8\uC808", color: "#F87171", dash: null }
   });
   var SEGMENT_ORDER = ["RUN", "LIFT", "ASCENT", "STOP", "UNKNOWN"];
+  var TIME_ORDER = [...SEGMENT_ORDER, "PAUSE", "GPS_GAP"];
+  var isGap = (segment) => typeof segment.method === "string" && segment.method.startsWith("gps_gap");
   var AREAS = [
     { id: "kiroro", name: "\uD0A4\uB85C\uB85C", lng: 140.99, lat: 43.07 },
     { id: "niseko", name: "\uB2C8\uC138\uCF54", lng: 140.69, lat: 42.86 },
@@ -22306,9 +22328,6 @@
     const d = new Date(iso), start = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1;
     return `${String(start % 100).padStart(2, "0")}/${String((start + 1) % 100).padStart(2, "0")}`;
   }
-  function seasonsOf(activities) {
-    return [...new Set(activities.map((a) => seasonOf(activityDate(a))).filter(Boolean))].sort().reverse();
-  }
   function seasonStats(activities) {
     const days = new Set(activities.map((a) => formatDate(activityDate(a))));
     const sum = (key) => {
@@ -22324,18 +22343,11 @@
       const r = resortOf(a);
       if (resort !== "all" && (r?.id || "unknown") !== resort) return false;
       if (!q) return true;
-      return [a.name, r?.name, formatDate(activityDate(a)), a.source?.fileName].some((v) => v && String(v).toLowerCase().includes(q));
+      const seasonLabel = seasonOf(activityDate(a));
+      return [a.name, r?.name, formatDate(activityDate(a)), a.source?.fileName, seasonLabel && `${seasonLabel} \uC2DC\uC98C`].some((v) => v && String(v).toLowerCase().includes(q));
     });
     out.sort((a, b) => String(activityDate(a)).localeCompare(String(activityDate(b))));
     return order === "desc" ? out.reverse() : out;
-  }
-  function resortChips(activities) {
-    const counts = /* @__PURE__ */ new Map();
-    for (const a of activities) {
-      const r = resortOf(a) || { id: "unknown", name: "\uC704\uCE58 \uBBF8\uD655\uC778" };
-      counts.set(r.id, { ...r, count: (counts.get(r.id)?.count || 0) + 1 });
-    }
-    return [...counts.values()].sort((a, b) => b.count - a.count);
   }
   function typedRuns(activity) {
     const runs = [];
@@ -22344,6 +22356,7 @@
       const typeAt = new Array(Math.max(0, track.points.length - 1)).fill(null);
       for (const s of segs) for (let e = s.startPoint; e < s.endPoint && e < typeAt.length; e++) typeAt[e] = s.type;
       const cuts = new Set(track.breaks.map((b) => b.afterPointIndex));
+      for (const s of segs) if (isGap(s)) for (let e = s.startPoint; e < s.endPoint; e++) cuts.add(e);
       let cur = null;
       for (let e = 0; e < typeAt.length; e++) {
         if (cuts.has(e)) {
@@ -22409,7 +22422,8 @@
           speed = dt > 0 && dt <= 120 ? meters2(prev, q) / dt : null;
         }
         if (speed != null && speed > 45) speed = null;
-        raw.push({ x: timed ? Date.parse(q.time) : raw.length, elevation: q.elevationM, speed, gapBefore: i === 0 ? raw.length > 0 : cuts.has(i - 1) });
+        const gap = Boolean(prev && timed && Date.parse(q.time) - Date.parse(prev.time) > 12e4);
+        raw.push({ x: timed ? Date.parse(q.time) : raw.length, elevation: q.elevationM, speed, gapBefore: i === 0 ? raw.length > 0 : cuts.has(i - 1) || gap });
       });
     }
     const stride = Math.max(1, Math.ceil(raw.length / maxPoints));
@@ -22448,11 +22462,13 @@
       LIFT: summary.liftDurationMs,
       ASCENT: summary.ascentDurationMs,
       STOP: summary.stopDurationMs,
-      UNKNOWN: summary.unknownDurationMs
+      UNKNOWN: summary.unknownDurationMs,
+      PAUSE: summary.pauseDurationMs,
+      GPS_GAP: summary.gpsGapDurationMs
     };
     const total = Object.values(ms).reduce((s, v) => s + (v || 0), 0);
     if (!total) return null;
-    return { total, items: SEGMENT_ORDER.map((type) => ({ type, ms: ms[type] || 0, pct: Math.round((ms[type] || 0) / total * 1e3) / 10 })) };
+    return { total, items: TIME_ORDER.map((type) => ({ type, ms: ms[type] || 0, pct: Math.round((ms[type] || 0) / total * 1e3) / 10 })) };
   }
   function runList(activity) {
     const out = [];
@@ -22527,7 +22543,7 @@
     view: "list",
     activities: null,
     detailId: null,
-    filters: { season: "all", resort: "all", query: "", order: "desc" },
+    filters: { query: "", order: "desc" },
     pending: null,
     importing: false,
     returnFocus: null,
@@ -22563,9 +22579,9 @@
       card.querySelector("[data-mr-bytes]").textContent = bytes;
     });
   }
-  function header({ kicker, title, back, actions = "" }) {
+  function header({ kicker, title, back = null, actions = "" }) {
     return `<header class="mr-header"><div class="mr-header-in">
-    <div class="mr-header-left"><button type="button" class="mr-round" data-action="${back}" aria-label="\uB4A4\uB85C \uAC00\uAE30">${icon("arrow_back")}</button>
+    <div class="mr-header-left">${back ? `<button type="button" class="mr-round" data-action="${back}" aria-label="\uB4A4\uB85C \uAC00\uAE30">${icon("arrow_back")}</button>` : ""}
     <div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title">${esc(title)}</h1></div></div>
     <div class="mr-header-right">${actions}</div></div></header>`;
   }
@@ -22636,24 +22652,19 @@
   }
   function listView(all) {
     const f = state.filters;
-    const seasons = seasonsOf(all);
-    if (f.season !== "all" && !seasons.includes(f.season)) f.season = "all";
-    const inSeason = f.season === "all" ? all : filterActivities(all, { season: f.season });
-    const stats = seasonStats(inSeason);
-    const chips = resortChips(inSeason);
-    if (f.resort !== "all" && !chips.some((c) => c.id === f.resort)) f.resort = "all";
     const shown = filterActivities(all, f);
-    const chip = (action, current, id, label) => `<button type="button" class="mr-chip ${current === id ? "is-on" : ""}" aria-pressed="${current === id}" data-action="${action}" data-value="${esc(id)}">${esc(label)}</button>`;
-    return `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D", back: "close", actions: soon("\uAE30\uB85D \uBC0F \uC800\uC7A5 \uACF5\uAC04 \uAD00\uB9AC", "database") })}
+    const stats = seasonStats(shown);
+    const isAll = !f.query.trim() && f.order === "desc";
+    return `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D" })}
   <main class="mr-main">
-    <section class="mr-card mr-pad mr-stack">
-      <div class="mr-row mr-wrap"><div class="mr-h2">${icon("analytics", "mr-accent")}<h2>\uC2DC\uC98C \uB204\uC801 \uD1B5\uACC4</h2></div>
-        <div class="mr-chips">${seasons.map((s) => chip("season", f.season, s, `${s} \uC2DC\uC98C`)).join("")}${chip("season", f.season, "all", "\uC804\uCCB4")}</div></div>
-      <div class="mr-stat-grid">
-        <div class="mr-stat"><span>\uCD1D \uB77C\uC774\uB529 \uC77C\uC218</span><b class="mr-big">${val(stats.days, "\uC77C")}</b></div>
-        <div class="mr-stat"><span>\uCD1D \uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-big mr-accent">${val(km(stats.runDistanceM), "km")}</b></div>
-        <div class="mr-stat"><span>\uB204\uC801 \uD558\uAC15 \uACE0\uB3C4</span><b class="mr-big">${val(whole(stats.descentM), "m")}</b></div>
-        <div class="mr-stat"><span>\uCD1D \uB77C\uC774\uB529 \uD69F\uC218</span><b class="mr-big">${val(stats.rideCount, "\uD68C")}</b></div>
+    <section class="mr-card mr-stats-compact">
+      <div class="mr-row"><div class="mr-h2">${icon("analytics", "mr-accent")}<h2>\uB204\uC801 \uD1B5\uACC4</h2><span class="mr-scope">${f.query.trim() ? `\uAC80\uC0C9 \uACB0\uACFC ${shown.length}\uAC74` : `\uC804\uCCB4 ${all.length}\uAC74`}</span></div>
+        <button type="button" class="mr-chip ${isAll ? "is-on" : ""}" aria-pressed="${isAll}" data-action="all">\uC804\uCCB4</button></div>
+      <div class="mr-stat-row">
+        <div><span>\uB77C\uC774\uB529 \uC77C\uC218</span><b>${val(stats.days, "\uC77C")}</b></div>
+        <div><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(stats.runDistanceM), "km")}</b></div>
+        <div><span>\uD558\uAC15 \uACE0\uB3C4</span><b>${val(whole(stats.descentM), "m")}</b></div>
+        <div><span>\uB77C\uC774\uB529 \uD69F\uC218</span><b>${val(stats.rideCount, "\uD68C")}</b></div>
       </div>
     </section>
     <section class="mr-card mr-pad mr-import-banner">
@@ -22668,11 +22679,9 @@
       <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon("upload_file")}<span>\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30</span></button>
     </section>` : `<section class="mr-controls">
       <div class="mr-search-row">
-        <label class="mr-search">${icon("search")}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="\uB0A0\uC9DC, \uC2A4\uD0A4\uC7A5\uBA85, \uB77C\uC774\uB529 \uC81C\uBAA9 \uAC80\uC0C9" aria-label="\uB77C\uC774\uB529 \uAE30\uB85D \uAC80\uC0C9"></label>
+        <label class="mr-search">${icon("search")}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="\uC2DC\uC98C(25/26), \uB0A0\uC9DC, \uC2A4\uD0A4\uC7A5\uBA85, \uC81C\uBAA9 \uAC80\uC0C9" aria-label="\uB77C\uC774\uB529 \uAE30\uB85D \uAC80\uC0C9"></label>
         <button type="button" class="mr-tool" data-action="sort">${icon("swap_vert", "mr-accent")}<span>${f.order === "desc" ? "\uCD5C\uC2E0\uC21C" : "\uC624\uB798\uB41C \uC21C"}</span></button>
-        <button type="button" class="mr-tool mr-soon" disabled aria-disabled="true" title="\uC120\uD0DD \uC0AD\uC81C \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon("checklist")}<span>\uC120\uD0DD</span></button>
       </div>
-      <div class="mr-chips mr-scroll">${chip("resort", f.resort, "all", `\uC804\uCCB4 (${inSeason.length})`)}${chips.map((c) => chip("resort", f.resort, c.id, c.name)).join("")}</div>
     </section>
     <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join("") : '<p class="mr-none">\uC870\uAC74\uC5D0 \uB9DE\uB294 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</section>`}
   </main>`;
@@ -22776,7 +22785,9 @@
         ${stat("\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uC2DC\uAC04", time(s.liftDurationMs), "mr-time mr-warn")}
         ${stat("\uD558\uC774\uD06C\uC5C5 \uC2DC\uAC04", time(s.ascentDurationMs), "mr-time mr-ok")}
         ${stat("\uC815\uC9C0 \uBC0F \uD734\uC2DD \uC2DC\uAC04", time(s.stopDurationMs), "mr-time mr-muted")}
-        ${stat("\uBBF8\uBD84\uB958(UNKNOWN) \uC2DC\uAC04", time(s.unknownDurationMs), "mr-time mr-unknown")}
+        ${stat("\uBBF8\uBD84\uB958 \uC2DC\uAC04", time(s.unknownDurationMs), "mr-time mr-unknown")}
+        ${stat("\uC77C\uC2DC\uC815\uC9C0 \uC2DC\uAC04", time(s.pauseDurationMs), "mr-time mr-muted")}
+        ${stat("GPS \uB2E8\uC808 \uC2DC\uAC04", time(s.gpsGapDurationMs), "mr-time mr-gap")}
       </div>
       ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon("favorite", "mr-err mr-fill")}<div><b class="mr-block">\uC2EC\uBC15\uC218 (HEART RATE)</b><span class="mr-small">\uAE30\uB85D \uD30C\uC77C\uC758 \uC2EC\uBC15 \uB370\uC774\uD130</span></div></div>
         <div class="mr-right"><b class="mr-block">\uD3C9\uADE0 ${hr.avg} bpm</b><span class="mr-small">\uCD5C\uB300 ${hr.max} bpm</span></div></div>` : ""}
@@ -22826,7 +22837,7 @@
       }
     } catch (error) {
       console.warn("MY RIDE render failed:", error);
-      html = `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D", back: "close" })}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon("error", "mr-err")}<div><b>\uAE30\uAE30 \uC800\uC7A5\uC18C\uB97C \uC5F4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.</b><p>\uBE0C\uB77C\uC6B0\uC800 \uC800\uC7A5 \uACF5\uAC04 \uC124\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694.</p></div></section></main>`;
+      html = `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D" })}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon("error", "mr-err")}<div><b>\uAE30\uAE30 \uC800\uC7A5\uC18C\uB97C \uC5F4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.</b><p>\uBE0C\uB77C\uC6B0\uC800 \uC800\uC7A5 \uACF5\uAC04 \uC124\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694.</p></div></section></main>`;
     }
     if (screen.hidden) return;
     const searching = document.activeElement?.dataset?.input === "query";
@@ -22945,17 +22956,13 @@
     screen.addEventListener("click", (event) => {
       const el = event.target.closest("[data-action]");
       if (!el || el.disabled) return;
-      const { action, value, id } = el.dataset;
+      const { action, id } = el.dataset;
       if (action === "close") close();
       else if (action === "back") handleBack();
       else if (action === "open-import") go("import", { pending: null });
       else if (action === "open-detail") go("detail", { detailId: id, pending: null });
-      else if (action === "season") {
-        state.filters.season = value;
-        state.filters.resort = "all";
-        void render({ focus: false });
-      } else if (action === "resort") {
-        state.filters.resort = value;
+      else if (action === "all") {
+        state.filters = { query: "", order: "desc" };
         void render({ focus: false });
       } else if (action === "sort") {
         state.filters.order = state.filters.order === "desc" ? "asc" : "desc";

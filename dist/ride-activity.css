@@ -1,6 +1,5 @@
 /* MY RIDE — Stitch "POWDERLINE MY RIDE" screens 1/2/3/10 (dark theme tokens), scoped to .mr-* so no other screen changes.
-   Fonts: Stitch Red Hat Display / Noto Sans KR / Spline Sans Mono, falling back to the app's bundled Manrope / Inter /
-   JetBrains Mono (offline) and the system Korean font. */
+   Fonts: the existing POWDERLINE fonts (bundled Manrope / Inter / JetBrains Mono, system Korean font), not Stitch's. */
 :root {
   --mr-bg: #0F1418; --mr-on-bg: #DEE3E8;
   --mr-c-lowest: #0A0F12; --mr-c-low: #171C20; --mr-c: #1B2024; --mr-c-high: #252B2E; --mr-c-highest: #303539;
@@ -8,9 +7,9 @@
   --mr-primary: #8ED5FF; --mr-primary-c: #38BDF8; --mr-on-primary-c: #004965; --mr-secondary-c: #214B61;
   --mr-cyan: #38BDF8; --mr-success: #10B981; --mr-warning: #F59E0B; --mr-error: #FFB4AB; --mr-unknown: #A78BFA;
   --mr-r-sm: 8px; --mr-r-md: 12px; --mr-r-lg: 16px;
-  --mr-display: 'Red Hat Display', Manrope, 'Noto Sans KR', sans-serif;
-  --mr-body: 'Noto Sans KR', Inter, system-ui, sans-serif;
-  --mr-mono: 'Spline Sans Mono', 'JetBrains Mono', 'DM Mono', monospace;
+  --mr-display: Manrope, Inter, 'Noto Sans KR', sans-serif;
+  --mr-body: Inter, 'Noto Sans KR', system-ui, sans-serif;
+  --mr-mono: 'JetBrains Mono', 'DM Mono', monospace;
 }
 
 /* ---- 1. account entry card (mobile account screen + PC account panel) ---- */
@@ -247,3 +246,17 @@
 .mr-runs .mr-right b { font-family: var(--mr-display); }
 .mr-run-no { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex-shrink: 0; border-radius: var(--mr-r-md);
   background: var(--mr-secondary-c); color: var(--mr-primary); font-family: var(--mr-mono); font-size: 11px; font-weight: 600; }
+
+/* ---- screen review 2026-12-03: compact totals card, season search, pause / GPS gap ---- */
+.mr-stats-compact { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+.mr-stats-compact .mr-h2 { gap: 6px; }
+.mr-stats-compact .mr-h2 h2 { font-size: 14px; line-height: 20px; }
+.mr-stats-compact .mr-h2 .material-symbols-outlined { font-size: 18px; }
+.mr-scope { font-size: 11px; line-height: 16px; font-weight: 600; color: var(--mr-on-var); white-space: nowrap; }
+.mr-stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.mr-stat-row > div { min-width: 0; padding: 6px 8px; border-radius: var(--mr-r-sm); background: var(--mr-c-high); }
+.mr-stat-row span { display: block; font-size: 11px; line-height: 15px; color: var(--mr-on-var); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mr-stat-row b { display: block; overflow: hidden; font-family: var(--mr-display); font-size: 15px; line-height: 21px; font-weight: 700; color: var(--mr-on);
+  font-variant-numeric: tabular-nums; white-space: nowrap; text-overflow: ellipsis; }
+.mr-stat-row b small { margin-left: 2px; font-family: var(--mr-body); font-size: 10px; font-weight: 400; color: var(--mr-on-var); }
+.mr-gap { color: #F87171 !important; }

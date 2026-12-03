@@ -32,7 +32,10 @@ test('Kiroro sample: resort, segment types incl. hike-up, runs and heart rate', 
   const hr = V.heartRate(day);
   assert.ok(hr.avg > 60 && hr.max >= hr.avg);
   const shares = V.timeShares(day.summary);
-  assert.deepEqual(shares.items.map(i => i.type), V.SEGMENT_ORDER);
+  assert.deepEqual(shares.items.map(i => i.type), V.TIME_ORDER);
+  assert.equal(shares.items.find(i => i.type === 'PAUSE').ms, day.summary.pauseDurationMs);
+  assert.ok(day.summary.pauseDurationMs >= 50 * 60000, 'lunch pause (second trkseg) counted as pause');
+  assert.ok(day.summary.unknownDurationMs < day.summary.pauseDurationMs, 'pause is no longer UNKNOWN');
   assert.ok(Math.abs(shares.items.reduce((s, i) => s + i.pct, 0) - 100) < 0.6);
 });
 
@@ -69,6 +72,9 @@ test('seasons, filters, search and sort', () => {
   assert.deepEqual(V.filterActivities(list, {resort: 'furano'}).map(a => a.id), ['b']);
   assert.deepEqual(V.filterActivities(list, {query: '키로로'}).map(a => a.id), ['a', 'c']);
   assert.deepEqual(V.filterActivities(list, {query: '2025.12'}).map(a => a.id), ['b']);
+  assert.deepEqual(V.filterActivities(list, {query: '25/26'}).map(a => a.id), ['a', 'b'], 'season search');
+  assert.deepEqual(V.filterActivities(list, {query: '24/25 시즌'}).map(a => a.id), ['c']);
+  assert.deepEqual(V.filterActivities(list).map(a => a.id), ['a', 'b', 'c'], 'default: all, newest first');
   assert.deepEqual(V.seasonStats(V.filterActivities(list, {season: '25/26'})), {days: 2, runDistanceM: 2000, descentM: 200, rideCount: 4});
   assert.deepEqual(V.seasonStats([]), {days: 0, runDistanceM: null, descentM: null, rideCount: null});
 });

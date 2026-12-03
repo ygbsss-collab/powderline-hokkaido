@@ -74,15 +74,29 @@ test('GPS position and elevation spikes do not inflate distance or altitude', ()
   assert.equal(analyzeRideActivity(ride('FIT', 'trailing-spike', [trailingSpike])).summary.highestElevationM, 100);
 });
 
-test('poor GPS accuracy and long recording gaps remain UNKNOWN', () => {
+test('poor GPS accuracy stays UNKNOWN; a plain GPS gap is counted apart from UNKNOWN', () => {
   const track = makeTrack(Array.from({length: 5}, (_, index) => [index * 0.0005, 0, 100 - index * 5]), 0, 10);
   track.points[2].accuracyM = 100;
   track.points[4].time = at(300);
   const result = analyzeRideActivity(ride('RIDE_ON', 'uncertain-gps', [track]));
   assert.ok(result.segments.some(segment => segment.type === 'UNKNOWN'));
   assert.ok(result.summary.runDistanceM < 60);
-  assert.ok(result.summary.unknownDurationMs >= 280000);
+  assert.equal(result.summary.gpsGapDurationMs, 270000);
+  assert.ok(result.summary.unknownDurationMs >= 20000 && result.summary.unknownDurationMs < 270000);
+  assert.equal(result.summary.pauseDurationMs, 0);
+  assert.ok(result.segments.some(segment => segment.method === 'gps_gap_v2'));
   assert.ok(result.summary.totalDistanceM < 120);
+});
+
+test('explicit recording pause is counted as pause, not UNKNOWN or GPS gap', () => {
+  const track = makeTrack(Array.from({length: 6}, (_, index) => [index * 0.0005, 0, 100 - index * 5]), 0, 10);
+  for (let index = 3; index < 6; index++) track.points[index].time = at(index * 10 + 600);
+  track.breaks = [{afterPointIndex: 2, kind: 'RECORDING_PAUSE', time: at(630)}];
+  const result = analyzeRideActivity(ride('RIDE_ON', 'explicit-pause', [track]));
+  assert.equal(result.summary.pauseDurationMs, 610000);
+  assert.equal(result.summary.gpsGapDurationMs, 0);
+  assert.ok(result.summary.unknownDurationMs < 600000);
+  assert.ok(result.segments.some(segment => segment.method === 'recording_pause_v2:RECORDING_PAUSE'));
 });
 
 test('original track and break data stay intact after IndexedDB analysis update', async () => {
@@ -94,7 +108,7 @@ test('original track and break data stay intact after IndexedDB analysis update'
   const saved = await analyzeAndSaveRideActivity(activity.id, {indexedDb: indexedDB,
     fetchFn: async () => ({ok: true, json: async () => liftGeojson})});
   assert.deepEqual(saved.tracks, original);
-  assert.equal(saved.summary.analysisVersion, 1);
+  assert.equal(saved.summary.analysisVersion, 2);
   assert.equal(saved.summary.liftReferenceStatus, 'available');
   assert.ok(saved.segments.some(segment => segment.type === 'UNKNOWN' && segment.startPoint === 1 && segment.endPoint === 2));
   assert.deepEqual((await getRideActivity(activity.id, indexedDB)).tracks, original);

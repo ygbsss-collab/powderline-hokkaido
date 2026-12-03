@@ -6,9 +6,14 @@ export const SEGMENT_STYLE = Object.freeze({
   LIFT: {label: '리프트', color: '#F59E0B', dash: '6 4'},
   ASCENT: {label: '하이크업', color: '#10B981', dash: '2 3'},
   STOP: {label: '정지', color: '#87929A', dash: null},
-  UNKNOWN: {label: '미분류', color: '#A78BFA', dash: '1 4'}
+  UNKNOWN: {label: '미분류', color: '#A78BFA', dash: '1 4'},
+  // not segment types: time the recording was paused / had no GPS fix (analysis v2), shown in the time ratio only
+  PAUSE: {label: '일시정지', color: '#475569', dash: null},
+  GPS_GAP: {label: 'GPS 단절', color: '#F87171', dash: null}
 });
 export const SEGMENT_ORDER = ['RUN', 'LIFT', 'ASCENT', 'STOP', 'UNKNOWN'];
+export const TIME_ORDER = [...SEGMENT_ORDER, 'PAUSE', 'GPS_GAP'];
+const isGap = segment => typeof segment.method === 'string' && segment.method.startsWith('gps_gap');
 
 // Ski areas with lift data in this app (same centres as ride-activity-analysis.mjs) plus their display names.
 const AREAS = [
@@ -103,7 +108,8 @@ export function filterActivities(activities, {season = 'all', resort = 'all', qu
     const r = resortOf(a);
     if (resort !== 'all' && (r?.id || 'unknown') !== resort) return false;
     if (!q) return true;
-    return [a.name, r?.name, formatDate(activityDate(a)), a.source?.fileName].some(v => v && String(v).toLowerCase().includes(q));
+    const seasonLabel = seasonOf(activityDate(a));
+    return [a.name, r?.name, formatDate(activityDate(a)), a.source?.fileName, seasonLabel && `${seasonLabel} 시즌`].some(v => v && String(v).toLowerCase().includes(q));
   });
   out.sort((a, b) => String(activityDate(a)).localeCompare(String(activityDate(b))));
   return order === 'desc' ? out.reverse() : out;
@@ -126,6 +132,7 @@ export function typedRuns(activity) {
     const typeAt = new Array(Math.max(0, track.points.length - 1)).fill(null);
     for (const s of segs) for (let e = s.startPoint; e < s.endPoint && e < typeAt.length; e++) typeAt[e] = s.type;
     const cuts = new Set(track.breaks.map(b => b.afterPointIndex));
+    for (const s of segs) if (isGap(s)) for (let e = s.startPoint; e < s.endPoint; e++) cuts.add(e); // no line across a GPS gap
     let cur = null;
     for (let e = 0; e < typeAt.length; e++) {
       if (cuts.has(e)) { cur = null; continue; }
@@ -183,7 +190,8 @@ export function telemetrySeries(activity, {maxPoints = 300} = {}) {
         speed = dt > 0 && dt <= 120 ? meters(prev, q) / dt : null;
       }
       if (speed != null && speed > 45) speed = null; // >162 km/h = GPS spike, not drawn
-      raw.push({x: timed ? Date.parse(q.time) : raw.length, elevation: q.elevationM, speed, gapBefore: i === 0 ? raw.length > 0 : cuts.has(i - 1)});
+      const gap = Boolean(prev && timed && Date.parse(q.time) - Date.parse(prev.time) > 120000); // same rule as the analysis GPS gap
+      raw.push({x: timed ? Date.parse(q.time) : raw.length, elevation: q.elevationM, speed, gapBefore: i === 0 ? raw.length > 0 : cuts.has(i - 1) || gap});
     });
   }
   const stride = Math.max(1, Math.ceil(raw.length / maxPoints));
@@ -211,14 +219,14 @@ export function elevationRange(activity) {
   return {min, max};
 }
 
-// Share of analysed time per segment type (all five, zero types omitted from the bar but kept in the list).
+// Share of recorded time per segment type plus pause / GPS gap (zero entries are left out of the bar).
 export function timeShares(summary) {
   if (!summary) return null;
   const ms = {RUN: summary.runDurationMs, LIFT: summary.liftDurationMs, ASCENT: summary.ascentDurationMs,
-    STOP: summary.stopDurationMs, UNKNOWN: summary.unknownDurationMs};
+    STOP: summary.stopDurationMs, UNKNOWN: summary.unknownDurationMs, PAUSE: summary.pauseDurationMs, GPS_GAP: summary.gpsGapDurationMs};
   const total = Object.values(ms).reduce((s, v) => s + (v || 0), 0);
   if (!total) return null;
-  return {total, items: SEGMENT_ORDER.map(type => ({type, ms: ms[type] || 0, pct: Math.round((ms[type] || 0) / total * 1000) / 10}))};
+  return {total, items: TIME_ORDER.map(type => ({type, ms: ms[type] || 0, pct: Math.round((ms[type] || 0) / total * 1000) / 10}))};
 }
 
 // Every analysed RUN with its own distance, vertical drop, duration and top speed (from the stored GPS points).

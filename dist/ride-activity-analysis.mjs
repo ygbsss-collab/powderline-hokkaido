@@ -1,6 +1,6 @@
 import {getRideActivity, saveRideActivityAnalysis} from './ride-activity-store.mjs';
 
-export const RIDE_ANALYSIS_VERSION = 1;
+export const RIDE_ANALYSIS_VERSION = 2; // 2: recording pauses / GPS gaps counted apart from UNKNOWN
 const RAD = Math.PI / 180;
 const EARTH_M = 6371000;
 const MAX_GAP_MS = 120000;
@@ -132,6 +132,7 @@ function confirmCandidate(type, edges) {
 function makeEdges(track, liftLines, totals) {
   const points = track.points;
   const boundaries = new Set(track.breaks.map(entry => entry.afterPointIndex));
+  const boundaryKinds = new Map(track.breaks.map(entry => [entry.afterPointIndex, entry.kind]));
   const {badPosition, badElevation} = pointOutliers(points, boundaries);
   const edges = [];
   for (let index = 0; index + 1 < points.length; index++) {
@@ -161,7 +162,11 @@ function makeEdges(track, liftLines, totals) {
       }
     }
     const speedMps = durationMs === null ? null : distanceM / (durationMs / 1000);
-    const edge = {index, a, b, distanceM: invalid ? 0 : distanceM, durationMs, speedMps, elevationDelta, invalid};
+    const edge = {index, a, b, distanceM: invalid ? 0 : distanceM, durationMs, speedMps, elevationDelta, invalid,
+      // An interruption is not riding time: an explicit pause / segment split marked by the recorder or file, or a plain
+      // GPS gap (no marker, > MAX_GAP_MS between two fixes of the same segment).
+      interruption: broken ? 'PAUSE' : durationMs !== null && durationMs > MAX_GAP_MS ? 'GPS_GAP' : null,
+      boundaryKind: boundaryKinds.get(index) ?? null};
     const candidate = candidateFor(edge, liftLines);
     edge.type = candidate.type;
     edge.liftId = candidate.liftId || null;
@@ -197,10 +202,12 @@ export function analyzeRideActivity(activity, {liftGeojson = null, liftReference
       const type = confirmCandidate(group[0].type, group) ? group[0].type : 'UNKNOWN';
       const durationMs = group.reduce((sum, edge) => sum + (edge.durationMs || 0), 0);
       const distanceM = group.reduce((sum, edge) => sum + edge.distanceM, 0);
-      classified.push({type, durationMs, distanceM, edges: group});
+      const interruption = group.length === 1 ? group[0].interruption : null; // invalid edges always stand alone
+      classified.push({type, durationMs, distanceM, edges: group, interruption});
       segments.push({type, trackIndex, startPoint: cursor, endPoint: end,
         confidence: {LIFT: 0.85, RUN: 0.75, ASCENT: 0.7, STOP: 0.7, UNKNOWN: 0.1}[type],
-        method: type === 'LIFT' ? 'lift_geometry_direction_speed_ascent_v1' : 'gps_motion_elevation_v1'});
+        method: interruption === 'PAUSE' ? `recording_pause_v2:${group[0].boundaryKind}` : interruption === 'GPS_GAP' ? 'gps_gap_v2'
+          : type === 'LIFT' ? 'lift_geometry_direction_speed_ascent_v1' : 'gps_motion_elevation_v1'});
       cursor = end;
     }
   }
@@ -232,7 +239,9 @@ export function analyzeRideActivity(activity, {liftGeojson = null, liftReference
     liftDurationMs: hasTimedEdges ? liftGroups.reduce((sum, group) => sum + group.durationMs, 0) : null,
     ascentDurationMs: hasTimedEdges ? ascentGroups.reduce((sum, group) => sum + group.durationMs, 0) : null,
     stopDurationMs: hasTimedEdges ? stopGroups.reduce((sum, group) => sum + group.durationMs, 0) : null,
-    unknownDurationMs: hasTimedEdges ? classified.filter(group => group.type === 'UNKNOWN').reduce((sum, group) => sum + group.durationMs, 0) : null
+    unknownDurationMs: hasTimedEdges ? classified.filter(group => group.type === 'UNKNOWN' && !group.interruption).reduce((sum, group) => sum + group.durationMs, 0) : null,
+    pauseDurationMs: hasTimedEdges ? classified.filter(group => group.interruption === 'PAUSE').reduce((sum, group) => sum + group.durationMs, 0) : null,
+    gpsGapDurationMs: hasTimedEdges ? classified.filter(group => group.interruption === 'GPS_GAP').reduce((sum, group) => sum + group.durationMs, 0) : null
   };
   return {segments, summary};
 }

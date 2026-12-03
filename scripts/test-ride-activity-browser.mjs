@@ -37,8 +37,10 @@ async function openPage(browser) {
   await page.goto(`http://127.0.0.1:${port}/`, {waitUntil: 'domcontentloaded'});
   await page.waitForFunction(() => window.PowderlineMyRide && document.getElementById('myRideScreen'));
   // Logged-out mobile web shows the login gate over everything; emulate the signed-in screen for MY RIDE only.
-  await page.addStyleTag({content: '#mobileAuthContainer, #mobileIntroScreen, .mobile-intro { display: none !important; }'});
+  await page.addStyleTag({content: '#mobileAuthContainer { display: none !important; }'});
   await page.waitForFunction(() => document.body.dataset.mobileView === 'home');
+  // finish the intro like a user taps "건너뛰기" (until then the app's back only skips the intro)
+  await page.evaluate(() => document.getElementById('mobileIntroSkipBtn')?.click());
   await page.waitForTimeout(500); // let the app finish its start-up screen switches
   return page;
 }
@@ -74,6 +76,17 @@ try {
   await importFile(page, 'untimed-sample.gpx');
   await importFile(page, 'kiroro-day-sample.gpx', '키로로 화면 검수');
   assert.equal(await screen(page).locator('.mr-ride-card').count(), 5);
+  // screen review: no season / resort chips, no select button, no icons beside the list title
+  assert.equal(await screen(page).locator('[data-action="season"], [data-action="resort"]').count(), 0);
+  assert.equal(await screen(page).getByText('선택', {exact: true}).count(), 0);
+  assert.equal(await screen(page).locator('.mr-header button').count(), 0);
+  await screen(page).locator('[data-input="query"]').fill('25/26');
+  await page.waitForFunction(() => document.querySelectorAll('#myRideScreen .mr-ride-card').length === 4); // 4 timed samples are Jan-Feb 2026; the untimed one is dated by its import day
+  assert.ok((await screen(page).locator('.mr-scope').innerText()).includes('검색 결과 4건'));
+  await screen(page).locator('[data-action="sort"]').click();
+  await screen(page).locator('[data-action="all"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('#myRideScreen .mr-ride-card').length === 5);
+  assert.ok((await screen(page).locator('[data-action="sort"]').innerText()).includes('최신순'), 'all = newest first');
 
   const rideOn = await page.evaluate(async () => window.PowderlineRideActivity.saveRideOnRecording({
     id: 'browser-ride-on', ownerId: 'browser-local-user', region: 'furano', startedAt: '2026-12-03T01:00:00Z',
@@ -111,9 +124,13 @@ try {
   assert.ok((await screen(page).innerText()).includes('전체 경로 표시만 지원'));
   assert.equal(await screen(page).locator('.mr-stat-4').count(), 0, 'no telemetry for untimed GPX');
   await shot(page, '4-detail-untimed');
-  assert.equal(await page.evaluate(() => window.PowderlineMyRide.handleBack()), true);
-  assert.equal(await page.evaluate(() => window.PowderlineMyRide.handleBack()), true);
-  assert.equal(await page.evaluate(() => window.PowderlineMyRide.isOpen()), false, 'back closes MY RIDE from the list');
+  // the app's own back (browser / phone back -> history popstate guard -> app.js hook): details -> list -> closed
+  await screen(page).locator('.mr-hero').click(); // a real gesture arms the app's back guard
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'list');
+  await screen(page).locator('.mr-stats-compact').click();
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => !window.PowderlineMyRide.isOpen());
   await browser.close();
 
   // restart: everything persisted in IndexedDB and analysed once
@@ -130,7 +147,7 @@ try {
       read.onsuccess = () => { request.result.close(); resolve(read.result.map(a => a.summary?.analysisVersion)); };
     };
   }));
-  assert.deepEqual(versions, [1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(versions, [2, 2, 2, 2, 2, 2]);
   await screen(page).locator('[data-input="query"]').fill('키로로');
   await page.waitForFunction(() => document.querySelectorAll('#myRideScreen .mr-ride-card').length === 1);
   await screen(page).locator('[data-action="open-import"]').first().click();

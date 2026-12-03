@@ -28,7 +28,7 @@ const icon = (name, extra = '') => `<span class="material-symbols-outlined${extr
 const val = (value, unit) => value == null ? '<span class="mr-na">—</span>' : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ''}`;
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
-const state = {view: 'list', activities: null, detailId: null, filters: {season: 'all', resort: 'all', query: '', order: 'desc'},
+const state = {view: 'list', activities: null, detailId: null, filters: {query: '', order: 'desc'},
   pending: null, importing: false, returnFocus: null, sizes: new Map()};
 let screen = null;
 
@@ -61,9 +61,9 @@ async function refreshEntry() {
 }
 
 // ---- shared pieces ----
-function header({kicker, title, back, actions = ''}) {
+function header({kicker, title, back = null, actions = ''}) {
   return `<header class="mr-header"><div class="mr-header-in">
-    <div class="mr-header-left"><button type="button" class="mr-round" data-action="${back}" aria-label="뒤로 가기">${icon('arrow_back')}</button>
+    <div class="mr-header-left">${back ? `<button type="button" class="mr-round" data-action="${back}" aria-label="뒤로 가기">${icon('arrow_back')}</button>` : ''}
     <div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title">${esc(title)}</h1></div></div>
     <div class="mr-header-right">${actions}</div></div></header>`;
 }
@@ -132,24 +132,19 @@ function rideCard(activity) {
 
 function listView(all) {
   const f = state.filters;
-  const seasons = V.seasonsOf(all);
-  if (f.season !== 'all' && !seasons.includes(f.season)) f.season = 'all';
-  const inSeason = f.season === 'all' ? all : V.filterActivities(all, {season: f.season});
-  const stats = V.seasonStats(inSeason);
-  const chips = V.resortChips(inSeason);
-  if (f.resort !== 'all' && !chips.some(c => c.id === f.resort)) f.resort = 'all';
-  const shown = V.filterActivities(all, f);
-  const chip = (action, current, id, label) => `<button type="button" class="mr-chip ${current === id ? 'is-on' : ''}" aria-pressed="${current === id}" data-action="${action}" data-value="${esc(id)}">${esc(label)}</button>`;
-  return `${header({kicker: 'MY RIDE', title: '내 라이딩 기록', back: 'close', actions: soon('기록 및 저장 공간 관리', 'database')})}
+  const shown = V.filterActivities(all, f); // search covers season ("25/26"), date, resort and title
+  const stats = V.seasonStats(shown);
+  const isAll = !f.query.trim() && f.order === 'desc';
+  return `${header({kicker: 'MY RIDE', title: '내 라이딩 기록'})}
   <main class="mr-main">
-    <section class="mr-card mr-pad mr-stack">
-      <div class="mr-row mr-wrap"><div class="mr-h2">${icon('analytics', 'mr-accent')}<h2>시즌 누적 통계</h2></div>
-        <div class="mr-chips">${seasons.map(s => chip('season', f.season, s, `${s} 시즌`)).join('')}${chip('season', f.season, 'all', '전체')}</div></div>
-      <div class="mr-stat-grid">
-        <div class="mr-stat"><span>총 라이딩 일수</span><b class="mr-big">${val(stats.days, '일')}</b></div>
-        <div class="mr-stat"><span>총 활주 거리</span><b class="mr-big mr-accent">${val(V.km(stats.runDistanceM), 'km')}</b></div>
-        <div class="mr-stat"><span>누적 하강 고도</span><b class="mr-big">${val(V.whole(stats.descentM), 'm')}</b></div>
-        <div class="mr-stat"><span>총 라이딩 횟수</span><b class="mr-big">${val(stats.rideCount, '회')}</b></div>
+    <section class="mr-card mr-stats-compact">
+      <div class="mr-row"><div class="mr-h2">${icon('analytics', 'mr-accent')}<h2>누적 통계</h2><span class="mr-scope">${f.query.trim() ? `검색 결과 ${shown.length}건` : `전체 ${all.length}건`}</span></div>
+        <button type="button" class="mr-chip ${isAll ? 'is-on' : ''}" aria-pressed="${isAll}" data-action="all">전체</button></div>
+      <div class="mr-stat-row">
+        <div><span>라이딩 일수</span><b>${val(stats.days, '일')}</b></div>
+        <div><span>활주 거리</span><b class="mr-accent">${val(V.km(stats.runDistanceM), 'km')}</b></div>
+        <div><span>하강 고도</span><b>${val(V.whole(stats.descentM), 'm')}</b></div>
+        <div><span>라이딩 횟수</span><b>${val(stats.rideCount, '회')}</b></div>
       </div>
     </section>
     <section class="mr-card mr-pad mr-import-banner">
@@ -164,11 +159,9 @@ function listView(all) {
       <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon('upload_file')}<span>외부 GPS 기록 가져오기</span></button>
     </section>` : `<section class="mr-controls">
       <div class="mr-search-row">
-        <label class="mr-search">${icon('search')}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="날짜, 스키장명, 라이딩 제목 검색" aria-label="라이딩 기록 검색"></label>
+        <label class="mr-search">${icon('search')}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="시즌(25/26), 날짜, 스키장명, 제목 검색" aria-label="라이딩 기록 검색"></label>
         <button type="button" class="mr-tool" data-action="sort">${icon('swap_vert', 'mr-accent')}<span>${f.order === 'desc' ? '최신순' : '오래된 순'}</span></button>
-        <button type="button" class="mr-tool mr-soon" disabled aria-disabled="true" title="선택 삭제 · 다음 단계에서 제공">${icon('checklist')}<span>선택</span></button>
       </div>
-      <div class="mr-chips mr-scroll">${chip('resort', f.resort, 'all', `전체 (${inSeason.length})`)}${chips.map(c => chip('resort', f.resort, c.id, c.name)).join('')}</div>
     </section>
     <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join('') : '<p class="mr-none">조건에 맞는 기록이 없습니다.</p>'}</section>`}
   </main>`;
@@ -274,7 +267,9 @@ function detailView(a) {
         ${stat('리프트 탑승 시간', time(s.liftDurationMs), 'mr-time mr-warn')}
         ${stat('하이크업 시간', time(s.ascentDurationMs), 'mr-time mr-ok')}
         ${stat('정지 및 휴식 시간', time(s.stopDurationMs), 'mr-time mr-muted')}
-        ${stat('미분류(UNKNOWN) 시간', time(s.unknownDurationMs), 'mr-time mr-unknown')}
+        ${stat('미분류 시간', time(s.unknownDurationMs), 'mr-time mr-unknown')}
+        ${stat('일시정지 시간', time(s.pauseDurationMs), 'mr-time mr-muted')}
+        ${stat('GPS 단절 시간', time(s.gpsGapDurationMs), 'mr-time mr-gap')}
       </div>
       ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon('favorite', 'mr-err mr-fill')}<div><b class="mr-block">심박수 (HEART RATE)</b><span class="mr-small">기록 파일의 심박 데이터</span></div></div>
         <div class="mr-right"><b class="mr-block">평균 ${hr.avg} bpm</b><span class="mr-small">최대 ${hr.max} bpm</span></div></div>` : ''}
@@ -326,7 +321,7 @@ async function render({focus = true} = {}) {
     }
   } catch (error) {
     console.warn('MY RIDE render failed:', error);
-    html = `${header({kicker: 'MY RIDE', title: '내 라이딩 기록', back: 'close'})}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon('error', 'mr-err')}<div><b>기기 저장소를 열 수 없습니다.</b><p>브라우저 저장 공간 설정을 확인해 주세요.</p></div></section></main>`;
+    html = `${header({kicker: 'MY RIDE', title: '내 라이딩 기록'})}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon('error', 'mr-err')}<div><b>기기 저장소를 열 수 없습니다.</b><p>브라우저 저장 공간 설정을 확인해 주세요.</p></div></section></main>`;
   }
   if (screen.hidden) return;
   const searching = document.activeElement?.dataset?.input === 'query';
@@ -439,13 +434,12 @@ function bind() {
   screen.addEventListener('click', event => {
     const el = event.target.closest('[data-action]');
     if (!el || el.disabled) return;
-    const {action, value, id} = el.dataset;
+    const {action, id} = el.dataset;
     if (action === 'close') close();
     else if (action === 'back') handleBack();
     else if (action === 'open-import') go('import', {pending: null});
     else if (action === 'open-detail') go('detail', {detailId: id, pending: null});
-    else if (action === 'season') { state.filters.season = value; state.filters.resort = 'all'; void render({focus: false}); }
-    else if (action === 'resort') { state.filters.resort = value; void render({focus: false}); }
+    else if (action === 'all') { state.filters = {query: '', order: 'desc'}; void render({focus: false}); }
     else if (action === 'sort') { state.filters.order = state.filters.order === 'desc' ? 'asc' : 'desc'; void render({focus: false}); }
     else if (action === 'save-import') void saveImport();
   });
