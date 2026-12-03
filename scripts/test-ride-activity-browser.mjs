@@ -57,6 +57,17 @@ try {
   const names = await page.locator('#myRideImportList summary').allTextContents();
   assert.equal(names.length, 5);
   assert.ok(names.some(name => name.includes('Browser RIDE ON')));
+  const analysisStates = await page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('powderline.rideActivity', 1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const read = db.transaction('activities', 'readonly').objectStore('activities').getAll();
+      read.onsuccess = () => { db.close(); resolve(read.result.map(activity => activity.summary?.analysisVersion)); };
+      read.onerror = () => { db.close(); reject(read.error); };
+    };
+  }));
+  assert.deepEqual(analysisStates, [1, 1, 1, 1, 1]);
   assert.equal((await page.evaluate(() => window.PowderlineRideActivity.saveRideOnRecording({
     id: 'browser-ride-on', points: [{lat: 43.1, lng: 142.4, time: '2026-12-03T01:00:00Z'}]
   }, {name: 'Duplicate after restart'}))).status, 'duplicate');

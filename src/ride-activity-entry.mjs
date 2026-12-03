@@ -1,8 +1,22 @@
 import {importRideFile} from '../dist/ride-activity-import.mjs';
 import {listRideActivities} from '../dist/ride-activity-store.mjs';
 import {saveRideOnRecording} from '../dist/ride-on-activity.mjs';
+import {analyzeAndSaveRideActivity, RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs';
 
-if (typeof window !== 'undefined') window.PowderlineRideActivity = Object.freeze({saveRideOnRecording});
+async function analyzeLocally(activity) {
+  if (!activity || activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION
+    && activity.summary.liftReferenceStatus !== 'unavailable') return;
+  try { await analyzeAndSaveRideActivity(activity.id); }
+  catch (error) { console.warn('RideActivity analysis deferred:', error); }
+}
+
+async function saveAndAnalyzeRideOn(recording, details) {
+  const result = await saveRideOnRecording(recording, details);
+  await analyzeLocally(result.activity);
+  return result;
+}
+
+if (typeof window !== 'undefined') window.PowderlineRideActivity = Object.freeze({saveRideOnRecording: saveAndAnalyzeRideOn});
 
 const $ = id => document.getElementById(id);
 const formatBytes = value => value < 1024 ? `${value} B` : value < 1024 * 1024
@@ -94,7 +108,12 @@ async function initialize() {
   closeButton?.addEventListener('click', () => { dialog.hidden = true; openButton.focus(); });
   dialog?.addEventListener('click', event => { if (event.target === dialog) { dialog.hidden = true; openButton.focus(); } });
   dialog?.addEventListener('keydown', event => { if (event.key === 'Escape') { dialog.hidden = true; openButton.focus(); } });
-  try { await renderActivities(); }
+  try {
+    await renderActivities();
+    void listRideActivities().then(async activities => {
+      for (const activity of activities) await analyzeLocally(activity);
+    }).catch(error => console.warn('RideActivity analysis deferred:', error));
+  }
   catch { status.textContent = '기기 저장소를 열 수 없습니다.'; }
   input.addEventListener('change', async () => {
     const file = input.files?.[0];
@@ -104,6 +123,7 @@ async function initialize() {
     status.textContent = `${file.name} 확인 중…`;
     try {
       const result = await importRideFile(file);
+      await analyzeLocally(result.activity);
       status.textContent = result.status === 'duplicate'
         ? '이미 가져온 파일입니다.'
         : `${result.activity.name} 저장 완료 · ${formatBytes(result.storedBytes)} · ${Math.round(result.durationMs)}ms`;

@@ -4,7 +4,7 @@ const DATABASE_NAME = 'powderline.rideActivity';
 const DATABASE_VERSION = 1;
 const STORE_NAME = 'activities';
 const FORMATS = new Set(['RIDE_ON', 'FIT', 'TCX', 'GPX']);
-const SEGMENT_TYPES = new Set(['LIFT', 'RUN', 'STOP', 'UNKNOWN']);
+const SEGMENT_TYPES = new Set(['LIFT', 'RUN', 'STOP', 'ASCENT', 'UNKNOWN']);
 
 function requiredText(value, field) {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${field} is required`);
@@ -190,4 +190,23 @@ export function listRideActivities(indexedDb = globalThis.indexedDB) {
 
 export function deleteRideActivity(id, indexedDb = globalThis.indexedDB) {
   return runTransaction(indexedDb, 'readwrite', store => store.delete(id));
+}
+
+export async function saveRideActivityAnalysis(id, {segments, summary}, indexedDb = globalThis.indexedDB) {
+  const db = await openRideActivityDatabase(indexedDb);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const request = store.get(id);
+    let updated;
+    request.onsuccess = () => {
+      if (!request.result) { tx.abort(); return; }
+      try {
+        updated = normalizeRideActivity({...request.result, segments, summary});
+        store.put(updated);
+      } catch (error) { tx.abort(); reject(error); }
+    };
+    tx.oncomplete = () => { db.close(); resolve(updated); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error(`RideActivity ${id} was not found or analysis could not be saved`)); };
+  });
 }
