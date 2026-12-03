@@ -62,7 +62,7 @@ test('invalid and damaged files are rejected before storage', async () => {
   await assert.rejects(importRideFile(new File([badFit], 'broken.fit'), options), error => error.code === 'INVALID_FIT');
   await assert.rejects(importRideFile(new File(['<gpx><trk>'], 'broken.gpx'), options), error => error.code === 'INVALID_XML');
   await assert.rejects(importRideFile(new File(['hello'], 'wrong.txt'), options), error => error.code === 'UNSUPPORTED_FORMAT');
-  await assert.rejects(importRideFile(new File(['<gpx><rte><rtept lat="43" lon="142"/></rte></gpx>'], 'route.gpx'), options), error => error.code === 'NO_TRACK');
+  await assert.rejects(importRideFile(new File(['<gpx><rte><rtept lat="43" lon="142"/></rte></gpx>'], 'route.gpx'), options), error => error.code === 'NO_TRACK' && /planned route/.test(error.message));
   await assert.rejects(importRideFile(new File(['<gpx><trk><trkseg><trkpt lon="142"/></trkseg></trk></gpx>'], 'missing.gpx'), options), error => error.code === 'INVALID_POINT');
 });
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {indexedDB} from 'fake-indexeddb';
-import {analyzeAndSaveRideActivity, analyzeRideActivity, prepareLiftLines} from '../dist/ride-activity-analysis.mjs';
+import {analyzeAndSaveRideActivity, analyzeRideActivity, prepareLiftLines, RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs';
 import {getRideActivity, normalizeRideActivity, saveRideActivity} from '../dist/ride-activity-store.mjs';
 
 const liftGeojson = {type: 'FeatureCollection', features: [{type: 'Feature',
@@ -84,7 +84,7 @@ test('poor GPS accuracy stays UNKNOWN; a plain GPS gap is counted apart from UNK
   assert.equal(result.summary.gpsGapDurationMs, 270000);
   assert.ok(result.summary.unknownDurationMs >= 20000 && result.summary.unknownDurationMs < 270000);
   assert.equal(result.summary.pauseDurationMs, 0);
-  assert.ok(result.segments.some(segment => segment.method === 'gps_gap_v2'));
+  assert.ok(result.segments.some(segment => segment.method === 'gps_gap_v3'));
   assert.ok(result.summary.totalDistanceM < 120);
 });
 
@@ -96,10 +96,10 @@ test('explicit recording pause is counted as pause, not UNKNOWN or GPS gap', () 
   assert.equal(result.summary.pauseDurationMs, 610000);
   assert.equal(result.summary.gpsGapDurationMs, 0);
   assert.ok(result.summary.unknownDurationMs < 600000);
-  assert.ok(result.segments.some(segment => segment.method === 'recording_pause_v2:RECORDING_PAUSE'));
+  assert.ok(result.segments.some(segment => segment.method === 'recording_pause_v3:RECORDING_PAUSE'));
 });
 
-test('original track and break data stay intact after IndexedDB analysis update', async () => {
+test('original track and break data stay intact after IndexedDB analysis update; a TCX lap is not a pause', async () => {
   const track = makeTrack(Array.from({length: 6}, (_, index) => [142.355 + index * 0.0005, 43.325, 200 - index * 6]), 0, 10);
   track.breaks = [{afterPointIndex: 1, kind: 'LAP', time: at(10)}];
   const activity = ride('TCX', 'persist-analysis', [track]);
@@ -108,9 +108,10 @@ test('original track and break data stay intact after IndexedDB analysis update'
   const saved = await analyzeAndSaveRideActivity(activity.id, {indexedDb: indexedDB,
     fetchFn: async () => ({ok: true, json: async () => liftGeojson})});
   assert.deepEqual(saved.tracks, original);
-  assert.equal(saved.summary.analysisVersion, 2);
+  assert.equal(saved.summary.analysisVersion, RIDE_ANALYSIS_VERSION);
   assert.equal(saved.summary.liftReferenceStatus, 'available');
-  assert.ok(saved.segments.some(segment => segment.type === 'UNKNOWN' && segment.startPoint === 1 && segment.endPoint === 2));
+  assert.deepEqual(saved.segments.map(segment => [segment.type, segment.startPoint, segment.endPoint]), [['RUN', 0, 5]]);
+  assert.equal(saved.summary.pauseDurationMs, 0);
   assert.deepEqual((await getRideActivity(activity.id, indexedDB)).tracks, original);
 });
 
@@ -132,4 +133,90 @@ test('existing ski lift GeoJSON is accepted as a reference without modifying it'
   assert.equal(result.summary.liftReferenceStatus, 'available');
   assert.ok(result.summary.liftCount >= 1);
   assert.ok(result.segments.some(segment => segment.type === 'LIFT'));
+});
+
+// ---- v3: smoothed, merged segments (synthetic 1 Hz recordings with altitude noise) ----
+const noise = second => 1.5 * Math.sin(second * 1.7) + Math.sin(second * 0.37); // ±2.5 m per-second altitude jitter
+// legs: [{seconds, from: [lng, lat, z], to: [lng, lat, z]}] sampled every second, then thinned to intervalSeconds.
+function recording(legs, intervalSeconds = 1, startSecond = 0) {
+  const points = [];
+  let second = startSecond;
+  for (const leg of legs) {
+    for (let step = 0; step < leg.seconds; step++, second++) {
+      const f = step / leg.seconds;
+      const [lng, lat, z] = leg.from.map((value, axis) => value + (leg.to[axis] - value) * f);
+      if ((second - startSecond) % intervalSeconds === 0) points.push({lng, lat, elevationM: z + noise(second), accuracyM: 5, time: at(second)});
+    }
+  }
+  return {points, breaks: []};
+}
+const liftBottom = [0, 0, 100], liftMiddle = [0.004, 0, 140], liftTop = [0.01, 0, 200];
+const offPiste = [0.005, 0.003, 150];
+
+test('one lift ride with a stop on the line stays one ride; riding the same lift again is a second ride', () => {
+  const legs = [
+    {seconds: 120, from: liftBottom, to: liftMiddle},
+    {seconds: 120, from: liftMiddle, to: liftMiddle}, // lift stopped
+    {seconds: 180, from: liftMiddle, to: liftTop},
+    {seconds: 100, from: liftTop, to: offPiste}, {seconds: 100, from: offPiste, to: liftBottom}, // run down beside the lift
+    {seconds: 60, from: liftBottom, to: liftBottom}, // queue
+    {seconds: 300, from: liftBottom, to: liftTop}
+  ];
+  for (const interval of [1, 5, 10]) {
+    const result = analyzeRideActivity(ride('GPX', `lift-stop-${interval}`, [recording(legs, interval)]), {liftGeojson});
+    assert.equal(result.summary.liftCount, 2, `interval ${interval}s`);
+    assert.equal(result.summary.rideCount, 1, `interval ${interval}s`);
+    const firstLift = result.segments.find(segment => segment.type === 'LIFT');
+    assert.ok(firstLift.evidence.absorbedS.STOP >= 90, `interval ${interval}s: the stop is absorbed into the ride`);
+    assert.equal(firstLift.liftId, 'test-lift');
+  }
+});
+
+test('a descent with brief stops and altitude noise is one run; a long break or a climb starts a new run', () => {
+  const far = (lng, z) => [0.5 + lng, 0.5, z];
+  const brief = [{seconds: 150, from: far(0, 400), to: far(0.006, 300)}, {seconds: 45, from: far(0.006, 300), to: far(0.006, 300)},
+    {seconds: 150, from: far(0.006, 300), to: far(0.012, 200)}];
+  const longBreak = [{seconds: 150, from: far(0, 400), to: far(0.006, 300)}, {seconds: 720, from: far(0.006, 300), to: far(0.006, 300)},
+    {seconds: 150, from: far(0.006, 300), to: far(0.012, 200)}];
+  const climb = [{seconds: 150, from: far(0, 400), to: far(0.006, 300)}, {seconds: 240, from: far(0.006, 300), to: far(0.008, 340)},
+    {seconds: 150, from: far(0.008, 340), to: far(0.014, 240)}];
+  for (const interval of [1, 5, 10]) {
+    assert.equal(analyzeRideActivity(ride('GPX', 'brief', [recording(brief, interval)])).summary.rideCount, 1, `brief stop @${interval}s`);
+    assert.equal(analyzeRideActivity(ride('GPX', 'long', [recording(longBreak, interval)])).summary.rideCount, 2, `long break @${interval}s`);
+    const climbed = analyzeRideActivity(ride('GPX', 'climb', [recording(climb, interval)])).summary;
+    assert.equal(climbed.rideCount, 2, `climb between @${interval}s`);
+    assert.ok(climbed.ascentDurationMs >= 120000, `hike-up between runs @${interval}s`);
+  }
+});
+
+test('a slow hike-up along a lift line is a hike-up, not a lift ride', () => {
+  const result = analyzeRideActivity(ride('GPX', 'hike-on-line', [recording([{seconds: 600, from: liftBottom, to: [0.0045, 0, 145]}])]), {liftGeojson});
+  assert.equal(result.summary.liftCount, 0);
+  assert.ok(result.summary.ascentDurationMs >= 500000);
+});
+
+test('only explicit recorder pauses are pauses; GPX segments and laps are not', () => {
+  const descent = () => recording([{seconds: 300, from: [0.5, 0.5, 400], to: [0.512, 0.5, 200]}], 5);
+  const split = descent();
+  split.breaks = [{afterPointIndex: 29, kind: 'TRACK_SEGMENT', time: null}, {afterPointIndex: 39, kind: 'LAP', time: null}];
+  const plain = analyzeRideActivity(ride('GPX', 'trkseg', [split]));
+  assert.equal(plain.summary.pauseDurationMs, 0);
+  assert.equal(plain.summary.rideCount, 1);
+  const timer = descent();
+  for (const point of timer.points.slice(30)) point.time = new Date(Date.parse(point.time) + 300000).toISOString();
+  timer.breaks = [{afterPointIndex: 29, kind: 'TIMER_STOP_ALL', time: timer.points[29].time}];
+  const paused = analyzeRideActivity(ride('FIT', 'timer', [timer]));
+  assert.equal(paused.summary.pauseDurationMs, 305000);
+  assert.equal(paused.summary.gpsGapDurationMs, 0);
+  assert.ok(paused.segments.some(segment => segment.method === 'recording_pause_v3:TIMER_STOP_ALL'));
+});
+
+test('every segment carries the evidence it was classified on', () => {
+  const legs = [{seconds: 300, from: liftBottom, to: liftTop}, {seconds: 200, from: liftTop, to: liftBottom}];
+  const result = analyzeRideActivity(ride('GPX', 'evidence', [recording(legs)]), {liftGeojson});
+  for (const segment of result.segments) {
+    assert.equal(typeof segment.evidence?.reason, 'string');
+    assert.ok(Number.isFinite(segment.evidence.durationS));
+  }
+  assert.ok(result.segments.find(segment => segment.type === 'LIFT').evidence.elevationChangeM >= 90);
 });

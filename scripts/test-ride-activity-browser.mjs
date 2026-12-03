@@ -147,7 +147,7 @@ try {
       read.onsuccess = () => { request.result.close(); resolve(read.result.map(a => a.summary?.analysisVersion)); };
     };
   }));
-  assert.deepEqual(versions, [2, 2, 2, 2, 2, 2]);
+  assert.deepEqual(versions, [3, 3, 3, 3, 3, 3]);
   await screen(page).locator('[data-input="query"]').fill('키로로');
   await page.waitForFunction(() => document.querySelectorAll('#myRideScreen .mr-ride-card').length === 1);
   await screen(page).locator('[data-action="open-import"]').first().click();

@@ -82,7 +82,11 @@ export function parseGpx(text, DOMParserCtor = globalThis.DOMParser) {
     }
     if (track.points.length) tracks.push(track);
   }
-  if (!tracks.length) throw new RideImportError('NO_TRACK', 'GPX has no track points');
+  if (!tracks.length) {
+    // A <rte> (or a waypoint list) is a planned course, not a recording: no ride statistics are made from it.
+    const planned = children(root, 'rte').some(route => children(route, 'rtept').length);
+    throw new RideImportError('NO_TRACK', planned ? 'GPX contains only a planned route, not a recorded track' : 'GPX has no track points');
+  }
   return {name: firstText(children(root, 'trk')[0], 'name') || nestedText(root, ['metadata', 'name']), tracks};
 }
 

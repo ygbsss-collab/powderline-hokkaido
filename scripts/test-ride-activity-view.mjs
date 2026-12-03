@@ -34,8 +34,10 @@ test('Kiroro sample: resort, segment types incl. hike-up, runs and heart rate', 
   const shares = V.timeShares(day.summary);
   assert.deepEqual(shares.items.map(i => i.type), V.TIME_ORDER);
   assert.equal(shares.items.find(i => i.type === 'PAUSE').ms, day.summary.pauseDurationMs);
-  assert.ok(day.summary.pauseDurationMs >= 50 * 60000, 'lunch pause (second trkseg) counted as pause');
-  assert.ok(day.summary.unknownDurationMs < day.summary.pauseDurationMs, 'pause is no longer UNKNOWN');
+  // analysis v3: a GPX <trkseg> split is not an explicit pause; the lunch break without fixes is a GPS gap, still not UNKNOWN
+  assert.equal(day.summary.pauseDurationMs, 0, 'second trkseg is not an explicit pause');
+  assert.ok(day.summary.gpsGapDurationMs >= 50 * 60000, 'lunch break (second trkseg) counted as GPS gap');
+  assert.ok(day.summary.unknownDurationMs < day.summary.gpsGapDurationMs, 'the break is not UNKNOWN');
   assert.ok(Math.abs(shares.items.reduce((s, i) => s + i.pct, 0) - 100) < 0.6);
 });
 
