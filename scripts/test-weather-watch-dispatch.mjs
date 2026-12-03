@@ -3,16 +3,18 @@
 //    of weather_scheduler (same rules as reserve_dispatch / record_dispatch_result / authorize_retry)
 //  * static checks of the deferred SQL, the job-3 change and the workflow YAML
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync, existsSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const {createDispatchHandler, GITHUB_DISPATCH_URL} = await import(pathToFileURL(path.join(ROOT, 'supabase/functions/dispatch-weather-watch/handler.ts')).href);
-const sql = readFileSync(path.join(ROOT, 'supabase/deferred/20261121010000_weather_watch_edge_dispatch.sql'), 'utf8');
-const job3 = readFileSync(path.join(ROOT, 'supabase/deferred/20261121010100_weather_watch_cron_job3_command.sql'), 'utf8');
+const sql = readFileSync(path.join(ROOT, 'supabase/migrations/20261121010000_weather_watch_edge_dispatch.sql'), 'utf8');
+const job3 = readFileSync(path.join(ROOT, 'supabase/migrations/20261121010100_weather_watch_cron_job3_command.sql'), 'utf8');
 const handlerSrc = readFileSync(path.join(ROOT, 'supabase/functions/dispatch-weather-watch/handler.ts'), 'utf8');
-const yml = readFileSync(path.join(ROOT, '.github/workflows/weather-model-watch.yml'), 'utf8');
+// After the Supabase cutover the GitHub workflow is removed; the dispatch function and job 3 stay (inactive) for recovery.
+const workflowPath = path.join(ROOT, '.github/workflows/weather-model-watch.yml');
+const cutover = readFileSync(path.join(ROOT, 'supabase/migrations/20261121070100_weather_hourly_cron_cutover.sql'), 'utf8');
 const results = [];
 const test = async (name, fn) => { try { await fn(); results.push({name, pass: true}); } catch (e) { results.push({name, pass: false, error: e.stack?.split('\n').slice(0, 2).join(' | ')}); } };
 
@@ -166,15 +168,17 @@ await test('SQL (deferred): reuses slots/attempts, no PAT / pg_net in the new fu
   assert(/security definer set search_path to ''/.test(body));
   assert(/when p_http_status in \(400, 401, 403, 404, 405, 410, 422, 429\) then 'rejected'/.test(body), 'same classification as capture_responses');
 });
-await test('job 3 change: command -> Edge Function with Vault scheduler token, stays inactive; job 4 untouched; YAML keeps workflow_dispatch', () => {
+await test('job 3 change: command -> Edge Function with Vault scheduler token, stays inactive; job 4 untouched; cutover keeps it for recovery', () => {
   const body = job3.replace(/--.*$/gm, '');
   assert(/cron\.alter_job\(\s*job_id := 3,\s*command :=/.test(body));
   assert(!/active := true/.test(body), 'never activated here');
   assert(!/job_id := 4/.test(body), 'job 4 not changed');
   assert(body.includes('/functions/v1/dispatch-weather-watch') && body.includes("'x-scheduler-token'") && body.includes('powderline_weather_watch_scheduler_token'));
   assert(!/github_pat|_dispatch_pat|GITHUB_WEATHER_DISPATCH_PAT|Bearer|Authorization|api\.github\.com/i.test(body), 'no GitHub credential / GitHub call in the cron request');
-  assert(/workflow_dispatch:\s*\n\s*inputs:\s*\n\s*scheduler_slot:/.test(yml), 'local YAML: workflow_dispatch + scheduler_slot');
-  assert(!/^\s*schedule:/m.test(yml), 'local YAML: no GitHub schedule (no double scheduling once cut over)');
+  assert(!existsSync(workflowPath), 'GitHub weather workflow removed (Supabase weather-hourly runs the watch)');
+  const cut = cutover.replace(/--.*$/gm, '');
+  assert(/cron\.alter_job\(3, active := false\)/.test(cut) && !/unschedule\(3\)|unschedule\('powderline-weather-watch-dispatch'\)/.test(cut), 'job 3 deactivated, not deleted');
+  assert(/update weather_scheduler\.settings set enabled = false/.test(cut), 'dispatch scheduler disabled');
 });
 
 for (const r of results) console.log(`${r.pass ? 'PASS' : 'FAIL'} ${r.name}${r.error ? ` -> ${r.error}` : ''}`);

@@ -3,7 +3,7 @@
 //   - weather-ci-push.mjs pushData(): no-change -> no commit; rejected push -> rebase + retry; conflict -> abort, no force
 //   - workflow files: schedule, concurrency, permissions, deploy of the pushed sha
 // Git tests use throw-away repositories in the OS temp directory. Writes work/weather/weather-ci-tests.json.
-import {readFileSync, writeFileSync, mkdtempSync, rmSync} from 'node:fs';
+import {readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import os from 'node:os';
@@ -85,20 +85,20 @@ try {
 
 // ---- workflow files ----
 {
-  const w = readFileSync(path.join(ROOT, '.github/workflows/weather-update.yml'), 'utf8');
+  // The weather automation runs on Supabase (Cron powderline-weather-hourly -> Edge weather-hourly); the GitHub
+  // weather workflows are removed. GitHub keeps the Pages deploy and the OpenSkiData ingest.
   const pages = readFileSync(path.join(ROOT, '.github/workflows/pages.yml'), 'utf8');
   const ingest = readFileSync(path.join(ROOT, '.github/workflows/openskidata-ingest.yml'), 'utf8');
-  check('wf.schedule_2hour', w.includes("cron: '0 */2 * * *'") && w.includes('workflow_dispatch:') && !w.includes('18,0,6,12'));
-  check('wf.concurrency_no_cancel', /group: weather-update\s+cancel-in-progress: false/.test(w));
-  check('wf.deploy_shares_pages_group', /group: pages\s+cancel-in-progress: false/.test(w) && /group: pages\s+cancel-in-progress: false/.test(pages));
+  const cutover = readFileSync(path.join(ROOT, 'supabase/migrations/20261121070100_weather_hourly_cron_cutover.sql'), 'utf8');
+  check('wf.no_github_weather_workflows', ['weather-update.yml', 'weather-model-watch.yml'].every(f => !existsSync(path.join(ROOT, '.github/workflows', f))));
+  check('wf.pages_concurrency_no_cancel', /group: pages\s+cancel-in-progress: false/.test(pages));
   check('wf.pages_push_trigger_kept', /push:\s+branches: \[main\]/.test(pages) && pages.includes('path: ./dist'));
   check('wf.ingest_unchanged_group', ingest.includes('group: openskidata-ingest'));
-  check('wf.pipeline_no_snow_surface', w.includes('weather-pipeline.mjs all --no-snow-surface'));
-  check('wf.deploys_pushed_sha_only', w.includes('ref: ${{ needs.update.outputs.sha }}') && w.includes("needs.update.outputs.pushed == 'true'") && w.includes('git rev-parse HEAD'));
-  check('wf.permissions', /contents: write/.test(w) && /pages: write/.test(w) && /id-token: write/.test(w));
+  check('supabase.hourly_cron', /cron\.schedule\('powderline-weather-hourly', '5-54 \* \* \* \*'/.test(cutover) && cutover.includes('/functions/v1/weather-hourly'));
+  check('supabase.github_dispatch_kept_inactive', cutover.includes('cron.alter_job(3, active := false)') && !/cron\.unschedule\(3\)|unschedule\('powderline-weather-watch-dispatch'\)/.test(cutover));
   // A one-line `run:` whose text contains ": " is parsed by YAML as a nested mapping (GitHub rejects the file).
-  check('wf.yaml_no_plain_run_with_colon_space', [w, pages].every(t => !/^\s*run: [^|>\n].*: /m.test(t)));
-  check('wf.no_force_push', !/--force|-f\b.*push|push.*-f\b/.test(w) && !/--force/.test(readFileSync(path.join(ROOT, 'scripts/weather-ci-push.mjs'), 'utf8')));
+  check('wf.yaml_no_plain_run_with_colon_space', [pages, ingest].every(t => !/^\s*run: [^|>\n].*: /m.test(t)));
+  check('wf.no_force_push', !/--force/.test(readFileSync(path.join(ROOT, 'scripts/weather-ci-push.mjs'), 'utf8')));
 }
 
 const summary = {passed: results.filter(r => r.pass).length, failed: results.filter(r => !r.pass).length};
