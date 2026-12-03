@@ -24,7 +24,7 @@ const axis = bm.hourly.time.map(t => Date.parse(t));
 const VAL = {
   best_match:   {temperature_2m: -1, precipitation: 0.5, rain: 0.1, showers: 0.1, snowfall: 0.2, wind_speed_10m: 3, wind_direction_10m: 90, weather_code: 3},
   jma_msm:      {temperature_2m: -2, precipitation: 1.0, rain: 0.2, showers: 0.1, snowfall: 0.4, wind_speed_10m: 4, wind_direction_10m: 350, weather_code: 73},
-  ecmwf_ifs025: {temperature_2m: -4, precipitation: 0.2, rain: 0.0, showers: 0.0, snowfall: 0.14, wind_speed_10m: 6, wind_direction_10m: 10, weather_code: 71},
+  ecmwf_ifs: {temperature_2m: -4, precipitation: 0.2, rain: 0.0, showers: 0.0, snowfall: 0.14, wind_speed_10m: 6, wind_direction_10m: 10, weather_code: 71},
   gfs_seamless: {temperature_2m: -8, precipitation: 0.0, rain: 0.0, showers: 0.0, snowfall: 0.0, wind_speed_10m: 2, wind_direction_10m: 180, weather_code: 3}
 };
 const stub = ({fail = [], holeAt = null} = {}) => async id => {
@@ -78,11 +78,11 @@ const leadIdx = (mm, lead) => mm.hourly.time.findIndex(t => Math.round((Date.par
 }
 // Fallbacks
 {
-  const {mm, issues} = await publishRegion(region, {now, metaFn: META_STUB, previous: null, fetchFn: stub({fail: ['ecmwf_ifs025']})});
+  const {mm, issues} = await publishRegion(region, {now, metaFn: META_STUB, previous: null, fetchFn: stub({fail: ['ecmwf_ifs']})});
   const src = mm.multimodel.hourly_source.summit, at = l => leadIdx(mm, l);
   check('fallback.ecmwf_down_d0_3_jma_only', src[at(10)] === 'd0_3' && near(mm.hourly.summit.temperature_2m[at(10)], -2));
   check('fallback.ecmwf_down_d4_7_to_best_match', src[at(100)] === 'best_match' && /fallback/.test(mm.multimodel.hourly_reason.summit[at(100)]) && near(mm.hourly.summit.temperature_2m[at(100)], bm.hourly.summit.temperature_2m[at(100)]));
-  check('fallback.ecmwf_down_still_valid', issues.length === 0, {issues});
+  check('fallback.ecmwf_down_keeps_previous_publication', issues.some(i => i.includes('ECMWF IFS HRES 9km unavailable')), {issues});
 }
 {
   const {mm} = await publishRegion(region, {now, metaFn: META_STUB, previous: null, fetchFn: stub({holeAt: 20})});
@@ -90,7 +90,7 @@ const leadIdx = (mm, lead) => mm.hourly.time.findIndex(t => Math.round((Date.par
   check('fallback.missing_value_not_zero_hour_to_best_match', src[at(20)] === 'best_match' && near(mm.hourly.summit.temperature_2m[at(20)], bm.hourly.summit.temperature_2m[at(20)]) && src[at(21)] === 'd0_3');
 }
 {
-  const {mm, issues} = await publishRegion(region, {now, metaFn: META_STUB, previous: null, fetchFn: stub({fail: ['best_match', 'jma_msm', 'ecmwf_ifs025', 'gfs_seamless']})});
+  const {mm, issues} = await publishRegion(region, {now, metaFn: META_STUB, previous: null, fetchFn: stub({fail: ['best_match', 'jma_msm', 'ecmwf_ifs', 'gfs_seamless']})});
   check('fallback.all_down_uses_reused_best_match', !mm.multimodel.hourly_source.summit.includes('missing') &&
     mm.multimodel.model_sources.summit.best_match.reused_published_file === true &&
     mm.hourly.summit.temperature_2m.every((value, index) => value === bm.hourly.summit.temperature_2m[index] ||

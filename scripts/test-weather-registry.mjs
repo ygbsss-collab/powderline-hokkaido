@@ -334,7 +334,7 @@ const collect = async (d, s, id) => { calls.length = 0; const out = await worker
 await test('Dongtan end to end: 3 requests at ONE coordinate, KR models, 16 days, 48 h past, published with one point', async () => {
   const d = await live(), s = stores(), {out, calls: c} = await collect(d, s, 'region_5n0cllub');
   assert.equal(out.status, 'committed', JSON.stringify(out)); assert.equal(out.published.length, 1, JSON.stringify(out));
-  assert.deepEqual(c.map(x => x.model).sort(), ['best_match', 'ecmwf_ifs025', 'gfs_seamless']);
+  assert.deepEqual(c.map(x => x.model).sort(), ['best_match', 'ecmwf_ifs', 'gfs_seamless']);
   assert.ok(c.every(x => x.lat === '37.180727' && x.lng === '127.091648' && x.elevation === '48.2'));
   const bmCall = c.find(x => x.model === 'best_match'); assert.deepEqual([bmCall.days, bmCall.past, bmCall.tz], ['16', '2', 'Asia/Seoul']);
   const mm = JSON.parse(await s.publicStore.getText('weather-multimodel/region_5n0cllub.json')), bm = JSON.parse(await s.publicStore.getText('weather/region_5n0cllub.json'));

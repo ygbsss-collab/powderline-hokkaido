@@ -36,7 +36,7 @@ import {LIMITS, weight, perRegion} from './weather-api-usage.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIN = 60e3, HOUR = 3600e3;
-export const WATCH_MODELS = ['jma_msm', 'ecmwf_ifs025', 'gfs_seamless'];
+export const WATCH_MODELS = ['jma_msm', 'ecmwf_ifs', 'gfs_seamless'];
 export const POINTS = ['summit', 'mid', 'base'];
 export const SETTLE_MS = 10 * MIN;
 export const MAX_ATTEMPTS_PER_RUN = 3; // attempts on consecutive checks; afterwards backoff (not a stop)
@@ -48,7 +48,7 @@ export const LEASE_TTL_S = 25 * 60; // one check at a time; shorter than the 30 
 export const LEASE_RENEW_MS = 5 * MIN; // renewed at least this often while collecting, and right before the commit
 // Freshness: an original is usable while its run is at most FRESH_RUNS update intervals (+ grace) past availability,
 // i.e. one missed run is tolerated, two are not. Interval from meta (update_interval_h), else these defaults.
-export const DEFAULT_INTERVAL_H = {jma_msm: 3, ecmwf_ifs025: 6, gfs_seamless: 6};
+export const DEFAULT_INTERVAL_H = {jma_msm: 3, ecmwf_ifs: 6, gfs_seamless: 6};
 export const FRESH_RUNS = 2;
 export const FRESH_GRACE_MS = HOUR;
 export const STATE_KIND = 'powderline_model_watch_state';
@@ -509,7 +509,8 @@ export function rawPruneCandidates(refs, state, now = Date.now(), keepMs = RAW_K
     if (it?.raw?.path) keep.add(it.raw.path);
     if (it?.pending?.path) keep.add(it.pending.path);
   }
-  return refs.filter(r => { const t = Date.parse(r.collected_at_utc || r.created_at_utc || ''); return !keep.has(r.path) && Number.isFinite(t) && now - t > keepMs; });
+  return refs.filter(r => { const t = Date.parse(r.collected_at_utc || r.created_at_utc || '');
+    return !/^model-raw\/[^/]+\/ecmwf_ifs025\//.test(r.path) && !keep.has(r.path) && Number.isFinite(t) && now - t > keepMs; });
 }
 
 // ---- Final publication ----
@@ -785,7 +786,7 @@ export function recordBestMatchFailures(state, targets, failures = [], now = Dat
 // item -> one 'stale_24h' alert; any item >= 48 h -> one 'stale_48h' alert; all recovered -> one 'recovered' alert and
 // the incident closes. alert_key = <incident_key>:<kind>: inserted once (DB on conflict do nothing).
 export const STALE_ALERT_MS = 24 * HOUR, STALE_REALERT_MS = 48 * HOUR;
-const MODEL_LABEL = {jma_msm: 'JMA MSM', ecmwf_ifs025: 'ECMWF', gfs_seamless: 'GFS', best_match: 'Best Match'};
+const MODEL_LABEL = {jma_msm: 'JMA MSM', ecmwf_ifs025: 'ECMWF', ecmwf_ifs: 'ECMWF', gfs_seamless: 'GFS', best_match: 'Best Match'};
 const POINT_LABEL = {summit: '정상', mid: '중간', base: '하단'};
 export function staleItems(state, targets, now) {
   const out = [];

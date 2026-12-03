@@ -35,7 +35,7 @@ const fakeApi = async url => {
   if ([...failing].some(f => key.includes(f))) return {ok: false, status: 503, json: async () => ({error: true, reason: 'down'})};
   const start = Math.floor(NOW / HOUR) * HOUR, n = days * 24;
   const time = Array.from({length: n}, (_, i) => iso(start + i * HOUR).slice(0, 16));
-  const base = {jma_msm: -6, ecmwf_ifs025: -4, gfs_seamless: -8}[id] ?? -5;
+  const base = {jma_msm: -6, ecmwf_ifs: -4, gfs_seamless: -8}[id] ?? -5;
   const hourly = {time, temperature_2m: time.map((_, i) => base + runTag * 0.1 + (i % 24) * 0.05), precipitation: time.map(() => 0.5), rain: time.map(() => 0),
     showers: time.map(() => 0), snowfall: time.map(() => 0.35), wind_speed_10m: time.map(() => 3), wind_direction_10m: time.map(() => 270), weather_code: time.map(() => 71)};
   return {ok: true, status: 200, json: async () => ({latitude: Number(u.searchParams.get('latitude')), longitude: Number(u.searchParams.get('longitude')), elevation: Number(u.searchParams.get('elevation')),
@@ -151,14 +151,14 @@ await test('admin alerts: 24 h stale -> one alert with region/model/point; 48 h 
   runTag = 10; NOW = Date.parse('2026-11-21T00:00:00Z'); bmAt = NOW - 30 * MIN;
   await go(A, two);
   const lat = String(JSON.parse(await readBmText('kiroro')).points.find(p => p.point_type === 'base').latitude);
-  failing = new Set([`${lat}|ecmwf_ifs025`]);
+  failing = new Set([`${lat}|ecmwf_ifs`]);
   const step = async h => { NOW += h * HOUR; runTag++; bmAt = NOW - 30 * MIN; return go(A, two); };
   for (let i = 0; i < 4; i++) await step(6);       // 24 h later
   let alerts = Object.values(A.store.db.alerts);
   assert.equal(alerts.length, 1, JSON.stringify(alerts.map(a => a.alert_key)));
   assert.equal(alerts[0].kind, 'stale_24h');
   assert.match(alerts[0].body, /kiroro·ECMWF·하단\(24h\)/);
-  assert.deepEqual(alerts[0].items.map(i => `${i.region}/${i.model}/${i.point}`), ['kiroro/ecmwf_ifs025/base']);
+  assert.deepEqual(alerts[0].items.map(i => `${i.region}/${i.model}/${i.point}`), ['kiroro/ecmwf_ifs/base']);
   await step(6); await step(6);                    // still stale, no duplicate
   assert.equal(Object.values(A.store.db.alerts).length, 1);
   for (let i = 0; i < 2; i++) await step(6);       // 48 h

@@ -14,7 +14,7 @@ const VARIABLES = ['temperature_2m', 'precipitation', 'rain', 'snowfall',
 const MODELS = [
   {id: 'best_match', endpoint: 'forecast', forecast_days: 16, provider: 'Open-Meteo'},
   {id: 'jma_msm', endpoint: 'forecast', forecast_days: 4, provider: 'JMA via Open-Meteo'},
-  {id: 'ecmwf_ifs025', endpoint: 'ecmwf', forecast_days: 15, provider: 'ECMWF via Open-Meteo'}
+  {id: 'ecmwf_ifs', endpoint: 'ecmwf', forecast_days: 15, provider: 'ECMWF via Open-Meteo'}
 ];
 const POINT_TYPES = ['summit', 'mid', 'base'];
 const UNIT_EXPECTED = {

@@ -28,7 +28,7 @@ const fakeApi = async url => {
   const id = u.searchParams.get('models'), days = Number(u.searchParams.get('forecast_days'));
   const start = Math.floor(NOW / HOUR) * HOUR, n = days * 24;
   const time = Array.from({length: n}, (_, i) => iso(start + i * HOUR).slice(0, 16));
-  const base = {jma_msm: -6, ecmwf_ifs025: -4, gfs_seamless: -8}[id] ?? -5;
+  const base = {jma_msm: -6, ecmwf_ifs: -4, gfs_seamless: -8}[id] ?? -5;
   const hourly = {time, temperature_2m: time.map((_, i) => base + runTag * 0.1 + (i % 24) * 0.05), precipitation: time.map(() => 0.5), rain: time.map(() => 0),
     showers: time.map(() => 0), snowfall: time.map(() => 0.35), wind_speed_10m: time.map(() => 3), wind_direction_10m: time.map(() => 270), weather_code: time.map(() => 71)};
   return {ok: true, status: 200, json: async () => ({latitude: Number(u.searchParams.get('latitude')), longitude: Number(u.searchParams.get('longitude')), elevation: Number(u.searchParams.get('elevation')),

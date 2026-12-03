@@ -8,15 +8,15 @@ const COMPARISON = 'work/weather/kiroro-model-comparison.json';
 const ANALYSIS = 'work/weather/kiroro-snowfall-analysis.json';
 const OUTPUT = 'work/weather/kiroro-dynamic-blend.json';
 const POINTS = ['summit', 'mid', 'base'];
-const MODELS = ['best_match', 'jma_msm', 'ecmwf_ifs025'];
-const BLEND_MODELS = ['jma_msm', 'ecmwf_ifs025'];
+const MODELS = ['best_match', 'jma_msm', 'ecmwf_ifs'];
+const BLEND_MODELS = ['jma_msm', 'ecmwf_ifs'];
 const FIELDS = ['temperature_2m', 'precipitation', 'rain', 'snowfall'];
 const UNITS = {temperature_2m: '°C', precipitation: 'mm', rain: 'mm', snowfall: 'cm'};
 const HOUR_MS = 3600000;
 const CONFIG = {
   status: 'experimental_unvalidated',
   slr: {base_ratio: 10, temperature_coefficient_per_c: -1, minimum_ratio: 5, maximum_ratio: 20},
-  weights: {jma_msm: 0.65, ecmwf_ifs025: 0.35}
+  weights: {jma_msm: 0.65, ecmwf_ifs: 0.35}
 };
 
 function assert(condition, message) {

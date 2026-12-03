@@ -7,7 +7,7 @@ import {planCollection, applyResults, currentRun, isRegressed, regionTargets, em
   backoffMs, itemCost, watchBudget, pipelineDaily, watchExpectedDaily, usageDelta, pendingConfirmable, runInitialisation, readMeta, createFileRawStore, recomputeInputs, rawPruneCandidates, publishRecord,
   stateToRows, rowsToState, createSupabaseStateStore, recoveryAllowed,
   recomputeInputsDetailed, freshness, choosePublication, publishedAtOf, createMemoryStore, createSupabaseRawStore, runCheck, runnerId, forecastRequests} from './weather-model-watch.mjs';
-import {META_MODELS, outPath, fetchRunMeta} from './weather-multimodel-publish.mjs';
+import {META_MODELS, FETCH_VARS, modelUrl, outPath, fetchRunMeta} from './weather-multimodel-publish.mjs';
 import {primarySkiAreas} from './weather-points.mjs';
 import {registeredScenario} from './weather-api-usage.mjs';
 
@@ -19,11 +19,11 @@ const iso = ms => new Date(ms).toISOString();
 const comp = (init, avail, interval = 3) => ({ok: true, initialisation_utc: iso(init), availability_utc: avail == null ? null : iso(avail), modification_utc: iso(init + HOUR), update_interval_h: interval});
 const meta = ({jma = [T0, T0 + 120 * MIN, 3], ecmwf = [T0, T0 + 300 * MIN, 6], gfs = [T0, T0 + 240 * MIN, 6], gfs025 = gfs} = {}) => ({
   jma_msm: {identifiable: true, components: {jma_msm: jma ? comp(...jma) : {ok: false, error: 'HTTP 503'}}},
-  ecmwf_ifs025: {identifiable: true, components: {ecmwf_ifs025: comp(...ecmwf)}},
+  ecmwf_ifs: {identifiable: true, components: {ecmwf_ifs: comp(...ecmwf)}},
   gfs_seamless: {identifiable: true, components: {ncep_gfs013: comp(...gfs), ncep_gfs025: comp(...gfs025)}}
 });
-const targets = [{region: 'kiroro', country: 'JP', models: ['jma_msm', 'ecmwf_ifs025'], points: ['summit', 'mid', 'base']},
-  {region: 'yongpyong', country: 'KR', models: ['ecmwf_ifs025', 'gfs_seamless'], points: ['summit', 'base']}];
+const targets = [{region: 'kiroro', country: 'JP', models: ['jma_msm', 'ecmwf_ifs'], points: ['summit', 'mid', 'base']},
+  {region: 'yongpyong', country: 'KR', models: ['ecmwf_ifs', 'gfs_seamless'], points: ['summit', 'base']}];
 const NOW = T0 + 400 * MIN;
 const key = c => `${c.region}/${c.model}/${c.point}`;
 const ok = (c, at) => ({region: c.region, model: c.model, point: c.point, ok: true, raw: {path: rawRef(c.region, c.model, c.point, c.run_key, 'a'.repeat(64)), sha256: 'a'.repeat(64), bytes: 10, collected_at_utc: iso(at)}});
@@ -68,7 +68,7 @@ await test('GFS: one component updated = new run', () => {
 });
 await test('older run reported: regressed_run', () => {
   const p = planCollection({state, meta: meta({ecmwf: [T0 - 6 * HOUR, T0 - 5 * HOUR, 6]}), targets, now: NOW});
-  assert(!p.collect.some(c => c.model === 'ecmwf_ifs025'));
+  assert(!p.collect.some(c => c.model === 'ecmwf_ifs'));
   assert(isRegressed('a@2026-11-20T00:00:00.000Z', 'a@2026-11-20T06:00:00.000Z'));
 });
 await test('partial failure -> only failed retried -> recovery ok, no duplicates', () => {
@@ -136,7 +136,7 @@ await test('daily budget: retries before new runs, cut when exceeded, usage accu
   assert.equal(day.forecast_weighted - before.forecast_weighted, 6);
   assert.equal(planCollection({state: s2, meta: m2, targets, now: NOW + 60 * MIN, budget: {limit_weighted: 6, cost}}).collect.length, 0, 'budget used up');
   assert.equal(itemCost('jma_msm'), 1);   // 8 vars, 4 days
-  assert.equal(itemCost('ecmwf_ifs025'), 15 / 14);
+  assert.equal(itemCost('ecmwf_ifs'), 15 / 14);
   assert.equal(watchBudget(targets).limit_weighted > 0, true);
 });
 await test('meta requests counted on every check (incl. failed / retried attempts)', async () => {
@@ -201,8 +201,14 @@ await test('regionTargets: real local files, country profiles, Best Match exclud
   assert(t.every(x => !x.models.includes('best_match') && x.points.length === 3));
   assert(!t.find(x => x.region === 'yongpyong').models.includes('jma_msm'));
 });
-await test('existing META_MODELS / publish path unchanged', () => {
-  assert.deepEqual(META_MODELS, {jma_msm: ['jma_msm'], ecmwf_ifs025: ['ecmwf_ifs025'], gfs_seamless: ['ncep_gfs013', 'ncep_gfs025'], best_match: []});
+await test('9 km metadata, 15-day forecast request, and publish path', () => {
+  assert.deepEqual(META_MODELS, {jma_msm: ['jma_msm'], ecmwf_ifs: ['ecmwf_ifs'], gfs_seamless: ['ncep_gfs013', 'ncep_gfs025'], best_match: []});
+  const url = modelUrl('ecmwf_ifs', {endpoint: 'ecmwf', forecast_days: 15}, {latitude: 43, longitude: 142, elevation: 500});
+  assert.equal(url.pathname, '/v1/ecmwf');
+  assert.equal(url.searchParams.get('models'), 'ecmwf_ifs');
+  assert.equal(url.searchParams.get('forecast_days'), '15');
+  assert.equal(FETCH_VARS.length, 8);
+  assert.equal(url.searchParams.get('hourly'), FETCH_VARS.join(','));
   assert(outPath('kiroro').replace(/\\/g, '/').endsWith('dist/data/weather-multimodel/kiroro.json'));
   assert.equal(SETTLE_MS, 600000);
 });
@@ -221,8 +227,8 @@ await test('15 regions / 45 points / 117 decision items (JP 9 × 3 models, KR 6 
   assert.equal(keys.length, 117);
   assert.equal(new Set(keys).size, 117, 'no duplicate item');
   assert.equal(ALL.filter(t => t.country === 'JP').length, 9);
-  assert(ALL.filter(t => t.country === 'JP').every(t => t.models.join() === 'jma_msm,ecmwf_ifs025,gfs_seamless'));
-  assert(ALL.filter(t => t.country === 'KR').every(t => t.models.join() === 'ecmwf_ifs025,gfs_seamless'));
+  assert(ALL.filter(t => t.country === 'JP').every(t => t.models.join() === 'jma_msm,ecmwf_ifs,gfs_seamless'));
+  assert(ALL.filter(t => t.country === 'KR').every(t => t.models.join() === 'ecmwf_ifs,gfs_seamless'));
   assert.equal(allP0.collect.length, 117);
   assert.equal(allP0.skip.length, 0);
   assert.deepEqual(allP0.collect.map(key).sort(), keys.sort());
@@ -235,7 +241,7 @@ await test('15 regions: unchanged -> 0 fetches; each model run selects exactly i
   assert.equal(count({jma: [T0 + 180 * MIN, T0 + 300 * MIN, 3]}).length, 27, 'JMA: 9 JP regions × 3');
   assert.equal(count({jma: [T0, T0 + 120 * MIN, 3], ecmwf: [T0 + 360 * MIN, T0 + 400 * MIN, 6]}).length, 45, 'ECMWF: 15 × 3');
   assert.equal(count({jma: [T0, T0 + 120 * MIN, 3], gfs: [T0 + 360 * MIN, T0 + 400 * MIN, 6]}).length, 45, 'GFS: 15 × 3');
-  const down = {jma_msm: {identifiable: true, components: {jma_msm: {ok: false, error: 'x'}}}, ecmwf_ifs025: {identifiable: true, components: {ecmwf_ifs025: {ok: false}}},
+  const down = {jma_msm: {identifiable: true, components: {jma_msm: {ok: false, error: 'x'}}}, ecmwf_ifs: {identifiable: true, components: {ecmwf_ifs: {ok: false}}},
     gfs_seamless: {identifiable: true, components: {ncep_gfs013: {ok: false}, ncep_gfs025: {ok: false}}}};
   assert.equal(planCollection({state: allState, meta: down, targets: ALL, now: NOW + 30 * MIN}).collect.length, 0, 'full meta outage: nothing new, nothing incomplete');
 });
@@ -455,7 +461,8 @@ await test('[finding 3] storage failure: item failed, its request still counted,
 await test('[finding 3] prune from a storage listing: only unreferenced > 72 h; confirmed and pending kept', () => {
   const conf = sDown.targets.kiroro.jma_msm.summit.raw.path, pend = sDown.targets.kiroro.jma_msm.mid.pending.path;
   const listing = [{path: conf, created_at_utc: iso(NOW - 900 * HOUR)}, {path: pend, created_at_utc: iso(NOW - 200 * HOUR)},
-    {path: 'model-raw/x/old.json', created_at_utc: iso(NOW - 72 * HOUR - MIN)}, {path: 'model-raw/x/young.json', created_at_utc: iso(NOW - 71 * HOUR)}];
+    {path: 'model-raw/x/old.json', created_at_utc: iso(NOW - 72 * HOUR - MIN)}, {path: 'model-raw/x/young.json', created_at_utc: iso(NOW - 71 * HOUR)},
+    {path: 'model-raw/kiroro/ecmwf_ifs025/summit/old-run/hash.json', created_at_utc: iso(NOW - 900 * HOUR)}];
   assert.deepEqual(rawPruneCandidates(listing, sDown, NOW).map(r => r.path), ['model-raw/x/old.json']);
   const dir = tmp(), fsStore = createFileRawStore(dir);
   const ref = fsStore.put({region: 'r', model: 'jma_msm', point: 'mid', run_key: 'k', body: {}, collected_at_utc: iso(NOW)});
@@ -467,12 +474,12 @@ await test('[finding 4] freshness by model interval and real availability: stale
   set('jma_msm', 'summit', NOW - 8 * HOUR);     // JMA 3 h: max 2×3 h + 1 h = 7 h -> stale
   set('jma_msm', 'mid', NOW - 6 * HOUR);        // fresh
   set('jma_msm', 'base', null);                 // unknown availability -> excluded
-  set('ecmwf_ifs025', 'summit', NOW - 8 * HOUR); // ECMWF 6 h: max 13 h -> fresh
+  set('ecmwf_ifs', 'summit', NOW - 8 * HOUR); // ECMWF 6 h: max 13 h -> fresh
   const {inputs, excluded} = recomputeInputsDetailed(s, targets[0], {now: NOW});
   assert.equal(inputs.jma_msm.summit, null);
   assert.notEqual(inputs.jma_msm.mid, null);
   assert.equal(inputs.jma_msm.base, null);
-  assert.notEqual(inputs.ecmwf_ifs025.summit, null);
+  assert.notEqual(inputs.ecmwf_ifs.summit, null);
   assert.deepEqual(excluded.map(e => `${e.model}/${e.point}`).sort(), ['jma_msm/base', 'jma_msm/summit']);
   assert.match(excluded.find(e => e.point === 'summit').reason, /stale run \(8 h > 7 h\)/);
   assert.deepEqual([freshness({run_available_utc: iso(NOW - 13 * HOUR)}, 'gfs_seamless', NOW).fresh, freshness({run_available_utc: iso(NOW - 13 * HOUR - MIN)}, 'gfs_seamless', NOW).fresh], [true, false]);
@@ -482,7 +489,7 @@ await test('[finding 4] publication: invalid / no fresh input / unchanged inputs
   const cand = {fetched_at: iso(NOW + 5 * MIN)};
   assert.equal(choosePublication({region: 'kiroro', candidate: cand, issues: ['summit: hours without any value'], inputs}).reason, 'invalid_candidate');
   assert.equal(choosePublication({region: 'kiroro', candidate: null, inputs}).publish, false);
-  const none = {jma_msm: {summit: null, mid: null, base: null}, ecmwf_ifs025: {summit: null, mid: null, base: null}};
+  const none = {jma_msm: {summit: null, mid: null, base: null}, ecmwf_ifs: {summit: null, mid: null, base: null}};
   assert.equal(choosePublication({region: 'kiroro', candidate: cand, inputs: none}).reason, 'no_fresh_input');
   const first = choosePublication({region: 'kiroro', candidate: cand, inputs});
   assert.equal(first.publish, true);

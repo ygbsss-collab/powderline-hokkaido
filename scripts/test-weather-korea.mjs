@@ -24,14 +24,14 @@ check('country.override_wins', countryOf({...cfg, country_detection: {...cfg.cou
 
 // profiles
 const KR = profileConfig(cfg, 'KR'), JP = profileConfig(cfg, 'JP');
-check('profile.kr_models_no_jma', JSON.stringify(Object.keys(profileModels(KR)).sort()) === JSON.stringify(['best_match', 'ecmwf_ifs025', 'gfs_seamless']));
-check('profile.jp_models_unchanged', JSON.stringify(Object.keys(profileModels(JP)).sort()) === JSON.stringify(['best_match', 'ecmwf_ifs025', 'gfs_seamless', 'jma_msm']));
+check('profile.kr_models_no_jma', JSON.stringify(Object.keys(profileModels(KR)).sort()) === JSON.stringify(['best_match', 'ecmwf_ifs', 'gfs_seamless']));
+check('profile.jp_models_unchanged', JSON.stringify(Object.keys(profileModels(JP)).sort()) === JSON.stringify(['best_match', 'ecmwf_ifs', 'gfs_seamless', 'jma_msm']));
 check('profile.jp_bands_are_default', JP.bands === cfg.bands && JP.transitions === cfg.transitions);
 check('profile.kr_0_72_best_match', JSON.stringify(weightsFor(KR, 1).weights) === '{"best_match":1}' && JSON.stringify(weightsFor(KR, 72).weights) === '{"best_match":1}');
-check('profile.kr_73_168_ecmwf_gfs', JSON.stringify(weightsFor(KR, 73).weights) === '{"ecmwf_ifs025":0.75,"gfs_seamless":0.25}' && weightsFor(KR, 168).band === 'd4_7');
-check('profile.kr_169_240_ecmwf', JSON.stringify(weightsFor(KR, 200).weights) === '{"ecmwf_ifs025":1}');
+check('profile.kr_73_168_ecmwf_gfs', JSON.stringify(weightsFor(KR, 73).weights) === '{"ecmwf_ifs":0.75,"gfs_seamless":0.25}' && weightsFor(KR, 168).band === 'd4_7');
+check('profile.kr_169_240_ecmwf', JSON.stringify(weightsFor(KR, 200).weights) === '{"ecmwf_ifs":1}');
 check('profile.kr_241_384_best_match', JSON.stringify(weightsFor(KR, 300).weights) === '{"best_match":1}' && weightsFor(KR, 241).band === 'd11_16');
-check('profile.jp_0_72_still_jma_ecmwf', JSON.stringify(weightsFor(JP, 10).weights) === '{"jma_msm":0.65,"ecmwf_ifs025":0.35}');
+check('profile.jp_0_72_still_jma_ecmwf', JSON.stringify(weightsFor(JP, 10).weights) === '{"jma_msm":0.65,"ecmwf_ifs":0.35}');
 
 // synthetic Korean region
 const bmJP = JSON.parse(readFileSync(path.join(ROOT, 'dist/data/weather/kiroro.json'), 'utf8'));
@@ -41,7 +41,7 @@ const KRPTS = {summit: [37.616, 128.676, 1458], mid: [37.628, 128.684, 1050], ba
 bmKR.points = bmKR.points.map(p => ({...p, latitude: KRPTS[p.point_type][0], longitude: KRPTS[p.point_type][1], elevation: KRPTS[p.point_type][2], grid_latitude: null, grid_longitude: null}));
 const now = Date.parse(bmJP.fetched_at), anchor = Math.floor(now / HOUR) * HOUR;
 const axis = bmJP.hourly.time.map(t => Date.parse(t));
-const VAL = {best_match: -1, jma_msm: -2, ecmwf_ifs025: -4, gfs_seamless: -8};
+const VAL = {best_match: -1, jma_msm: -2, ecmwf_ifs: -4, gfs_seamless: -8};
 const requested = [], metaAsked = [];
 const fetchFn = async id => {
   requested.push(id);
@@ -61,7 +61,7 @@ const lead = (mm, L) => mm.hourly.time.findIndex(t => Math.round((Date.parse(t) 
   const s = mm.hourly.summit, src = mm.multimodel.hourly_source.summit, w = mm.multimodel.hourly_weights.summit;
   const bmAt = L => bmKR.hourly.summit.temperature_2m[lead(mm, L)];
   check('kr.valid', issues.length === 0, {issues});
-  check('kr.country_recorded', mm.multimodel.country === 'KR' && mm.multimodel.country_label === '한국' && JSON.stringify(mm.multimodel.models_used.sort()) === JSON.stringify(['best_match', 'ecmwf_ifs025', 'gfs_seamless']));
+  check('kr.country_recorded', mm.multimodel.country === 'KR' && mm.multimodel.country_label === '한국' && JSON.stringify(mm.multimodel.models_used.sort()) === JSON.stringify(['best_match', 'ecmwf_ifs', 'gfs_seamless']));
   check('kr.jma_never_requested', !requested.includes('jma_msm') && !metaAsked.includes('jma_msm'), {requested: [...new Set(requested)], metaAsked: [...new Set(metaAsked)]});
   check('kr.d0_3_best_match', src[lead(mm, 10)] === 'd0_3' && JSON.stringify(w[lead(mm, 10)]) === '{"best_match":1}' && near(s.temperature_2m[lead(mm, 10)], bmAt(10)));
   check('kr.d4_7_ecmwf75_gfs25', near(s.temperature_2m[lead(mm, 100)], 0.75 * -4 + 0.25 * -8));

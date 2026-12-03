@@ -304,7 +304,7 @@ export function sharedGrid(sources, bm) {
 // availability time. It is read before AND after the data requests: equal -> the data belongs to that run; different
 // -> a new run landed during the fetch (run_changed_during_fetch, run id not claimed). best_match is a composite of
 // several models: no single run exists, nothing is invented.
-export const META_MODELS = {jma_msm: ['jma_msm'], ecmwf_ifs025: ['ecmwf_ifs025'], gfs_seamless: ['ncep_gfs013', 'ncep_gfs025'], best_match: []};
+export const META_MODELS = {jma_msm: ['jma_msm'], ecmwf_ifs: ['ecmwf_ifs'], gfs_seamless: ['ncep_gfs013', 'ncep_gfs025'], best_match: []};
 export async function fetchRunMeta(name, fetchImpl = fetch) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
@@ -430,6 +430,10 @@ export async function publishRegion(region, {now = Date.now(), fetchFn = fetchMo
     }
   };
   const issues = validateService(mm, bm);
+  // Keep the previous 25 km publication until every point has a usable 9 km response.
+  if (models.ecmwf_ifs) for (const p of regionPoints) {
+    if (regressed.ecmwf_ifs || !fetched[p]?.ecmwf_ifs?.ok) issues.push(`${p}: ECMWF IFS HRES 9km unavailable`);
+  }
   mm.multimodel.validation = {ok: issues.length === 0, issues, validated_at_utc: new Date().toISOString()};
   return {mm, issues, bm};
 }

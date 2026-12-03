@@ -22,7 +22,7 @@ const axis = bm.hourly.time.map(t => Date.parse(t));
 const clone = o => structuredClone(o);
 
 // ---- stubs ----
-const VAL = {best_match: -1, jma_msm: -2, ecmwf_ifs025: -4, gfs_seamless: -8};
+const VAL = {best_match: -1, jma_msm: -2, ecmwf_ifs: -4, gfs_seamless: -8};
 const stubFetch = ({fail = [], partial = null, jmaShift = 0} = {}) => async id => {
   if (fail.includes(id)) throw new Error('stub failure');
   const at = new Map(), last = {};
@@ -41,7 +41,7 @@ const stubFetch = ({fail = [], partial = null, jmaShift = 0} = {}) => async id =
 // meta per component: {name: init ISO} ; `after` lets a run land during the fetch
 const metaStub = (inits, after = null) => {
   let calls = 0;
-  const names = ['jma_msm', 'ecmwf_ifs025', 'ncep_gfs013', 'ncep_gfs025'];
+  const names = ['jma_msm', 'ecmwf_ifs', 'ncep_gfs013', 'ncep_gfs025'];
   return async name => {
     calls++;
     const phaseAfter = after && calls > names.length; // first 4 calls = "before", next 4 = "after"
@@ -49,7 +49,7 @@ const metaStub = (inits, after = null) => {
     return init ? {ok: true, initialisation_utc: init, availability_utc: init, update_interval_h: name === 'jma_msm' ? 3 : 6} : {ok: false, error: 'HTTP 503'};
   };
 };
-const RUN1 = {jma_msm: '2026-11-18T21:00:00.000Z', ecmwf_ifs025: '2026-11-18T18:00:00.000Z', ncep_gfs013: '2026-11-18T18:00:00.000Z', ncep_gfs025: '2026-11-18T12:00:00.000Z'};
+const RUN1 = {jma_msm: '2026-11-18T21:00:00.000Z', ecmwf_ifs: '2026-11-18T18:00:00.000Z', ncep_gfs013: '2026-11-18T18:00:00.000Z', ncep_gfs025: '2026-11-18T12:00:00.000Z'};
 const RUN2_JMA = {...RUN1, jma_msm: '2026-11-19T00:00:00.000Z'};
 const pub = (o = {}) => publishRegion(region, {now, previous: null, fetchFn: stubFetch(o.fetch || {}), metaFn: metaStub(o.meta || RUN1, o.after || null), ...o.opts});
 const lead = (mm, L) => mm.hourly.time.findIndex(t => Math.round((Date.parse(t) - anchor) / HOUR) === L);
@@ -69,8 +69,8 @@ const lead = (mm, L) => mm.hourly.time.findIndex(t => Math.round((Date.parse(t) 
   check('lag.run_changed_during_fetch_not_claimed', mm.multimodel.model_runs.jma_msm.status === 'run_changed_during_fetch' && mm.multimodel.model_runs.jma_msm.run_initialisation_utc === null && issues.length === 0);
 }
 {
-  const {mm, issues} = await pub({meta: {...RUN1, ecmwf_ifs025: null}});
-  check('lag.meta_unavailable_data_still_used', mm.multimodel.model_runs.ecmwf_ifs025.status === 'meta_unavailable' && mm.multimodel.hourly_source.summit[lead(mm, 100)] === 'd4_7' && issues.length === 0);
+  const {mm, issues} = await pub({meta: {...RUN1, ecmwf_ifs: null}});
+  check('lag.meta_unavailable_data_still_used', mm.multimodel.model_runs.ecmwf_ifs.status === 'meta_unavailable' && mm.multimodel.hourly_source.summit[lead(mm, 100)] === 'd4_7' && issues.length === 0);
 }
 // 3. called before the new run is published: same run -> identical forecast content -> no commit (fetched_at differs)
 const a = (await pub()).mm, b = (await publishRegion(region, {now: now + 20 * 60e3, previous: null, fetchFn: stubFetch(), metaFn: metaStub(RUN1)})).mm;
@@ -79,14 +79,14 @@ check('repeat.same_forecast_same_signature', contentSignature(a, 'multimodel') =
 {
   const c = (await pub({fetch: {jmaShift: 0.5}, meta: RUN2_JMA})).mm;
   check('jma_only.signature_changes', contentSignature(c, 'multimodel') !== contentSignature(a, 'multimodel'));
-  check('jma_only.other_runs_unchanged', c.multimodel.model_runs.ecmwf_ifs025.run_initialisation_utc === a.multimodel.model_runs.ecmwf_ifs025.run_initialisation_utc);
+  check('jma_only.other_runs_unchanged', c.multimodel.model_runs.ecmwf_ifs.run_initialisation_utc === a.multimodel.model_runs.ecmwf_ifs.run_initialisation_utc);
   check('jma_only.only_d0_3_values_change', c.hourly.summit.temperature_2m[lead(c, 10)] !== a.hourly.summit.temperature_2m[lead(a, 10)] && c.hourly.summit.temperature_2m[lead(c, 100)] === a.hourly.summit.temperature_2m[lead(a, 100)]);
 }
-// 5. ECMWF or GFS missing -> per-hour fallback, still valid, no "--"
-for (const miss of ['ecmwf_ifs025', 'gfs_seamless']) {
+// 5. A missing 9 km run keeps the prior publication; GFS still uses per-hour fallback.
+for (const miss of ['ecmwf_ifs', 'gfs_seamless']) {
   const {mm, issues} = await pub({fetch: {fail: [miss]}});
   const s = mm.multimodel.hourly_source.summit;
-  check(`missing.${miss}_valid_no_missing_hours`, issues.length === 0 && !s.includes('missing') && mm.hourly.summit.temperature_2m.every(v => v != null), {issues});
+  check(`missing.${miss}_valid_no_missing_hours`, (miss === 'ecmwf_ifs' ? issues.some(i => i.includes('ECMWF IFS HRES 9km unavailable')) : issues.length === 0) && !s.includes('missing') && mm.hourly.summit.temperature_2m.every(v => v != null), {issues});
 }
 // 6. partial data (JMA hole 20..30 h) -> those hours Best Match, rest blended
 {
@@ -114,7 +114,7 @@ for (const miss of ['ecmwf_ifs025', 'gfs_seamless']) {
 }
 // 8. all external model calls fail -> reused Best Match file values, file still complete
 {
-  const {mm} = await pub({fetch: {fail: ['best_match', 'jma_msm', 'ecmwf_ifs025', 'gfs_seamless']}});
+  const {mm} = await pub({fetch: {fail: ['best_match', 'jma_msm', 'ecmwf_ifs', 'gfs_seamless']}});
   check('allfail.reused_best_match_values', !mm.multimodel.hourly_source.summit.includes('missing') &&
     mm.multimodel.model_sources.summit.best_match.reused_published_file === true &&
     mm.hourly.summit.temperature_2m.every((v, i) => v === bm.hourly.summit.temperature_2m[i] || (v == null && bm.hourly.summit.temperature_2m[i] == null)));
@@ -122,13 +122,13 @@ for (const miss of ['ecmwf_ifs025', 'gfs_seamless']) {
 // 9. older run arrives after a newer one was published -> that model excluded (fallback), recorded
 {
   const previous = {multimodel: {model_runs: runClaims(
-    {ecmwf_ifs025: {identifiable: true, components: {ecmwf_ifs025: {ok: true, initialisation_utc: '2026-11-19T00:00:00.000Z'}}}},
-    {ecmwf_ifs025: {identifiable: true, components: {ecmwf_ifs025: {ok: true, initialisation_utc: '2026-11-19T00:00:00.000Z'}}}})}};
+    {ecmwf_ifs: {identifiable: true, components: {ecmwf_ifs: {ok: true, initialisation_utc: '2026-11-19T00:00:00.000Z'}}}},
+    {ecmwf_ifs: {identifiable: true, components: {ecmwf_ifs: {ok: true, initialisation_utc: '2026-11-19T00:00:00.000Z'}}}})}};
   check('late.regression_detected', Object.keys(regressedModels(runClaims(
-    {ecmwf_ifs025: {identifiable: true, components: {ecmwf_ifs025: {ok: true, initialisation_utc: RUN1.ecmwf_ifs025}}}},
-    {ecmwf_ifs025: {identifiable: true, components: {ecmwf_ifs025: {ok: true, initialisation_utc: RUN1.ecmwf_ifs025}}}}), previous.multimodel.model_runs)).includes('ecmwf_ifs025'));
+    {ecmwf_ifs: {identifiable: true, components: {ecmwf_ifs: {ok: true, initialisation_utc: RUN1.ecmwf_ifs}}}},
+    {ecmwf_ifs: {identifiable: true, components: {ecmwf_ifs: {ok: true, initialisation_utc: RUN1.ecmwf_ifs}}}}), previous.multimodel.model_runs)).includes('ecmwf_ifs'));
   const {mm, issues} = await publishRegion(region, {now, previous, fetchFn: stubFetch(), metaFn: metaStub(RUN1)});
-  check('late.older_ecmwf_excluded_and_fallback', /older than published/.test(mm.multimodel.models_excluded_as_older_run.ecmwf_ifs025 || '') && mm.multimodel.hourly_source.summit[lead(mm, 100)] === 'best_match' && issues.length === 0);
+  check('late.older_ecmwf_excluded_and_fallback', /older than published/.test(mm.multimodel.models_excluded_as_older_run.ecmwf_ifs || '') && mm.multimodel.hourly_source.summit[lead(mm, 100)] === 'best_match' && issues.some(i => i.includes('ECMWF IFS HRES 9km unavailable')));
 }
 
 // ---- staging decisions with committed (HEAD) contents ----
@@ -171,7 +171,7 @@ for (const miss of ['ecmwf_ifs025', 'gfs_seamless']) {
   p = decide(summary, {...base, readHead: headWith(bmNewer, mmFixed)});
   check('stage.late_older_result_rejected', !p.stage.some(f => f.includes('kiroro')) && p.regions.kiroro.reasons.some(x => /late result/.test(x)));
   // late result: committed multimodel used a NEWER ECMWF run -> keep committed multimodel
-  const mmNewerRun = clone(mmFixed); mmNewerRun.multimodel.model_runs.ecmwf_ifs025.components.ecmwf_ifs025.initialisation_utc = '2026-11-19T06:00:00.000Z';
+  const mmNewerRun = clone(mmFixed); mmNewerRun.multimodel.model_runs.ecmwf_ifs.components.ecmwf_ifs.initialisation_utc = '2026-11-19T06:00:00.000Z';
   p = decide(summary, {...base, readHead: headWith(older(bm, 1), mmNewerRun)});
   check('stage.older_model_run_rejected', !p.stage.includes('dist/data/weather-multimodel/kiroro.json') && p.regions.kiroro.reasons.some(x => /older model runs/.test(x)));
   // failed region keeps an old committed file -> age / remaining forecast reported

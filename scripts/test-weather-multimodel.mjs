@@ -22,11 +22,11 @@ check('band.168_169', bandFor(cfg, 168).id === 'd4_7' && bandFor(cfg, 169).id ==
 check('band.240_241', bandFor(cfg, 240).id === 'd8_10' && bandFor(cfg, 241).id === 'd11_16' && bandFor(cfg, 385) === null);
 
 // Blend: F = Σ w F / Σ w; missing model never counted as 0.
-const W = {jma_msm: 0.65, ecmwf_ifs025: 0.35}, MIN = cfg.missing_model_policy.min_available_weight;
-check('blend.full_weighted_mean', near(blendValue(W, id => ({jma_msm: 2, ecmwf_ifs025: 4})[id], MIN).value, 0.65 * 2 + 0.35 * 4));
-const renorm = blendValue(W, id => ({jma_msm: 2, ecmwf_ifs025: null})[id], MIN);
+const W = {jma_msm: 0.65, ecmwf_ifs: 0.35}, MIN = cfg.missing_model_policy.min_available_weight;
+check('blend.full_weighted_mean', near(blendValue(W, id => ({jma_msm: 2, ecmwf_ifs: 4})[id], MIN).value, 0.65 * 2 + 0.35 * 4));
+const renorm = blendValue(W, id => ({jma_msm: 2, ecmwf_ifs: null})[id], MIN);
 check('blend.missing_model_renormalized_not_zero', near(renorm.value, 2) && renorm.renormalized, renorm);
-check('blend.low_weight_null', blendValue(W, id => ({jma_msm: null, ecmwf_ifs025: 4})[id], MIN).value === null);
+check('blend.low_weight_null', blendValue(W, id => ({jma_msm: null, ecmwf_ifs: 4})[id], MIN).value === null);
 check('blend.all_missing_null', blendValue(W, () => null, MIN).value === null);
 check('blend.zero_is_a_value', near(blendValue(W, () => 0, MIN).value, 0));
 
@@ -40,7 +40,7 @@ const mkRun = (fn, hours = 400) => {
 const runs = {
   best_match: mkRun(v => (v === 'temperature_2m' ? -1 : 0.5)),
   jma_msm: mkRun((v, lead) => (lead > 66 ? null : v === 'temperature_2m' ? -2 : 1)),
-  ecmwf_ifs025: mkRun((v, lead) => (lead > 360 ? null : v === 'temperature_2m' ? -4 : 0.2)),
+  ecmwf_ifs: mkRun((v, lead) => (lead > 360 ? null : v === 'temperature_2m' ? -4 : 0.2)),
   gfs_seamless: mkRun(v => (v === 'temperature_2m' ? -8 : 0))
 };
 const rows = buildForecast(cfg, runs, anchor, null);
@@ -79,7 +79,7 @@ check('bias.precip_clamped_non_negative', bat(10).final.precipitation === 0, {fi
   }
   const times = Array.from({length: 72}, (_, i) => new Date(t0 + i * HOUR).toISOString());
   const mk = (noMsmAfter) => ({ok: true, index: new Map(times.map((t, i) => [t, i])), hourly: Object.fromEntries(Object.entries(hourly).map(([k, a]) => [k, noMsmAfter && /previous_day[3-9]/.test(k) ? a.map(() => null) : a]))});
-  const prev = {best_match: mk(false), jma_msm: mk(true), ecmwf_ifs025: mk(false), gfs_seamless: mk(false)};
+  const prev = {best_match: mk(false), jma_msm: mk(true), ecmwf_ifs: mk(false), gfs_seamless: mk(false)};
   const b = learnBias(cfg, prev, obs);
   check('learn.pairs_exclude_unusable_obs', b.temperature_2m.day0.blend.pairs === 62, {pairs: b.temperature_2m.day0.blend.pairs});
   check('learn.bias_value', near(b.temperature_2m.day0.blend.bias, 1) && near(b.temperature_2m.day2.blend.bias, 1.2));
