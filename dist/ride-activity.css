@@ -1,0 +1,12 @@
+.my-ride-open { position: fixed; top: 72px; right: 12px; z-index: 9998; padding: 9px 14px; border: 1px solid #8ba5ae; border-radius: 20px; background: #f5fafb; color: #17343c; font-weight: 700; cursor: pointer; }
+.my-ride-dialog { position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; padding: 14px; background: #0b1e28bd; }
+.my-ride-dialog[hidden] { display: none; }
+.my-ride-import { width: min(580px, 100%); max-height: 90vh; overflow: auto; padding: 16px; border: 1px solid #8ba5ae; border-radius: 12px; background: #f5fafb; color: #17343c; }
+.my-ride-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.my-ride-import h2 { margin: 0 0 8px; font-size: 1.1rem; }
+.my-ride-import p { margin: 8px 0; }
+.my-ride-import input[type="file"] { display: block; max-width: 100%; margin: 10px 0; }
+.my-ride-import details { margin-top: 8px; padding: 8px; border: 1px solid #c4d7dc; border-radius: 8px; background: white; }
+.my-ride-import summary { cursor: pointer; font-weight: 600; }
+.my-ride-route-preview { min-height: 80px; margin-top: 8px; border: 1px solid #d9e6e9; background: #f8fbfc; }
+.my-ride-route-preview svg { display: block; width: 100%; height: 160px; }

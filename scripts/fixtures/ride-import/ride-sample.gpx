@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="POWDERLINE test" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
+  <metadata><name>Hokkaido morning</name></metadata>
+  <trk><name>Hokkaido morning</name>
+    <trkseg>
+      <trkpt lat="43.1000" lon="142.4000"><ele>850.5</ele><time>2026-01-10T00:00:00Z</time><extensions><gpxtpx:TrackPointExtension><gpxtpx:hr>118</gpxtpx:hr><gpxtpx:speed>2.5</gpxtpx:speed></gpxtpx:TrackPointExtension></extensions></trkpt>
+      <trkpt lat="43.1010" lon="142.4010"><ele>860.0</ele><time>2026-01-10T00:00:10Z</time></trkpt>
+    </trkseg>
+    <trkseg>
+      <trkpt lat="43.1020" lon="142.4020"><ele>870.0</ele><time>2026-01-10T00:00:20Z</time></trkpt>
+      <trkpt lat="43.1030" lon="142.4030"><ele>880.0</ele><time>2026-01-10T00:00:30Z</time></trkpt>
+    </trkseg>
+  </trk>
+</gpx>
