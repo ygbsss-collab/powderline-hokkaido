@@ -22792,6 +22792,10 @@
     const d = new Date(iso), start = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1;
     return `${String(start % 100).padStart(2, "0")}/${String((start + 1) % 100).padStart(2, "0")}`;
   }
+  var yearOf = (iso) => iso ? new Date(iso).getFullYear() : null;
+  function yearsOf(activities) {
+    return [...new Set(activities.map((a) => yearOf(activityDate(a))).filter(Number.isFinite))].sort((a, b) => b - a);
+  }
   function seasonStats(activities) {
     const days = new Set(activities.map((a) => formatDate(activityDate(a))));
     const sum = (key) => {
@@ -22800,9 +22804,10 @@
     };
     return { days: activities.length ? days.size : 0, runDistanceM: sum("runDistanceM"), descentM: sum("descentM"), rideCount: sum("rideCount") };
   }
-  function filterActivities(activities, { season = "all", resort = "all", query = "", order = "desc" } = {}) {
+  function filterActivities(activities, { season = "all", resort = "all", year = "all", query = "", order = "desc" } = {}) {
     const q = query.trim().toLowerCase();
     const out = activities.filter((a) => {
+      if (year !== "all" && yearOf(activityDate(a)) !== Number(year)) return false;
       if (season !== "all" && seasonOf(activityDate(a)) !== season) return false;
       const r = resortOf(a);
       if (resort !== "all" && (r?.id || "unknown") !== resort) return false;
@@ -22982,11 +22987,12 @@
   var icon = (name, extra = "") => `<span class="material-symbols-outlined${extra ? ` ${extra}` : ""}" aria-hidden="true">${name}</span>`;
   var val = (value, unit) => value == null ? '<span class="mr-na">\u2014</span>' : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
   var MAX_FILE_BYTES2 = 100 * 1024 * 1024;
+  var ALL_FILTERS = () => ({ query: "", order: "desc", year: "all" });
   var state = {
     view: "list",
     activities: null,
     detailId: null,
-    filters: { query: "", order: "desc" },
+    filters: ALL_FILTERS(),
     pending: null,
     importing: false,
     returnFocus: null,
@@ -23022,10 +23028,9 @@
       card.querySelector("[data-mr-bytes]").textContent = bytes;
     });
   }
-  function header({ kicker, title, back = null, actions = "" }) {
+  function header({ kicker, title, actions = "" }) {
     return `<header class="mr-header"><div class="mr-header-in">
-    <div class="mr-header-left">${back ? `<button type="button" class="mr-round" data-action="${back}" aria-label="\uB4A4\uB85C \uAC00\uAE30">${icon("arrow_back")}</button>` : ""}
-    <div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title">${esc(title)}</h1></div></div>
+    <div class="mr-header-left"><div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title" tabindex="-1">${esc(title)}</h1></div></div>
     <div class="mr-header-right">${actions}</div></div></header>`;
   }
   var soon = (label, iconName) => `<button type="button" class="mr-round mr-soon" disabled aria-disabled="true" title="${esc(label)} \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5" aria-label="${esc(label)} (\uC900\uBE44 \uC911)">${icon(iconName)}</button>`;
@@ -23095,14 +23100,20 @@
   }
   function listView(all) {
     const f = state.filters;
+    const years = yearsOf(all);
+    if (f.year !== "all" && !years.includes(Number(f.year))) f.year = "all";
     const shown = filterActivities(all, f);
     const stats = seasonStats(shown);
-    const isAll = !f.query.trim() && f.order === "desc";
+    const isAll = !f.query.trim() && f.order === "desc" && f.year === "all";
+    const scope = f.query.trim() ? `\uAC80\uC0C9 \uACB0\uACFC ${shown.length}\uAC74` : f.year !== "all" ? `${f.year}\uB144 ${shown.length}\uAC74` : `\uC804\uCCB4 ${all.length}\uAC74`;
     return `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D" })}
   <main class="mr-main">
     <section class="mr-card mr-stats-compact">
-      <div class="mr-row"><div class="mr-h2">${icon("analytics", "mr-accent")}<h2>\uB204\uC801 \uD1B5\uACC4</h2><span class="mr-scope">${f.query.trim() ? `\uAC80\uC0C9 \uACB0\uACFC ${shown.length}\uAC74` : `\uC804\uCCB4 ${all.length}\uAC74`}</span></div>
-        <button type="button" class="mr-chip ${isAll ? "is-on" : ""}" aria-pressed="${isAll}" data-action="all">\uC804\uCCB4</button></div>
+      <div class="mr-row"><div class="mr-h2">${icon("analytics", "mr-accent")}<h2>\uB204\uC801 \uD1B5\uACC4</h2><span class="mr-scope">${scope}</span></div>
+        <div class="mr-filter">${years.length ? `<label class="mr-year${f.year !== "all" ? " is-on" : ""}"><select data-input="year" aria-label="\uC5F0\uB3C4 \uC120\uD0DD">
+          <option value="all"${f.year === "all" ? " selected" : ""}>\uC5F0\uB3C4</option>${years.map((y) => `<option value="${y}"${String(y) === String(f.year) ? " selected" : ""}>${y}\uB144</option>`).join("")}
+        </select>${icon("expand_more")}</label>` : ""}
+        <button type="button" class="mr-chip ${isAll ? "is-on" : ""}" aria-pressed="${isAll}" data-action="all">\uC804\uCCB4</button></div></div>
       <div class="mr-stat-row">
         <div><span>\uB77C\uC774\uB529 \uC77C\uC218</span><b>${val(stats.days, "\uC77C")}</b></div>
         <div><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(stats.runDistanceM), "km")}</b></div>
@@ -23156,7 +23167,7 @@
     </section>`;
     }
     const canSave = Boolean(p?.activity) && !state.importing;
-    return `${header({ kicker: "IMPORT GPS RIDE", title: "\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30", back: "back" })}
+    return `${header({ kicker: "IMPORT GPS RIDE", title: "\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30" })}
   <main class="mr-main mr-main-dock">
     <section class="mr-card mr-pad mr-stack">
       <div class="mr-row"><h2 class="mr-h2-text">\uD45C\uC900 GPS \uD30C\uC77C \uC120\uD0DD</h2><span class="mr-mono mr-accent">FIT \xB7 TCX \xB7 GPX</span></div>
@@ -23193,7 +23204,6 @@
     return `${header({
       kicker: "RIDE DETAILS",
       title: "\uB77C\uC774\uB529 \uC0C1\uC138 \uBD84\uC11D",
-      back: "back",
       actions: `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="\uD3B8\uC9D1 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon("edit")}<span>\uD3B8\uC9D1</span></button>${soon("\uAE30\uB85D \uAD00\uB9AC \uBA54\uB274", "more_vert")}`
     })}
   <main class="mr-main mr-main-dock">
@@ -23292,7 +23302,7 @@
       q?.setSelectionRange(q.value.length, q.value.length);
     } else if (focus) {
       screen.scrollTop = 0;
-      screen.querySelector(".mr-header .mr-round")?.focus({ preventScroll: true });
+      screen.querySelector("#mrTitle")?.focus({ preventScroll: true });
     }
     void refreshEntry();
   }
@@ -23405,7 +23415,7 @@
       else if (action === "open-import") go("import", { pending: null });
       else if (action === "open-detail") go("detail", { detailId: id, pending: null });
       else if (action === "all") {
-        state.filters = { query: "", order: "desc" };
+        state.filters = ALL_FILTERS();
         void render({ focus: false });
       } else if (action === "sort") {
         state.filters.order = state.filters.order === "desc" ? "asc" : "desc";
@@ -23424,6 +23434,11 @@
     });
     screen.addEventListener("change", (event) => {
       const input = event.target;
+      if (input.dataset.input === "year") {
+        state.filters.year = input.value;
+        void render({ focus: false });
+        return;
+      }
       if (input.dataset.input !== "file") return;
       const file = input.files?.[0];
       input.value = "";

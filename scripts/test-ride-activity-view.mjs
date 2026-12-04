@@ -88,3 +88,15 @@ test('formatting', () => {
   assert.equal(V.whole(1850.4), '1,850');
   assert.equal(V.formatBytes(2048), '2.0 KB');
 });
+
+test('year filter: years with records only, newest first; a year narrows totals and list; all years = newest first', () => {
+  const rec = (id, startedAt, runDistanceM) => ({id, name: id, startedAt, importedAt: '2026-12-04T00:00:00Z', source: {format: 'GPX'}, tracks: [], segments: [],
+    summary: {runDistanceM, descentM: 100, rideCount: 1}});
+  const all = [rec('a', '2025-02-10T01:00:00Z', 1000), rec('b', '2026-01-05T01:00:00Z', 2000), rec('c', '2024-03-01T01:00:00Z', 4000), rec('d', '2026-02-01T01:00:00Z', 8000)];
+  assert.deepEqual(V.yearsOf(all), [2026, 2025, 2024]);
+  const y2026 = V.filterActivities(all, {year: '2026'});
+  assert.deepEqual(y2026.map(a => a.id), ['d', 'b']);
+  assert.equal(V.seasonStats(y2026).runDistanceM, 10000);
+  assert.deepEqual(V.filterActivities(all, {year: 'all'}).map(a => a.id), ['d', 'b', 'a', 'c']);
+  assert.deepEqual(V.yearsOf([]), []);
+});

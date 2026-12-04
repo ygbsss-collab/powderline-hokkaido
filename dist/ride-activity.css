@@ -7,7 +7,7 @@
   --mr-primary: #8ED5FF; --mr-primary-c: #38BDF8; --mr-on-primary-c: #004965; --mr-secondary-c: #214B61;
   --mr-cyan: #38BDF8; --mr-success: #10B981; --mr-warning: #F59E0B; --mr-error: #FFB4AB; --mr-unknown: #A78BFA;
   --mr-r-sm: 8px; --mr-r-md: 12px; --mr-r-lg: 16px;
-  --mr-display: Manrope, Inter, 'Noto Sans KR', sans-serif;
+  --mr-display: Inter, 'Noto Sans KR', system-ui, sans-serif; /* same as the POWDERLINE account / HUD screens */
   --mr-body: Inter, 'Noto Sans KR', system-ui, sans-serif;
   --mr-mono: 'JetBrains Mono', 'DM Mono', monospace;
 }
@@ -260,3 +260,144 @@
   font-variant-numeric: tabular-nums; white-space: nowrap; text-overflow: ellipsis; }
 .mr-stat-row b small { margin-left: 2px; font-family: var(--mr-body); font-size: 10px; font-weight: 400; color: var(--mr-on-var); }
 .mr-gap { color: #F87171 !important; }
+
+/* ---- screen review 2026-12-04: POWDERLINE density (smaller cards / type / spacing), no header back, year filter ----
+   Touch targets stay >= 32px (buttons / chips / select) and the cards themselves stay full-width tap targets. */
+.mr-screen { font-size: 13px; line-height: 19px; }
+.mr-screen .material-symbols-outlined { font-size: 18px; }
+.mr-header { padding: calc(8px + env(safe-area-inset-top)) 12px 8px; }
+.mr-kicker { margin-bottom: 1px; font-size: 10px; letter-spacing: .6px; }
+.mr-title { font-size: 17px; line-height: 22px; }
+.mr-screen[data-view="detail"] .mr-title, .mr-screen[data-view="import"] .mr-title { font-size: 15px; line-height: 20px; }
+.mr-title:focus { outline: none; }
+.mr-round { width: 32px; height: 32px; }
+.mr-pill { padding: 4px 10px; min-height: 32px; }
+.mr-main { gap: 10px; padding: 10px 12px 20px; }
+.mr-main-dock { padding-bottom: 84px; }
+.mr-card, .mr-card-low { border-radius: var(--mr-r-md); }
+.mr-sub { border-radius: var(--mr-r-sm); }
+.mr-pad { padding: 12px; }
+.mr-pad-sm { padding: 8px 10px; }
+.mr-stack { gap: 8px; }
+.mr-stack-sm { gap: 6px; }
+.mr-stack-lg { gap: 12px; }
+.mr-h2 { gap: 6px; }
+.mr-h2 h2, .mr-h2 h3, .mr-h2-text { font-size: 14px; line-height: 20px; }
+.mr-small { font-size: 11px; line-height: 16px; }
+.mr-mono { font-size: 10px; line-height: 14px; letter-spacing: .5px; }
+.mr-btn { padding: 8px 12px; min-height: 36px; font-size: 13px !important; line-height: 18px; border-radius: var(--mr-r-sm); }
+.mr-icon-box { width: 32px; height: 32px; border-radius: var(--mr-r-sm); }
+.mr-chip { min-height: 32px; padding: 6px 12px; }
+
+/* stat tiles */
+.mr-stat-grid { gap: 6px; }
+.mr-stat { padding: 6px 8px; border-radius: var(--mr-r-sm); }
+.mr-stat > span { font-size: 11px; line-height: 15px; }
+.mr-stat > b { font-size: 14px; line-height: 20px; }
+.mr-stat > b.mr-mid { font-size: 15px; line-height: 21px; }
+.mr-stat > b.mr-time { font-size: 13px; line-height: 20px; }
+.mr-stat small, .mr-ride-stats small { margin-left: 2px; font-size: 10px; }
+.mr-stat-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 360px) { .mr-stat-4 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 768px) { .mr-stat-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+
+/* list: totals card with year dropdown + 전체 */
+.mr-stats-compact { gap: 6px; padding: 8px 10px; }
+.mr-stats-compact .mr-row { flex-wrap: wrap; row-gap: 4px; }
+.mr-stat-row { gap: 4px; }
+.mr-stat-row > div { padding: 4px 6px; }
+.mr-stat-row span { font-size: 10px; line-height: 14px; }
+.mr-stat-row b { font-size: 14px; line-height: 19px; }
+.mr-filter { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.mr-year { position: relative; display: inline-flex; align-items: center; }
+.mr-year select { min-height: 32px; padding: 6px 28px 6px 12px; border: 1px solid var(--mr-outline-var); border-radius: 999px; background: var(--mr-c-high);
+  color: var(--mr-on-var); font: 600 11px/16px var(--mr-body); appearance: none; -webkit-appearance: none; cursor: pointer; }
+.mr-year select:focus-visible { outline: 2px solid var(--mr-cyan); outline-offset: 2px; }
+.mr-year.is-on select { border-color: var(--mr-primary-c); background: var(--mr-primary-c); color: var(--mr-on-primary-c); }
+.mr-year .material-symbols-outlined { position: absolute; right: 8px; font-size: 16px; color: var(--mr-on-var); pointer-events: none; }
+.mr-year.is-on .material-symbols-outlined { color: var(--mr-on-primary-c); }
+.mr-year option { background: var(--mr-c-high); color: var(--mr-on); }
+
+/* list: import banner in one row, search, ride cards */
+.mr-import-banner { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; }
+.mr-banner-text { align-items: center; gap: 10px; min-width: 0; }
+.mr-banner-text h3 { font-size: 13px; line-height: 18px; }
+.mr-banner-text p { font-size: 11px; line-height: 15px; }
+.mr-import-banner .mr-btn { padding: 8px 10px; }
+.mr-search input { padding: 7px 10px 7px 34px; font-size: 13px; line-height: 20px; border-radius: var(--mr-r-sm); min-height: 36px; }
+.mr-search .material-symbols-outlined { left: 10px; }
+.mr-tool { min-height: 36px; padding: 6px 10px; border-radius: var(--mr-r-sm); }
+.mr-ride-grid { gap: 8px; }
+.mr-ride-card { flex-direction: row; align-items: stretch; }
+.mr-ride-thumb { width: 104px; height: auto; min-height: 96px; flex-shrink: 0; }
+.mr-thumb-tags { top: 6px; left: 6px; right: 6px; gap: 4px; }
+.mr-thumb-note { display: none; }
+.mr-source, .mr-badge { padding: 1px 6px; font-size: 9px; line-height: 14px; letter-spacing: .4px; }
+.mr-ride-body { flex: 1; min-width: 0; gap: 6px; padding: 8px 10px; }
+.mr-ride-meta { margin-bottom: 2px; }
+.mr-resort { font-size: 11px; line-height: 15px; }
+.mr-date { font-size: 11px; line-height: 15px; }
+.mr-ride-name { font-size: 14px; line-height: 19px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }
+.mr-ride-stats { gap: 2px; padding-top: 6px; }
+.mr-ride-stats span { font-size: 10px; line-height: 14px; font-weight: 500; }
+.mr-ride-stats b { font-size: 13px; line-height: 18px; }
+.mr-ride-stats b small { font-size: 9px; }
+.mr-empty { gap: 8px; margin: 8px 0; padding: 16px; }
+.mr-empty-icon { width: 48px; height: 48px; }
+.mr-empty h3 { font-size: 15px; line-height: 21px; }
+.mr-none { padding: 16px 0; }
+
+/* import */
+.mr-drop { gap: 6px; padding: 14px 12px; border-radius: var(--mr-r-md); }
+.mr-drop b { font-size: 14px; line-height: 20px; }
+.mr-drop > span:last-child { font-size: 11px; line-height: 16px; }
+.mr-drop-icon { width: 36px; height: 36px; }
+.mr-drop-icon .material-symbols-outlined { font-size: 20px; }
+.mr-field input { padding: 7px 10px; font-size: 13px; line-height: 20px; min-height: 36px; border-radius: var(--mr-r-sm); }
+.mr-preview-route { padding: 6px; }
+.mr-preview-route .mr-route { height: 120px; }
+.mr-info, .mr-alert { gap: 8px; }
+.mr-info b { font-size: 13px; line-height: 18px; }
+.mr-info p, .mr-alert p, .mr-note { font-size: 11px; line-height: 16px; }
+.mr-note { padding: 8px 10px; border-radius: var(--mr-r-sm); }
+.mr-dock { padding-top: 6px; padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+@media (max-width: 768px) { .mr-dock { padding-bottom: 6px; } }
+.mr-dock-2 { padding-top: 8px; gap: 6px; }
+.mr-dock-2 .mr-btn { padding: 8px; }
+.mr-dock-item { padding: 4px 2px; min-height: 44px; }
+.mr-dock-item span:not(.material-symbols-outlined) { font-size: 10px; line-height: 14px; }
+
+/* details */
+.mr-hero { height: 150px; }
+@media (min-width: 640px) { .mr-hero { height: 190px; } }
+.mr-hero-art { padding: 8px 8px 56px; }
+.mr-hero-tag { top: 8px; left: 8px; }
+.mr-hero-text { left: 12px; right: 12px; bottom: 10px; }
+.mr-hero-text h2 { font-size: 18px; line-height: 24px; letter-spacing: -.1px; }
+.mr-card-head { gap: 6px; padding: 8px 12px; }
+.mr-legend { gap: 2px 10px; }
+.mr-legend span, .mr-ratio-legend span { gap: 4px; font-size: 10px; line-height: 14px; }
+.mr-legend i { width: 8px; height: 8px; }
+.mr-map-box { height: 200px; padding: 6px 6px 48px; }
+.mr-map-foot { left: 8px; right: 8px; bottom: 8px; }
+.mr-map-foot .mr-btn { padding: 6px 10px; }
+.mr-chip-mono { padding: 3px 8px; font-size: 10px; line-height: 14px; border-radius: var(--mr-r-sm); }
+.mr-ratio { height: 8px; margin-top: 6px; }
+.mr-ratio-legend { gap: 4px 10px; margin-top: 6px; justify-content: flex-start; }
+.mr-chart-grid { gap: 8px; }
+.mr-chart-grid b { font-size: 12px; line-height: 17px; }
+.mr-chart, .mr-chart-empty { height: 72px; margin-top: 6px; }
+.mr-runs { gap: 4px; }
+.mr-runs b { font-size: 13px; line-height: 18px; }
+.mr-run-no { width: 28px; height: 28px; border-radius: var(--mr-r-sm); font-size: 10px; }
+
+/* account entry card (screen 1) */
+.mr-entry { padding: 12px; border-radius: var(--mr-r-md); }
+.mr-entry-top { margin-bottom: 8px; }
+.mr-entry-icon { width: 36px !important; height: 36px !important; font-size: 20px; }
+.mr-entry-text b { font-size: 14px; line-height: 20px; }
+.mr-entry-text small { font-size: 11px; line-height: 16px; }
+.mr-entry-stats { gap: 6px; padding-top: 8px; }
+.mr-entry-stats > span { padding: 6px 10px; border-radius: var(--mr-r-sm); }
+.mr-entry-stats small { font-size: 11px; line-height: 16px; }
+.mr-entry-stats b { font-size: 13px; }

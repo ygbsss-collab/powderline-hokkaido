@@ -28,7 +28,8 @@ const icon = (name, extra = '') => `<span class="material-symbols-outlined${extr
 const val = (value, unit) => value == null ? '<span class="mr-na">—</span>' : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ''}`;
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
-const state = {view: 'list', activities: null, detailId: null, filters: {query: '', order: 'desc'},
+const ALL_FILTERS = () => ({query: '', order: 'desc', year: 'all'});
+const state = {view: 'list', activities: null, detailId: null, filters: ALL_FILTERS(),
   pending: null, importing: false, returnFocus: null, sizes: new Map()};
 let screen = null;
 
@@ -61,10 +62,10 @@ async function refreshEntry() {
 }
 
 // ---- shared pieces ----
-function header({kicker, title, back = null, actions = ''}) {
+// No back button of its own: POWDERLINE's back (phone / browser back -> app.js -> handleBack, Esc) is the only back.
+function header({kicker, title, actions = ''}) {
   return `<header class="mr-header"><div class="mr-header-in">
-    <div class="mr-header-left">${back ? `<button type="button" class="mr-round" data-action="${back}" aria-label="뒤로 가기">${icon('arrow_back')}</button>` : ''}
-    <div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title">${esc(title)}</h1></div></div>
+    <div class="mr-header-left"><div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title" tabindex="-1">${esc(title)}</h1></div></div>
     <div class="mr-header-right">${actions}</div></div></header>`;
 }
 // Features of later steps: visible as in Stitch, but disabled and labelled "준비 중" (never pretend to work).
@@ -132,14 +133,20 @@ function rideCard(activity) {
 
 function listView(all) {
   const f = state.filters;
+  const years = V.yearsOf(all);
+  if (f.year !== 'all' && !years.includes(Number(f.year))) f.year = 'all'; // the last record of that year was deleted
   const shown = V.filterActivities(all, f); // search covers season ("25/26"), date, resort and title
   const stats = V.seasonStats(shown);
-  const isAll = !f.query.trim() && f.order === 'desc';
+  const isAll = !f.query.trim() && f.order === 'desc' && f.year === 'all';
+  const scope = f.query.trim() ? `검색 결과 ${shown.length}건` : f.year !== 'all' ? `${f.year}년 ${shown.length}건` : `전체 ${all.length}건`;
   return `${header({kicker: 'MY RIDE', title: '내 라이딩 기록'})}
   <main class="mr-main">
     <section class="mr-card mr-stats-compact">
-      <div class="mr-row"><div class="mr-h2">${icon('analytics', 'mr-accent')}<h2>누적 통계</h2><span class="mr-scope">${f.query.trim() ? `검색 결과 ${shown.length}건` : `전체 ${all.length}건`}</span></div>
-        <button type="button" class="mr-chip ${isAll ? 'is-on' : ''}" aria-pressed="${isAll}" data-action="all">전체</button></div>
+      <div class="mr-row"><div class="mr-h2">${icon('analytics', 'mr-accent')}<h2>누적 통계</h2><span class="mr-scope">${scope}</span></div>
+        <div class="mr-filter">${years.length ? `<label class="mr-year${f.year !== 'all' ? ' is-on' : ''}"><select data-input="year" aria-label="연도 선택">
+          <option value="all"${f.year === 'all' ? ' selected' : ''}>연도</option>${years.map(y => `<option value="${y}"${String(y) === String(f.year) ? ' selected' : ''}>${y}년</option>`).join('')}
+        </select>${icon('expand_more')}</label>` : ''}
+        <button type="button" class="mr-chip ${isAll ? 'is-on' : ''}" aria-pressed="${isAll}" data-action="all">전체</button></div></div>
       <div class="mr-stat-row">
         <div><span>라이딩 일수</span><b>${val(stats.days, '일')}</b></div>
         <div><span>활주 거리</span><b class="mr-accent">${val(V.km(stats.runDistanceM), 'km')}</b></div>
@@ -195,7 +202,7 @@ function importView() {
     </section>`;
   }
   const canSave = Boolean(p?.activity) && !state.importing;
-  return `${header({kicker: 'IMPORT GPS RIDE', title: '외부 GPS 기록 가져오기', back: 'back'})}
+  return `${header({kicker: 'IMPORT GPS RIDE', title: '외부 GPS 기록 가져오기'})}
   <main class="mr-main mr-main-dock">
     <section class="mr-card mr-pad mr-stack">
       <div class="mr-row"><h2 class="mr-h2-text">표준 GPS 파일 선택</h2><span class="mr-mono mr-accent">FIT · TCX · GPX</span></div>
@@ -233,7 +240,7 @@ function detailView(a) {
   const notice = untimed ? `<p class="mr-note">${icon('schedule')}시각 정보가 없는 기록입니다. 전체 경로 표시만 지원하며 통계·구간 분석·리플레이는 제공되지 않습니다.</p>`
     : needsAnalysis(a) ? `<p class="mr-note">${icon('progress_activity', 'mr-spin')}구간 분석 중입니다…</p>`
     : s.liftReferenceStatus && s.liftReferenceStatus !== 'available' ? `<p class="mr-note">${icon('info')}리프트 데이터가 없는 지역이라 리프트는 이동 패턴으로만 구분했습니다.</p>` : '';
-  return `${header({kicker: 'RIDE DETAILS', title: '라이딩 상세 분석', back: 'back',
+  return `${header({kicker: 'RIDE DETAILS', title: '라이딩 상세 분석',
     actions: `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="편집 · 다음 단계에서 제공">${icon('edit')}<span>편집</span></button>${soon('기록 관리 메뉴', 'more_vert')}`})}
   <main class="mr-main mr-main-dock">
     <section class="mr-card mr-hero">
@@ -328,7 +335,7 @@ async function render({focus = true} = {}) {
   screen.innerHTML = html;
   screen.dataset.view = state.view;
   if (searching) { const q = screen.querySelector('[data-input="query"]'); q?.focus(); q?.setSelectionRange(q.value.length, q.value.length); }
-  else if (focus) { screen.scrollTop = 0; screen.querySelector('.mr-header .mr-round')?.focus({preventScroll: true}); }
+  else if (focus) { screen.scrollTop = 0; screen.querySelector('#mrTitle')?.focus({preventScroll: true}); }
   void refreshEntry();
 }
 
@@ -366,7 +373,7 @@ function close() {
 
 function go(view, extra = {}) { Object.assign(state, extra, {view}); void render(); }
 
-// Back (header button, Esc, Android/PWA back through app.js): import/detail -> list -> close.
+// Back (POWDERLINE phone / browser back through app.js, Esc, import "취소"): import/detail -> list -> close.
 function handleBack() {
   if (!screen || screen.hidden) return false;
   if (state.importing) return true; // never leave while the record is being written
@@ -439,7 +446,7 @@ function bind() {
     else if (action === 'back') handleBack();
     else if (action === 'open-import') go('import', {pending: null});
     else if (action === 'open-detail') go('detail', {detailId: id, pending: null});
-    else if (action === 'all') { state.filters = {query: '', order: 'desc'}; void render({focus: false}); }
+    else if (action === 'all') { state.filters = ALL_FILTERS(); void render({focus: false}); }
     else if (action === 'sort') { state.filters.order = state.filters.order === 'desc' ? 'asc' : 'desc'; void render({focus: false}); }
     else if (action === 'save-import') void saveImport();
   });
@@ -452,6 +459,7 @@ function bind() {
   });
   screen.addEventListener('change', event => {
     const input = event.target;
+    if (input.dataset.input === 'year') { state.filters.year = input.value; void render({focus: false}); return; }
     if (input.dataset.input !== 'file') return;
     const file = input.files?.[0];
     input.value = '';

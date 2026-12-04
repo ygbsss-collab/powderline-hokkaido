@@ -88,6 +88,11 @@ export function seasonOf(iso) {
   const d = new Date(iso), start = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1;
   return `${String(start % 100).padStart(2, '0')}/${String((start + 1) % 100).padStart(2, '0')}`;
 }
+// Calendar year (local time) of a record's date; the years that have records, newest first.
+export const yearOf = iso => iso ? new Date(iso).getFullYear() : null;
+export function yearsOf(activities) {
+  return [...new Set(activities.map(a => yearOf(activityDate(a))).filter(Number.isFinite))].sort((a, b) => b - a);
+}
 export function seasonsOf(activities) {
   return [...new Set(activities.map(a => seasonOf(activityDate(a))).filter(Boolean))].sort().reverse();
 }
@@ -102,9 +107,10 @@ export function seasonStats(activities) {
   return {days: activities.length ? days.size : 0, runDistanceM: sum('runDistanceM'), descentM: sum('descentM'), rideCount: sum('rideCount')};
 }
 
-export function filterActivities(activities, {season = 'all', resort = 'all', query = '', order = 'desc'} = {}) {
+export function filterActivities(activities, {season = 'all', resort = 'all', year = 'all', query = '', order = 'desc'} = {}) {
   const q = query.trim().toLowerCase();
   const out = activities.filter(a => {
+    if (year !== 'all' && yearOf(activityDate(a)) !== Number(year)) return false;
     if (season !== 'all' && seasonOf(activityDate(a)) !== season) return false;
     const r = resortOf(a);
     if (resort !== 'all' && (r?.id || 'unknown') !== resort) return false;

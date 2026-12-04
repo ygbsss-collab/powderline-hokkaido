@@ -52,9 +52,12 @@ async function importFile(page, name, title) {
   await page.waitForFunction(() => document.querySelector('#myRideScreen [data-action="save-import"]:not([disabled])') || document.querySelector('#myRideScreen .mr-alert[role="alert"]'));
   if (title) await screen(page).locator('[data-input="title"]').fill(title);
   if (name === 'kiroro-day-sample.gpx') await shot(page, '3-import-preview');
+  assert.equal(await screen(page).locator('.mr-header button, [aria-label="뒤로 가기"]').count(), 0, 'import: no own back button');
   await screen(page).locator('[data-action="save-import"]').click();
   await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'detail');
-  await screen(page).locator('.mr-header [data-action="back"]').click();
+  // POWDERLINE's own back (browser / phone back -> app.js history guard -> MY RIDE): details -> list
+  await screen(page).locator('#mrTitle').click(); // a real gesture arms the app's back guard
+  await page.evaluate(() => history.back());
   await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'list');
 }
 
@@ -87,6 +90,14 @@ try {
   await screen(page).locator('[data-action="all"]').click();
   await page.waitForFunction(() => document.querySelectorAll('#myRideScreen .mr-ride-card').length === 5);
   assert.ok((await screen(page).locator('[data-action="sort"]').innerText()).includes('최신순'), 'all = newest first');
+  // year dropdown sits before 전체 and lists only years with records (no per-year buttons)
+  assert.equal(await screen(page).locator('.mr-filter > .mr-year + [data-action="all"]').count(), 1, 'year dropdown before 전체');
+  assert.deepEqual(await screen(page).locator('[data-input="year"] option').evaluateAll(o => o.map(x => x.value)), ['all', '2026']);
+  await screen(page).locator('[data-input="year"]').selectOption('2026');
+  await page.waitForFunction(() => document.querySelector('#myRideScreen .mr-scope')?.textContent.includes('2026년'));
+  assert.equal(await screen(page).locator('.mr-ride-card').count(), 5);
+  await screen(page).locator('[data-action="all"]').click();
+  await page.waitForFunction(() => document.querySelector('#myRideScreen [data-input="year"]').value === 'all');
 
   const rideOn = await page.evaluate(async () => window.PowderlineRideActivity.saveRideOnRecording({
     id: 'browser-ride-on', ownerId: 'browser-local-user', region: 'furano', startedAt: '2026-12-03T01:00:00Z',
@@ -110,6 +121,7 @@ try {
   for (const text of ['키로로', '하이크업', '미분류', '라이딩 통계', '심박수', '개별 라이딩 구간', 'R1']) assert.ok(detail.includes(text), text);
   assert.ok(await screen(page).locator('.mr-dock-item[disabled]').count() === 4, 'photo/memo/replay/share disabled');
   assert.ok(await screen(page).locator('.mr-map-box polyline').count() > 3);
+  assert.equal(await screen(page).locator('[aria-label="뒤로 가기"], .mr-header [data-action="back"]').count(), 0, 'no own back button: POWDERLINE back only');
   await shot(page, '4-detail');
   for (const [i, frac] of [[2, .45], [3, 1]]) {
     const scrolled = await screen(page).evaluate((el, f) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * f; return [el.scrollTop, el.scrollHeight, el.clientHeight, getComputedStyle(el).overflowY, el.dataset.view]; }, frac);
