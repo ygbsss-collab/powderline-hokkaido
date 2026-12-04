@@ -27,7 +27,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
 const profile = await mkdtemp(path.join(os.tmpdir(), 'powderline-ride-browser-'));
 const executablePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const launch = () => chromium.launchPersistentContext(profile, {executablePath, headless: true, args: ['--no-sandbox'], viewport: {width: 390, height: 844}, deviceScaleFactor: 2});
+const launch = () => chromium.launchPersistentContext(profile, {executablePath, headless: true, args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-angle=swiftshader'], viewport: {width: 390, height: 844}, deviceScaleFactor: 2});
 const errors = [];
 
 async function openPage(browser) {
@@ -120,7 +120,40 @@ try {
   const detail = await screen(page).innerText();
   for (const text of ['키로로', '하이크업', '미분류', '라이딩 통계', '심박수', '개별 라이딩 구간', 'R1']) assert.ok(detail.includes(text), text);
   assert.ok(await screen(page).locator('.mr-dock-item[disabled]').count() === 4, 'photo/memo/replay/share disabled');
-  assert.ok(await screen(page).locator('.mr-map-box polyline').count() > 3);
+  // top card: no route thumbnail, 5 key stats
+  assert.equal(await screen(page).locator('.mr-hero-lite svg, .mr-hero-art').count(), 0, 'no GPS thumbnail in the top card');
+  assert.deepEqual(await screen(page).locator('.mr-hero-lite .mr-key-stats span').allInnerTexts(), ['활주 거리', '최고 고도', '최고 속도', '라이딩', '하이크업']);
+  // the shared 3D map (main map engine) shows the whole ride
+  await page.waitForFunction(() => window.PowderlineMyRide.mapStats().ready && window.PowderlineMyRide.mapStats().slot === 'ride', null, {timeout: 60000});
+  assert.equal(await screen(page).locator('[data-map-slot="ride"] .mr-map3d canvas.mapboxgl-canvas').count(), 1);
+  const rideMap = await page.evaluate(() => window.PowderlineMyRide.mapStats());
+  assert.equal(rideMap.creations, 1);
+  assert.ok(rideMap.lines > 3 && ['RUN', 'LIFT', 'ASCENT'].every(t => rideMap.types.includes(t)), JSON.stringify(rideMap));
+  // synced charts: a drag on the speed chart moves both cursors to the same recorded time
+  const speedBox = screen(page).locator('.mr-chart-box[data-chart="speed"]');
+  await speedBox.scrollIntoViewIfNeeded();
+  const sb = await speedBox.boundingBox();
+  await page.mouse.move(sb.x + sb.width * 0.2, sb.y + sb.height / 2);
+  await page.mouse.down(); await page.mouse.move(sb.x + sb.width * 0.3, sb.y + sb.height / 2); await page.mouse.up();
+  const cursors = await screen(page).locator('.mr-chart-box .mr-cursor').evaluateAll(c => c.map(x => [x.hidden, x.style.left]));
+  assert.equal(cursors.length, 2); assert.ok(!cursors[0][0] && cursors[0][1] === cursors[1][1], JSON.stringify(cursors));
+  assert.match(await screen(page).locator('[data-readout]').innerText(), /\d\d:\d\d:\d\d|GPS 단절/);
+  await shot(page, '4-detail-charts');
+  // run modal: same map object, only that run, app back closes it
+  await screen(page).locator('.mr-run-item').first().scrollIntoViewIfNeeded();
+  await screen(page).locator('.mr-run-item').first().click();
+  await page.waitForFunction(() => window.PowderlineMyRide.mapStats().slot === 'run' && !window.PowderlineMyRide.mapStats().key.endsWith(':all'));
+  const runMap = await page.evaluate(() => window.PowderlineMyRide.mapStats());
+  assert.equal(runMap.creations, 1, 'no new map for the modal');
+  assert.deepEqual(runMap.types, ['RUN'], 'only this run');
+  for (const text of ['거리', '소요 시간', '최고 속도', '평균 속도', '하강 고도']) assert.ok((await screen(page).locator('.mr-dialog').innerText()).includes(text), text);
+  await page.waitForTimeout(1500);
+  await shot(page, '5-run-modal');
+  await screen(page).locator('#mrRunTitle').click(); // a real gesture arms the app's back guard
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => !document.querySelector('#myRideScreen .mr-dialog') && window.PowderlineMyRide.mapStats().slot === 'ride');
+  assert.equal((await page.evaluate(() => window.PowderlineMyRide.mapStats())).creations, 1, 'no new map after the modal');
+  assert.equal(await page.evaluate(() => document.getElementById('myRideScreen').dataset.view), 'detail', 'back closed only the modal');
   assert.equal(await screen(page).locator('[aria-label="뒤로 가기"], .mr-header [data-action="back"]').count(), 0, 'no own back button: POWDERLINE back only');
   await shot(page, '4-detail');
   for (const [i, frac] of [[2, .45], [3, 1]]) {
@@ -130,6 +163,12 @@ try {
   }
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'list');
+  // another ride reuses the same map (data + camera only)
+  await screen(page).locator('.mr-ride-card', {hasText: 'Browser RIDE ON'}).click();
+  await page.waitForFunction(() => window.PowderlineMyRide.mapStats().slot === 'ride' && window.PowderlineMyRide.mapStats().key.startsWith('browser-ride-on'));
+  assert.equal((await page.evaluate(() => window.PowderlineMyRide.mapStats())).creations, 1, 'one map for every ride');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'list');
 
   await screen(page).locator('.mr-ride-card', {hasText: '시각 정보 없음'}).click();
   await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'detail');
@@ -137,12 +176,13 @@ try {
   assert.equal(await screen(page).locator('.mr-stat-4').count(), 0, 'no telemetry for untimed GPX');
   await shot(page, '4-detail-untimed');
   // the app's own back (browser / phone back -> history popstate guard -> app.js hook): details -> list -> closed
-  await screen(page).locator('.mr-hero').click(); // a real gesture arms the app's back guard
+  await screen(page).locator('.mr-hero-lite').click(); // a real gesture arms the app's back guard
   await page.evaluate(() => history.back());
   await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'list');
   await screen(page).locator('.mr-stats-compact').click();
   await page.evaluate(() => history.back());
   await page.waitForFunction(() => !window.PowderlineMyRide.isOpen());
+  assert.equal((await page.evaluate(() => window.PowderlineMyRide.mapStats())).instances, 0, 'closing MY RIDE frees the map');
   await browser.close();
 
   // restart: everything persisted in IndexedDB and analysed once

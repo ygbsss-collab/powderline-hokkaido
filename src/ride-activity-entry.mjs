@@ -3,6 +3,7 @@ import {listRideActivities, getRideActivity, getRideActivityByFingerprint, finge
 import {saveRideOnRecording} from '../dist/ride-on-activity.mjs';
 import {analyzeAndSaveRideActivity, analyzeRideActivity, loadLiftReference, RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs';
 import * as V from '../dist/ride-activity-view.mjs';
+import * as RideMap from './ride-activity-map.mjs';
 
 // ---- ①~④ pipeline (unchanged behaviour) ----
 const needsAnalysis = activity => Boolean(activity)
@@ -30,7 +31,7 @@ const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
 const ALL_FILTERS = () => ({query: '', order: 'desc', year: 'all'});
 const state = {view: 'list', activities: null, detailId: null, filters: ALL_FILTERS(),
-  pending: null, importing: false, returnFocus: null, sizes: new Map()};
+  pending: null, importing: false, returnFocus: null, sizes: new Map(), runModal: null, chart: null};
 let screen = null;
 
 function invalidate() { state.activities = null; if (screen && !screen.hidden) void render({focus: false}); else void refreshEntry(); }
@@ -90,13 +91,12 @@ function legend(activity) {
   return `<div class="mr-legend">${types.map(t => `<span><i style="background:${V.SEGMENT_STYLE[t].color}"></i>${V.SEGMENT_STYLE[t].label}</span>`).join('')}</div>`;
 }
 
-function chart(series, key, color, {fill = false} = {}) {
+// Elevation / speed charts on one real-time axis [x0, x1] (recorded time): a pointer on either moves the cursor on both.
+// Lines break at GPS gaps / pauses (gapBefore) and at missing values; nothing is interpolated.
+function chart(series, key, color, x0, x1, {fill = false} = {}) {
   if (series.filter(p => p[key] != null).length < 2) return '<div class="mr-chart-empty">데이터 없음</div>';
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (const p of series) {
-    x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x);
-    if (p[key] != null) { y0 = Math.min(y0, p[key]); y1 = Math.max(y1, p[key]); }
-  }
+  let y0 = Infinity, y1 = -Infinity;
+  for (const p of series) if (p[key] != null) { y0 = Math.min(y0, p[key]); y1 = Math.max(y1, p[key]); }
   if (y1 - y0 < 1) { y0 -= 1; y1 += 1; }
   const X = x => ((x - x0) / Math.max(x1 - x0, 1) * 300).toFixed(1), Y = y => (86 - (y - y0) / (y1 - y0) * 78).toFixed(1);
   const parts = []; let cur = [];
@@ -106,8 +106,9 @@ function chart(series, key, color, {fill = false} = {}) {
   }
   if (cur.length > 1) parts.push(cur);
   const areas = fill ? parts.map(c => `<path d="M${c[0][0]},90 L${c.map(q => q.join(',')).join(' L')} L${c.at(-1)[0]},90 Z" fill="${color}" fill-opacity="0.14"/>`).join('') : '';
-  return `<svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${areas}${parts.map(c =>
-    `<polyline points="${c.map(q => q.join(',')).join(' ')}" stroke="${color}" stroke-width="2" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join('')}</svg>`;
+  return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${areas}${parts.map(c =>
+    `<polyline points="${c.map(q => q.join(',')).join(' ')}" stroke="${color}" stroke-width="2" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join('')}</svg>
+    <i class="mr-cursor" hidden></i></div>`;
 }
 
 // ---- 2. list ----
@@ -226,6 +227,18 @@ function importView() {
 }
 
 // ---- 3. details ----
+// Derived per-ride data (per-run statistics, chart series) is computed once per ride + analysis version: re-renders,
+// the run modal and the map reuse it instead of re-reading every GPS point.
+const derivedCache = new Map();
+function derived(a) {
+  const key = `${a.id}:${a.summary?.analysisVersion ?? 0}:${a.segments.length}`;
+  if (!derivedCache.has(key)) {
+    if (derivedCache.size > 4) derivedCache.delete(derivedCache.keys().next().value);
+    derivedCache.set(key, {runs: V.runList(a), series: V.telemetrySeries(a, {maxPoints: 600})});
+  }
+  return derivedCache.get(key);
+}
+
 function detailView(a) {
   const s = a.summary || {};
   const resort = V.resortOf(a);
@@ -233,8 +246,11 @@ function detailView(a) {
   const range = V.elevationRange(a);
   const hr = V.heartRate(a);
   const shares = V.timeShares(a.summary);
-  const runs = V.runList(a);
-  const series = V.telemetrySeries(a);
+  const {runs, series} = derived(a);
+  const xs = series.map(p => p.x);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs);
+  state.chart = untimed || !series.length ? null : {series, x0, x1};
+  const openRun = state.runModal != null ? runs[state.runModal] : null;
   const stat = (label, value, cls = '', hl = false) => `<div class="mr-stat${hl ? ' mr-stat-hl' : ''}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
   const time = ms => esc(V.formatDuration(ms));
   const notice = untimed ? `<p class="mr-note">${icon('schedule')}시각 정보가 없는 기록입니다. 전체 경로 표시만 지원하며 통계·구간 분석·리플레이는 제공되지 않습니다.</p>`
@@ -243,20 +259,25 @@ function detailView(a) {
   return `${header({kicker: 'RIDE DETAILS', title: '라이딩 상세 분석',
     actions: `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="편집 · 다음 단계에서 제공">${icon('edit')}<span>편집</span></button>${soon('기록 관리 메뉴', 'more_vert')}`})}
   <main class="mr-main mr-main-dock">
-    <section class="mr-card mr-hero">
-      <div class="mr-hero-art">${routeSvg(a, {w: 400, h: 220, cls: 'mr-hero-svg'})}</div>
-      <div class="mr-hero-shade"></div>
-      <span class="mr-source mr-hero-tag ${V.isExternal(a) ? 'mr-source-ext' : ''}">${a.source.format === 'RIDE_ON' ? 'RIDE ON 직접 기록' : esc(V.sourceLabel(a))}</span>
-      <div class="mr-hero-text"><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || '위치 미확인')}</span><span>·</span><span class="mr-date">${V.dateLabel(a, {weekday: true})}</span></div>
-        <h2>${esc(a.name)}</h2></div>
+    <section class="mr-card mr-hero-lite">
+      <div class="mr-row"><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || '위치 미확인')}</span><span class="mr-date">${V.dateLabel(a, {weekday: true})}</span></div>
+        <span class="mr-source ${V.isExternal(a) ? 'mr-source-ext' : ''}">${a.source.format === 'RIDE_ON' ? 'RIDE ON' : esc(V.sourceLabel(a))}</span></div>
+      <h2>${esc(a.name)}</h2>
+      ${untimed ? '' : `<div class="mr-key-stats">
+        <div><span>활주 거리</span><b class="mr-accent">${val(V.km(s.runDistanceM), 'km')}</b></div>
+        <div><span>최고 고도</span><b>${val(V.whole(s.highestElevationM), 'm')}</b></div>
+        <div><span>최고 속도</span><b>${val(V.kmh(s.maxSpeedMps), 'km/h')}</b></div>
+        <div><span>라이딩</span><b>${val(s.rideCount, '회')}</b></div>
+        <div><span>하이크업</span><b class="mr-ok">${esc(V.formatShortDuration(s.ascentDurationMs))}</b></div>
+      </div>`}
     </section>
     ${notice}
     <section class="mr-card mr-map-card">
       <div class="mr-card-head"><div class="mr-h2">${icon('terrain', 'mr-accent')}<h3>GPS 경로</h3></div>${legend(a)}</div>
-      <div class="mr-map-box">${routeSvg(a, {w: 400, h: 240})}
-        <div class="mr-map-foot"><span class="mr-chip-mono">${range ? `PEAK ${V.whole(range.max)}m → BASE ${V.whole(range.min)}m` : '고도 정보 없음'}</span>
-          <button type="button" class="mr-btn mr-btn-primary mr-soon" disabled aria-disabled="true" title="3D 리플레이 · 다음 단계에서 제공">${icon('play_arrow', 'mr-fill')}<span>리플레이 준비 중</span></button></div>
-      </div>
+      <div class="mr-map-slot" data-map-slot="ride">${routeSvg(a, {w: 400, h: 240})}</div>
+      <div class="mr-map-foot"><span class="mr-chip-mono">${range ? `PEAK ${V.whole(range.max)}m → BASE ${V.whole(range.min)}m` : '고도 정보 없음'}</span>
+        <button type="button" class="mr-tool" data-action="map-fit" title="기록 전체가 보이도록 지도 위치 초기화">${icon('fit_screen', 'mr-accent')}<span>전체 보기</span></button>
+        <button type="button" class="mr-btn mr-btn-primary mr-soon" disabled aria-disabled="true" title="3D 리플레이 · 다음 단계에서 제공">${icon('play_arrow', 'mr-fill')}<span>리플레이 준비 중</span></button></div>
     </section>
     ${untimed ? '' : `<section class="mr-card mr-pad mr-stack">
       <div class="mr-row"><h3 class="mr-h2-text">라이딩 통계 (TELEMETRY)</h3>${hr ? '<span class="mr-label mr-ok">심박 데이터 기록됨</span>' : ''}</div>
@@ -286,17 +307,18 @@ function detailView(a) {
         ${shares ? `<div class="mr-ratio">${shares.items.filter(i => i.ms > 0).map(i => `<div style="width:${i.pct}%;background:${V.SEGMENT_STYLE[i.type].color}" title="${V.SEGMENT_STYLE[i.type].label} ${i.pct}%"></div>`).join('')}</div>
         <div class="mr-ratio-legend">${shares.items.filter(i => i.ms > 0).map(i => `<span><i style="background:${V.SEGMENT_STYLE[i.type].color}"></i>${V.SEGMENT_STYLE[i.type].label} ${i.pct}%</span>`).join('')}</div>`
         : '<p class="mr-small">구간 분석 결과가 없습니다.</p>'}</div>
+      <div class="mr-readout" data-readout aria-live="polite">그래프를 터치하거나 드래그하면 시각별 고도와 속도를 표시합니다.</div>
       <div class="mr-chart-grid">
-        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>고도 변화 그래프</b><span class="mr-mono mr-accent">${range ? `${V.whole(range.min)}m – ${V.whole(range.max)}m` : '—'}</span></div>${chart(series, 'elevation', '#38BDF8', {fill: true})}</div>
-        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>속도 변화 그래프</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${V.kmh(s.maxSpeedMps)} km/h` : '—'}</span></div>${chart(series, 'speed', '#10B981')}</div>
+        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>고도 변화 그래프</b><span class="mr-mono mr-accent">${range ? `${V.whole(range.min)}m – ${V.whole(range.max)}m` : '—'}</span></div>${chart(series, 'elevation', '#38BDF8', x0, x1, {fill: true})}</div>
+        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>속도 변화 그래프</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${V.kmh(s.maxSpeedMps)} km/h` : '—'}</span></div>${chart(series, 'speed', '#10B981', x0, x1)}</div>
       </div>
     </section>
     <section class="mr-card mr-pad mr-stack">
       <div class="mr-row"><h3 class="mr-h2-text">개별 라이딩 구간 (RUNS)</h3><span class="mr-mono">총 ${runs.length}개 구간</span></div>
-      <div class="mr-runs">${runs.length ? runs.map(r => `<div class="mr-sub mr-pad-sm mr-row">
+      <div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
         <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} 출발` : `활주 ${r.index}`}</b>
           <span class="mr-small">거리 ${V.km(r.distanceM) ?? '—'}km · 하강 ${V.whole(r.dropM) ?? '—'}m · ${V.formatDuration(r.durationMs)}</span></div></div>
-        <div class="mr-right"><b class="mr-accent mr-block">${V.kmh(r.maxSpeedMps) ?? '—'} km/h</b><span class="mr-small">최고 속도</span></div></div>`).join('')
+        <div class="mr-right"><b class="mr-accent mr-block">${V.kmh(r.maxSpeedMps) ?? '—'} km/h</b><span class="mr-small">최고 속도</span></div></button>`).join('')
         : '<p class="mr-small">분석된 활주 구간이 없습니다.</p>'}</div>
     </section>`}
     <section class="mr-card mr-pad mr-stack-sm">
@@ -307,7 +329,34 @@ function detailView(a) {
   <footer class="mr-dock mr-dock-4">
     ${[['photo_library', '사진 앨범'], ['edit_note', '라이딩 메모'], ['3d_rotation', '3D 리플레이'], ['share', 'SNS 공유']].map(([i, l]) =>
       `<button type="button" class="mr-dock-item mr-soon" disabled aria-disabled="true" title="${l} · 다음 단계에서 제공">${icon(i)}<span>${l}</span><small>준비 중</small></button>`).join('')}
-  </footer>`;
+  </footer>
+  ${openRun ? runModal(openRun) : ''}`;
+}
+
+// 4:05 / 1:02:30 (no leading zero hour) so a duration fits a small tile.
+const compactDuration = ms => {
+  if (ms == null || !Number.isFinite(ms)) return '—';
+  const t = Math.round(ms / 1000), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, sec = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+};
+
+// One RUN in a POWDERLINE-style modal: the shared 3D map shows only this run; back / Esc / 닫기 / backdrop close it.
+function runModal(r) {
+  const tile = (label, value, cls = '') => `<div><span>${label}</span><b class="${cls}">${value}</b></div>`;
+  return `<div class="mr-modal" data-backdrop role="presentation">
+    <section class="mr-dialog" role="dialog" aria-modal="true" aria-labelledby="mrRunTitle">
+      <header class="mr-dialog-head"><h2 id="mrRunTitle" tabindex="-1"><span class="mr-run-no">R${r.index}</span>${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} 출발` : `활주 ${r.index}`}</h2>
+        <span class="mr-dialog-actions"><button type="button" class="mr-dialog-close" data-action="map-fit" aria-label="구간 전체 보기" title="구간 전체 보기">${icon('fit_screen')}</button>
+        <button type="button" class="mr-dialog-close" data-action="close-run" aria-label="닫기">${icon('close')}</button></span></header>
+      <div class="mr-map-slot mr-map-slot-run" data-map-slot="run"><div class="mr-route-empty">${icon('map')}<span>3D 지도를 표시할 수 없습니다</span></div></div>
+      <div class="mr-key-stats mr-run-stats">
+        ${tile('거리', val(V.km(r.distanceM), 'km'), 'mr-accent')}
+        ${tile('소요 시간', esc(compactDuration(r.durationMs)))}
+        ${tile('최고 속도', val(V.kmh(r.maxSpeedMps), 'km/h'))}
+        ${tile('평균 속도', val(V.kmh(r.averageSpeedMps), 'km/h'))}
+        ${tile('하강 고도', val(V.whole(r.descentM), 'm'))}
+      </div>
+    </section></div>`;
 }
 
 // ---- render / navigation ----
@@ -320,6 +369,7 @@ async function render({focus = true} = {}) {
       const activity = (await loadActivities()).find(a => a.id === state.detailId) || await getRideActivity(state.detailId);
       if (!activity) { state.view = 'list'; return render({focus}); }
       html = detailView(activity);
+      state.mapActivity = activity;
       queueAnalysis(activity);
     } else {
       const all = await loadActivities();
@@ -334,9 +384,58 @@ async function render({focus = true} = {}) {
   const searching = document.activeElement?.dataset?.input === 'query';
   screen.innerHTML = html;
   screen.dataset.view = state.view;
+  placeMap();
   if (searching) { const q = screen.querySelector('[data-input="query"]'); q?.focus(); q?.setSelectionRange(q.value.length, q.value.length); }
+  else if (state.runModal != null) screen.querySelector('#mrRunTitle')?.focus({preventScroll: true});
   else if (focus) { screen.scrollTop = 0; screen.querySelector('#mrTitle')?.focus({preventScroll: true}); }
   void refreshEntry();
+}
+
+// The one shared 3D map goes into the run modal when it is open, else into the ride detail; on other screens it stays
+// detached (kept for the next ride, no new map load) until MY RIDE closes.
+function placeMap() {
+  if (state.view !== 'detail' || !state.mapActivity) return;
+  const runSlot = screen.querySelector('[data-map-slot="run"]');
+  const run = runSlot && state.runModal != null ? derived(state.mapActivity).runs[state.runModal] : null;
+  if (run) RideMap.show(runSlot, state.mapActivity, {range: run.range});
+  else RideMap.show(screen.querySelector('[data-map-slot="ride"]'), state.mapActivity);
+}
+
+// Synced chart cursor: the pointer's x on either chart -> one recorded time -> both cursors + the readout.
+function moveCursor(box, clientX) {
+  const c = state.chart;
+  if (!c) return;
+  const rect = box.getBoundingClientRect();
+  const f = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(rect.width, 1)));
+  const hit = V.sampleAt(c.series, c.x0 + f * (c.x1 - c.x0));
+  if (!hit) return;
+  const at = hit.sample ? (hit.sample.x - c.x0) / Math.max(c.x1 - c.x0, 1) : f;
+  screen.querySelectorAll('.mr-chart-box .mr-cursor').forEach(cursor => { cursor.hidden = false; cursor.style.left = `${(at * 100).toFixed(2)}%`; cursor.classList.toggle('is-gap', hit.gap); });
+  const out = screen.querySelector('[data-readout]');
+  if (!out) return;
+  if (hit.gap) { out.innerHTML = `<b>${icon('signal_disconnected')}GPS 단절 · 일시정지 구간</b><span>기록된 값이 없습니다</span>`; return; }
+  const q = hit.sample;
+  out.innerHTML = `<b>${esc(new Date(q.x).toTimeString().slice(0, 8))}</b><span>고도 <b>${q.elevation == null ? '—' : `${esc(V.whole(q.elevation))} m`}</b></span><span>속도 <b>${q.speed == null ? '—' : `${esc(V.kmh(q.speed))} km/h`}</b></span>`;
+}
+
+function openRun(index) {
+  const run = state.mapActivity && derived(state.mapActivity).runs[index];
+  if (!run || state.view !== 'detail') return;
+  screen.querySelector('.mr-modal')?.remove();
+  state.runModal = index;
+  screen.insertAdjacentHTML('beforeend', runModal(run));
+  placeMap();
+  screen.querySelector('#mrRunTitle')?.focus({preventScroll: true});
+}
+
+function closeRun() {
+  if (state.runModal == null) return false;
+  const index = state.runModal;
+  state.runModal = null;
+  screen.querySelector('.mr-modal')?.remove();
+  placeMap(); // the same map goes back to the ride detail with the whole route
+  screen.querySelector(`[data-run="${index}"]`)?.focus({preventScroll: true});
+  return true;
 }
 
 const analysing = new Set();
@@ -364,6 +463,8 @@ function open(origin) {
 function close() {
   if (!screen || screen.hidden) return;
   screen.hidden = true;
+  RideMap.destroy(); // frees the one MY RIDE map (WebGL context) with the screen
+  state.runModal = null; state.mapActivity = null; state.chart = null;
   screen.replaceChildren();
   state.pending = null;
   document.body.classList.remove('my-ride-open');
@@ -371,12 +472,13 @@ function close() {
   void refreshEntry();
 }
 
-function go(view, extra = {}) { Object.assign(state, extra, {view}); void render(); }
+function go(view, extra = {}) { Object.assign(state, {runModal: null}, extra, {view}); void render(); }
 
 // Back (POWDERLINE phone / browser back through app.js, Esc, import "취소"): import/detail -> list -> close.
 function handleBack() {
   if (!screen || screen.hidden) return false;
   if (state.importing) return true; // never leave while the record is being written
+  if (closeRun()) return true; // run modal -> ride detail
   if (state.view === 'list') close();
   else go('list', {pending: null});
   return true;
@@ -439,6 +541,7 @@ function messageFor(error) {
 let searchTimer = 0;
 function bind() {
   screen.addEventListener('click', event => {
+    if (event.target.matches?.('.mr-modal[data-backdrop]')) { closeRun(); return; }
     const el = event.target.closest('[data-action]');
     if (!el || el.disabled) return;
     const {action, id} = el.dataset;
@@ -446,6 +549,9 @@ function bind() {
     else if (action === 'back') handleBack();
     else if (action === 'open-import') go('import', {pending: null});
     else if (action === 'open-detail') go('detail', {detailId: id, pending: null});
+    else if (action === 'open-run') openRun(Number(el.dataset.run));
+    else if (action === 'close-run') closeRun();
+    else if (action === 'map-fit') RideMap.fit({animate: true});
     else if (action === 'all') { state.filters = ALL_FILTERS(); void render({focus: false}); }
     else if (action === 'sort') { state.filters.order = state.filters.order === 'desc' ? 'asc' : 'desc'; void render({focus: false}); }
     else if (action === 'save-import') void saveImport();
@@ -465,6 +571,22 @@ function bind() {
     input.value = '';
     void choose(file);
   });
+  // Charts: touch / pen drag (pointer capture) and mouse hover or drag move the shared cursor; vertical scroll stays free.
+  let dragging = null;
+  screen.addEventListener('pointerdown', event => {
+    const box = event.target.closest('.mr-chart-box');
+    if (!box) return;
+    dragging = box;
+    try { box.setPointerCapture(event.pointerId); } catch { /* not capturable */ }
+    moveCursor(box, event.clientX);
+  });
+  screen.addEventListener('pointermove', event => {
+    const box = dragging || (event.pointerType === 'mouse' ? event.target.closest('.mr-chart-box') : null);
+    if (box) moveCursor(box, event.clientX);
+  });
+  const endDrag = () => { dragging = null; };
+  screen.addEventListener('pointerup', endDrag);
+  screen.addEventListener('pointercancel', endDrag);
   screen.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); handleBack(); } });
   document.addEventListener('click', event => {
     const entry = event.target.closest('[data-mr-open]');
@@ -490,7 +612,8 @@ function initialize() {
 
 if (typeof window !== 'undefined') {
   window.PowderlineRideActivity = Object.freeze({saveRideOnRecording: saveAndAnalyzeRideOn});
-  window.PowderlineMyRide = Object.freeze({open, close, handleBack, isOpen: () => Boolean(screen && !screen.hidden)});
+  window.PowderlineMyRide = Object.freeze({open, close, handleBack, isOpen: () => Boolean(screen && !screen.hidden),
+    mapStats: RideMap.stats}); // diagnostics: the one shared map (instances / creations / shown lines)
 }
 if (typeof document !== 'undefined') {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize, {once: true});

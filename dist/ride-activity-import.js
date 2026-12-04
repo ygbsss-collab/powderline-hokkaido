@@ -21731,8 +21731,8 @@
   var nestedText = (node, names) => names.reduce((current, name) => current && child(current, name), node)?.textContent?.trim() || null;
   var metric = (value) => value == null || value === "" ? null : Number(value);
   var extensionMetric = (node, names) => {
-    const wanted = new Set(names.map((name) => name.toLowerCase()));
-    const field = Array.from(node?.getElementsByTagName("*") || []).find((item) => wanted.has(localName(item)?.toLowerCase()));
+    const wanted2 = new Set(names.map((name) => name.toLowerCase()));
+    const field = Array.from(node?.getElementsByTagName("*") || []).find((item) => wanted2.has(localName(item)?.toLowerCase()));
     return metric(field?.textContent?.trim());
   };
   function xmlDocument(text, expectedRoot, DOMParserCtor) {
@@ -22603,15 +22603,15 @@
       for (const group of groups) {
         const durationMs = context.duration(group.start, group.end);
         const distanceM = context.distance(group.start, group.end);
-        const stats = group.final === "RUN" ? rangeStats(context, group.start, group.end) : null;
+        const stats2 = group.final === "RUN" ? rangeStats(context, group.start, group.end) : null;
         classified.push({
           type: group.final,
           durationMs,
           distanceM,
           interruption: group.interruption || null,
           stoppedMs: ["RUN", "ASCENT"].includes(group.final) ? context.stopped(group.start, group.end) : 0,
-          maxSpeedMps: stats?.maxSpeedMps ?? null,
-          descentM: stats?.descentM ?? null
+          maxSpeedMps: stats2?.maxSpeedMps ?? null,
+          descentM: stats2?.descentM ?? null
         });
         segments.push({
           type: group.final,
@@ -22841,6 +22841,54 @@
     });
     return runs;
   }
+  function routeFeatures(activity, { range = null, maxCoords = 8e3 } = {}) {
+    const parts = [];
+    for (const run of typedRuns(activity)) {
+      let { trackIndex, type, start, end } = run;
+      if (range) {
+        if (trackIndex !== range.trackIndex) continue;
+        start = Math.max(start, range.start);
+        end = Math.min(end, range.end);
+        if (end <= start) continue;
+        type = "RUN";
+      }
+      parts.push({ trackIndex, type: type || "UNKNOWN", start, end });
+    }
+    const total = parts.reduce((sum, part) => sum + part.end - part.start + 1, 0);
+    const stride = Math.max(1, Math.ceil(total / maxCoords));
+    let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
+    const lines = [];
+    for (const part of parts) {
+      const points = activity.tracks[part.trackIndex].points;
+      const coords = [];
+      for (let i = part.start; i <= part.end; i += stride) coords.push(points[i]);
+      if (coords.at(-1) !== points[part.end]) coords.push(points[part.end]);
+      const lngLat = coords.filter(Boolean).map((q) => [q.lng, q.lat]);
+      if (lngLat.length < 2) continue;
+      for (const [lng, lat] of lngLat) {
+        west = Math.min(west, lng);
+        east = Math.max(east, lng);
+        south = Math.min(south, lat);
+        north = Math.max(north, lat);
+      }
+      lines.push({ type: part.type, coords: lngLat });
+    }
+    if (!lines.length) return null;
+    return { lines, start: lines[0].coords[0], end: lines.at(-1).coords.at(-1), bounds: [[west, south], [east, north]] };
+  }
+  function sampleAt(series, t) {
+    if (!series?.length || !Number.isFinite(t)) return null;
+    let lo = 0, hi = series.length - 1;
+    if (t <= series[0].x) return { sample: series[0], gap: false };
+    if (t >= series[hi].x) return { sample: series[hi], gap: false };
+    while (hi - lo > 1) {
+      const mid = lo + hi >> 1;
+      if (series[mid].x <= t) lo = mid;
+      else hi = mid;
+    }
+    if (series[hi].gapBefore) return { sample: null, gap: true };
+    return { sample: t - series[lo].x <= series[hi].x - t ? series[lo] : series[hi], gap: false };
+  }
   function routeGeometry(activity, { w = 320, h = 180, p = 14, maxPoints = 1500 } = {}) {
     const pts = allPoints(activity);
     if (!pts.length) return null;
@@ -22897,17 +22945,24 @@
     }
     const stride = Math.max(1, Math.ceil(raw.length / maxPoints));
     const out = [];
-    for (let i = 0; i < raw.length; i += stride) {
-      const bucket = raw.slice(i, i + stride);
+    let bucket = [];
+    const flush = () => {
+      if (!bucket.length) return;
       const vals = (key) => bucket.map((b) => b[key]).filter((v) => v != null && Number.isFinite(v));
       const el = vals("elevation"), sp = vals("speed");
       out.push({
         x: bucket[0].x,
-        gapBefore: bucket.some((b) => b.gapBefore),
+        gapBefore: bucket[0].gapBefore,
         elevation: el.length ? el.reduce((s, v) => s + v, 0) / el.length : null,
         speed: sp.length ? Math.max(...sp) : null
       });
+      bucket = [];
+    };
+    for (const point of raw) {
+      if (point.gapBefore || bucket.length >= stride) flush();
+      bucket.push(point);
     }
+    flush();
     return out;
   }
   function heartRate(activity) {
@@ -22940,15 +22995,19 @@
     return { total, items: TIME_ORDER.map((type) => ({ type, ms: ms[type] || 0, pct: Math.round((ms[type] || 0) / total * 1e3) / 10 })) };
   }
   function runList(activity) {
-    return runSegmentStats(activity).map(({ segment, distanceM, dropM, durationMs, maxSpeedMps }, index) => {
+    return runSegmentStats(activity).map(({ segment, distanceM, dropM, descentM, durationMs, movingMs, maxSpeedMps }, index) => {
       const t0 = Date.parse(activity.tracks[segment.trackIndex].points[segment.startPoint]?.time);
+      const timed = Number.isFinite(t0);
       return {
         index: index + 1,
-        startedAt: Number.isFinite(t0) ? new Date(t0).toISOString() : null,
+        startedAt: timed ? new Date(t0).toISOString() : null,
+        range: { trackIndex: segment.trackIndex, start: segment.startPoint, end: segment.endPoint },
         distanceM,
         dropM,
-        durationMs: Number.isFinite(t0) ? durationMs : null,
-        maxSpeedMps
+        descentM,
+        durationMs: timed ? durationMs : null,
+        maxSpeedMps,
+        averageSpeedMps: timed && movingMs > 0 ? distanceM / (movingMs / 1e3) : null
       };
     });
   }
@@ -22963,6 +23022,166 @@
     } catch {
       return null;
     }
+  }
+
+  // src/ride-activity-map.mjs
+  var LINE_SOURCE = "mr-ride-lines";
+  var END_SOURCE = "mr-ride-ends";
+  var map = null;
+  var host = null;
+  var ready = false;
+  var wanted = null;
+  var appliedKey = null;
+  var creations = 0;
+  var lineCount = 0;
+  var lineTypes = [];
+  var engine = () => typeof window !== "undefined" ? window.PowderlineMapEngine : null;
+  var gl = () => typeof window !== "undefined" ? window.mapboxgl : null;
+  function available() {
+    const lib = gl();
+    if (!lib?.Map || !engine()) return false;
+    try {
+      return typeof lib.supported === "function" ? lib.supported() : true;
+    } catch {
+      return false;
+    }
+  }
+  var stats = () => ({
+    instances: map ? 1 : 0,
+    creations,
+    ready,
+    key: appliedKey,
+    lines: lineCount,
+    types: lineTypes,
+    slot: host?.parentNode?.dataset?.mapSlot || null
+  });
+  var colorMatch = () => ["match", ["get", "type"], ...Object.entries(SEGMENT_STYLE).flatMap(([type, style]) => [type, style.color]), "#38BDF8"];
+  var empty = () => ({ type: "FeatureCollection", features: [] });
+  function addLayers() {
+    if (!map.getSource(LINE_SOURCE)) map.addSource(LINE_SOURCE, { type: "geojson", data: empty(), tolerance: 0.6 });
+    if (!map.getSource(END_SOURCE)) map.addSource(END_SOURCE, { type: "geojson", data: empty() });
+    const add = (layer) => {
+      if (!map.getLayer(layer.id)) map.addLayer(layer);
+    };
+    add({
+      id: "mr-ride-casing",
+      type: "line",
+      source: LINE_SOURCE,
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: { "line-color": "#0A0F12", "line-width": 6, "line-opacity": 0.55 }
+    });
+    add({
+      id: "mr-ride-line",
+      type: "line",
+      source: LINE_SOURCE,
+      filter: ["!=", ["get", "type"], "LIFT"],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: { "line-color": colorMatch(), "line-width": 3.2 }
+    });
+    add({
+      id: "mr-ride-lift",
+      type: "line",
+      source: LINE_SOURCE,
+      filter: ["==", ["get", "type"], "LIFT"],
+      paint: { "line-color": SEGMENT_STYLE.LIFT.color, "line-width": 2.6, "line-dasharray": [2, 1.4] }
+    });
+    add({
+      id: "mr-ride-end",
+      type: "circle",
+      source: END_SOURCE,
+      paint: { "circle-radius": 5, "circle-color": ["get", "color"], "circle-stroke-color": "#0F1418", "circle-stroke-width": 2 }
+    });
+  }
+  function apply({ animate = false } = {}) {
+    if (!map || !ready || !wanted) return;
+    if (appliedKey !== wanted.key) {
+      const route = routeFeatures(wanted.activity, { range: wanted.range });
+      map.getSource(LINE_SOURCE)?.setData(route ? { type: "FeatureCollection", features: route.lines.map((line) => ({
+        type: "Feature",
+        properties: { type: line.type },
+        geometry: { type: "LineString", coordinates: line.coords }
+      })) } : empty());
+      map.getSource(END_SOURCE)?.setData(route ? { type: "FeatureCollection", features: [
+        { type: "Feature", properties: { color: "#10B981" }, geometry: { type: "Point", coordinates: route.start } },
+        { type: "Feature", properties: { color: "#38BDF8" }, geometry: { type: "Point", coordinates: route.end } }
+      ] } : empty());
+      appliedKey = wanted.key;
+      lineCount = route?.lines.length || 0;
+      lineTypes = [...new Set(route?.lines.map((line) => line.type) || [])];
+      wanted.bounds = route?.bounds || null;
+    }
+    fit({ animate });
+  }
+  function fit({ animate = false } = {}) {
+    if (!map || !wanted?.bounds) return;
+    map.resize();
+    const [[west, south], [east, north]] = wanted.bounds;
+    const box = host.getBoundingClientRect();
+    const pad2 = Math.max(16, Math.min(40, Math.round(Math.min(box.width, box.height) * 0.12)));
+    try {
+      map.fitBounds([[west, south], [east, north]], { padding: pad2, pitch: 50, bearing: 0, maxZoom: 16, duration: animate ? 600 : 0 });
+    } catch {
+    }
+  }
+  function create(center) {
+    creations++;
+    host = document.createElement("div");
+    host.className = "mr-map3d";
+    map = new (gl()).Map({
+      container: host,
+      style: engine().style(),
+      center,
+      zoom: 12,
+      pitch: 50,
+      bearing: 0,
+      maxPitch: 75,
+      antialias: false,
+      fadeDuration: 0,
+      attributionControl: true,
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 2)
+    });
+    map.addControl(new (gl()).NavigationControl({ visualizePitch: true }), "top-right");
+    map.on("style.load", () => {
+      try {
+        engine().applyTerrain(map);
+      } catch {
+      }
+      addLayers();
+      ready = true;
+      appliedKey = null;
+      apply();
+    });
+  }
+  function show(slot, activity, { range = null } = {}) {
+    if (!slot || !activity || !available()) return false;
+    const key = `${activity.id}:${activity.summary?.analysisVersion ?? 0}:${range ? `${range.trackIndex}/${range.start}-${range.end}` : "all"}`;
+    const moved = host?.parentNode !== slot;
+    if (!map) {
+      const first = activity.tracks.flatMap((track) => track.points)[0];
+      try {
+        create(first ? [first.lng, first.lat] : [142.5, 43.3]);
+      } catch (error) {
+        console.warn("MY RIDE map unavailable:", error);
+        destroy();
+        return false;
+      }
+    }
+    if (moved) slot.replaceChildren(host);
+    const changed = wanted?.key !== key;
+    wanted = changed ? { activity, range, key } : wanted;
+    if (ready) changed ? apply() : moved ? fit() : map.resize();
+    return true;
+  }
+  function destroy() {
+    try {
+      map?.remove();
+    } catch {
+    }
+    map = null;
+    host = null;
+    ready = false;
+    wanted = null;
+    appliedKey = null;
   }
 
   // src/ride-activity-entry.mjs
@@ -22996,7 +23215,9 @@
     pending: null,
     importing: false,
     returnFocus: null,
-    sizes: /* @__PURE__ */ new Map()
+    sizes: /* @__PURE__ */ new Map(),
+    runModal: null,
+    chart: null
   };
   var screen = null;
   function invalidate() {
@@ -23051,16 +23272,12 @@
     const types = SEGMENT_ORDER.filter((t) => counts[t] || t === "RUN" || t === "LIFT");
     return `<div class="mr-legend">${types.map((t) => `<span><i style="background:${SEGMENT_STYLE[t].color}"></i>${SEGMENT_STYLE[t].label}</span>`).join("")}</div>`;
   }
-  function chart(series, key, color, { fill = false } = {}) {
+  function chart(series, key, color, x0, x1, { fill = false } = {}) {
     if (series.filter((p) => p[key] != null).length < 2) return '<div class="mr-chart-empty">\uB370\uC774\uD130 \uC5C6\uC74C</div>';
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (const p of series) {
-      x0 = Math.min(x0, p.x);
-      x1 = Math.max(x1, p.x);
-      if (p[key] != null) {
-        y0 = Math.min(y0, p[key]);
-        y1 = Math.max(y1, p[key]);
-      }
+    let y0 = Infinity, y1 = -Infinity;
+    for (const p of series) if (p[key] != null) {
+      y0 = Math.min(y0, p[key]);
+      y1 = Math.max(y1, p[key]);
     }
     if (y1 - y0 < 1) {
       y0 -= 1;
@@ -23078,7 +23295,8 @@
     }
     if (cur.length > 1) parts.push(cur);
     const areas = fill ? parts.map((c) => `<path d="M${c[0][0]},90 L${c.map((q) => q.join(",")).join(" L")} L${c.at(-1)[0]},90 Z" fill="${color}" fill-opacity="0.14"/>`).join("") : "";
-    return `<svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${areas}${parts.map((c) => `<polyline points="${c.map((q) => q.join(",")).join(" ")}" stroke="${color}" stroke-width="2" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join("")}</svg>`;
+    return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${areas}${parts.map((c) => `<polyline points="${c.map((q) => q.join(",")).join(" ")}" stroke="${color}" stroke-width="2" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join("")}</svg>
+    <i class="mr-cursor" hidden></i></div>`;
   }
   function rideCard(activity) {
     const s = activity.summary || {};
@@ -23103,7 +23321,7 @@
     const years = yearsOf(all);
     if (f.year !== "all" && !years.includes(Number(f.year))) f.year = "all";
     const shown = filterActivities(all, f);
-    const stats = seasonStats(shown);
+    const stats2 = seasonStats(shown);
     const isAll = !f.query.trim() && f.order === "desc" && f.year === "all";
     const scope = f.query.trim() ? `\uAC80\uC0C9 \uACB0\uACFC ${shown.length}\uAC74` : f.year !== "all" ? `${f.year}\uB144 ${shown.length}\uAC74` : `\uC804\uCCB4 ${all.length}\uAC74`;
     return `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D" })}
@@ -23115,10 +23333,10 @@
         </select>${icon("expand_more")}</label>` : ""}
         <button type="button" class="mr-chip ${isAll ? "is-on" : ""}" aria-pressed="${isAll}" data-action="all">\uC804\uCCB4</button></div></div>
       <div class="mr-stat-row">
-        <div><span>\uB77C\uC774\uB529 \uC77C\uC218</span><b>${val(stats.days, "\uC77C")}</b></div>
-        <div><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(stats.runDistanceM), "km")}</b></div>
-        <div><span>\uD558\uAC15 \uACE0\uB3C4</span><b>${val(whole(stats.descentM), "m")}</b></div>
-        <div><span>\uB77C\uC774\uB529 \uD69F\uC218</span><b>${val(stats.rideCount, "\uD68C")}</b></div>
+        <div><span>\uB77C\uC774\uB529 \uC77C\uC218</span><b>${val(stats2.days, "\uC77C")}</b></div>
+        <div><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(stats2.runDistanceM), "km")}</b></div>
+        <div><span>\uD558\uAC15 \uACE0\uB3C4</span><b>${val(whole(stats2.descentM), "m")}</b></div>
+        <div><span>\uB77C\uC774\uB529 \uD69F\uC218</span><b>${val(stats2.rideCount, "\uD68C")}</b></div>
       </div>
     </section>
     <section class="mr-card mr-pad mr-import-banner">
@@ -23189,6 +23407,15 @@
     <button type="button" class="mr-btn mr-btn-primary" data-action="save-import" ${canSave ? "" : "disabled"}>${state.importing ? "\uC800\uC7A5 \uC911\u2026" : "MY RIDE\uC5D0 \uC800\uC7A5"}</button>
   </footer>`;
   }
+  var derivedCache = /* @__PURE__ */ new Map();
+  function derived(a) {
+    const key = `${a.id}:${a.summary?.analysisVersion ?? 0}:${a.segments.length}`;
+    if (!derivedCache.has(key)) {
+      if (derivedCache.size > 4) derivedCache.delete(derivedCache.keys().next().value);
+      derivedCache.set(key, { runs: runList(a), series: telemetrySeries(a, { maxPoints: 600 }) });
+    }
+    return derivedCache.get(key);
+  }
   function detailView(a) {
     const s = a.summary || {};
     const resort = resortOf(a);
@@ -23196,8 +23423,11 @@
     const range = elevationRange(a);
     const hr = heartRate(a);
     const shares = timeShares(a.summary);
-    const runs = runList(a);
-    const series = telemetrySeries(a);
+    const { runs, series } = derived(a);
+    const xs = series.map((p) => p.x);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs);
+    state.chart = untimed || !series.length ? null : { series, x0, x1 };
+    const openRun2 = state.runModal != null ? runs[state.runModal] : null;
     const stat = (label, value, cls = "", hl = false) => `<div class="mr-stat${hl ? " mr-stat-hl" : ""}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
     const time = (ms) => esc(formatDuration(ms));
     const notice = untimed ? `<p class="mr-note">${icon("schedule")}\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\xB7\uB9AC\uD50C\uB808\uC774\uB294 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>` : needsAnalysis(a) ? `<p class="mr-note">${icon("progress_activity", "mr-spin")}\uAD6C\uAC04 \uBD84\uC11D \uC911\uC785\uB2C8\uB2E4\u2026</p>` : s.liftReferenceStatus && s.liftReferenceStatus !== "available" ? `<p class="mr-note">${icon("info")}\uB9AC\uD504\uD2B8 \uB370\uC774\uD130\uAC00 \uC5C6\uB294 \uC9C0\uC5ED\uC774\uB77C \uB9AC\uD504\uD2B8\uB294 \uC774\uB3D9 \uD328\uD134\uC73C\uB85C\uB9CC \uAD6C\uBD84\uD588\uC2B5\uB2C8\uB2E4.</p>` : "";
@@ -23207,20 +23437,25 @@
       actions: `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="\uD3B8\uC9D1 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon("edit")}<span>\uD3B8\uC9D1</span></button>${soon("\uAE30\uB85D \uAD00\uB9AC \uBA54\uB274", "more_vert")}`
     })}
   <main class="mr-main mr-main-dock">
-    <section class="mr-card mr-hero">
-      <div class="mr-hero-art">${routeSvg(a, { w: 400, h: 220, cls: "mr-hero-svg" })}</div>
-      <div class="mr-hero-shade"></div>
-      <span class="mr-source mr-hero-tag ${isExternal(a) ? "mr-source-ext" : ""}">${a.source.format === "RIDE_ON" ? "RIDE ON \uC9C1\uC811 \uAE30\uB85D" : esc(sourceLabel(a))}</span>
-      <div class="mr-hero-text"><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778")}</span><span>\xB7</span><span class="mr-date">${dateLabel(a, { weekday: true })}</span></div>
-        <h2>${esc(a.name)}</h2></div>
+    <section class="mr-card mr-hero-lite">
+      <div class="mr-row"><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778")}</span><span class="mr-date">${dateLabel(a, { weekday: true })}</span></div>
+        <span class="mr-source ${isExternal(a) ? "mr-source-ext" : ""}">${a.source.format === "RIDE_ON" ? "RIDE ON" : esc(sourceLabel(a))}</span></div>
+      <h2>${esc(a.name)}</h2>
+      ${untimed ? "" : `<div class="mr-key-stats">
+        <div><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(s.runDistanceM), "km")}</b></div>
+        <div><span>\uCD5C\uACE0 \uACE0\uB3C4</span><b>${val(whole(s.highestElevationM), "m")}</b></div>
+        <div><span>\uCD5C\uACE0 \uC18D\uB3C4</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
+        <div><span>\uB77C\uC774\uB529</span><b>${val(s.rideCount, "\uD68C")}</b></div>
+        <div><span>\uD558\uC774\uD06C\uC5C5</span><b class="mr-ok">${esc(formatShortDuration(s.ascentDurationMs))}</b></div>
+      </div>`}
     </section>
     ${notice}
     <section class="mr-card mr-map-card">
       <div class="mr-card-head"><div class="mr-h2">${icon("terrain", "mr-accent")}<h3>GPS \uACBD\uB85C</h3></div>${legend(a)}</div>
-      <div class="mr-map-box">${routeSvg(a, { w: 400, h: 240 })}
-        <div class="mr-map-foot"><span class="mr-chip-mono">${range ? `PEAK ${whole(range.max)}m \u2192 BASE ${whole(range.min)}m` : "\uACE0\uB3C4 \uC815\uBCF4 \uC5C6\uC74C"}</span>
-          <button type="button" class="mr-btn mr-btn-primary mr-soon" disabled aria-disabled="true" title="3D \uB9AC\uD50C\uB808\uC774 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon("play_arrow", "mr-fill")}<span>\uB9AC\uD50C\uB808\uC774 \uC900\uBE44 \uC911</span></button></div>
-      </div>
+      <div class="mr-map-slot" data-map-slot="ride">${routeSvg(a, { w: 400, h: 240 })}</div>
+      <div class="mr-map-foot"><span class="mr-chip-mono">${range ? `PEAK ${whole(range.max)}m \u2192 BASE ${whole(range.min)}m` : "\uACE0\uB3C4 \uC815\uBCF4 \uC5C6\uC74C"}</span>
+        <button type="button" class="mr-tool" data-action="map-fit" title="\uAE30\uB85D \uC804\uCCB4\uAC00 \uBCF4\uC774\uB3C4\uB85D \uC9C0\uB3C4 \uC704\uCE58 \uCD08\uAE30\uD654">${icon("fit_screen", "mr-accent")}<span>\uC804\uCCB4 \uBCF4\uAE30</span></button>
+        <button type="button" class="mr-btn mr-btn-primary mr-soon" disabled aria-disabled="true" title="3D \uB9AC\uD50C\uB808\uC774 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon("play_arrow", "mr-fill")}<span>\uB9AC\uD50C\uB808\uC774 \uC900\uBE44 \uC911</span></button></div>
     </section>
     ${untimed ? "" : `<section class="mr-card mr-pad mr-stack">
       <div class="mr-row"><h3 class="mr-h2-text">\uB77C\uC774\uB529 \uD1B5\uACC4 (TELEMETRY)</h3>${hr ? '<span class="mr-label mr-ok">\uC2EC\uBC15 \uB370\uC774\uD130 \uAE30\uB85D\uB428</span>' : ""}</div>
@@ -23249,17 +23484,18 @@
       <div><div class="mr-row"><h3 class="mr-h2-text">\uC2DC\uAC04 \uBE44\uC728 \uBD84\uC11D</h3><span class="mr-mono">${shares ? `TOTAL ${formatShortDuration(shares.total)}` : ""}</span></div>
         ${shares ? `<div class="mr-ratio">${shares.items.filter((i) => i.ms > 0).map((i) => `<div style="width:${i.pct}%;background:${SEGMENT_STYLE[i.type].color}" title="${SEGMENT_STYLE[i.type].label} ${i.pct}%"></div>`).join("")}</div>
         <div class="mr-ratio-legend">${shares.items.filter((i) => i.ms > 0).map((i) => `<span><i style="background:${SEGMENT_STYLE[i.type].color}"></i>${SEGMENT_STYLE[i.type].label} ${i.pct}%</span>`).join("")}</div>` : '<p class="mr-small">\uAD6C\uAC04 \uBD84\uC11D \uACB0\uACFC\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>
+      <div class="mr-readout" data-readout aria-live="polite">\uADF8\uB798\uD504\uB97C \uD130\uCE58\uD558\uAC70\uB098 \uB4DC\uB798\uADF8\uD558\uBA74 \uC2DC\uAC01\uBCC4 \uACE0\uB3C4\uC640 \uC18D\uB3C4\uB97C \uD45C\uC2DC\uD569\uB2C8\uB2E4.</div>
       <div class="mr-chart-grid">
-        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>\uACE0\uB3C4 \uBCC0\uD654 \uADF8\uB798\uD504</b><span class="mr-mono mr-accent">${range ? `${whole(range.min)}m \u2013 ${whole(range.max)}m` : "\u2014"}</span></div>${chart(series, "elevation", "#38BDF8", { fill: true })}</div>
-        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>\uC18D\uB3C4 \uBCC0\uD654 \uADF8\uB798\uD504</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${kmh(s.maxSpeedMps)} km/h` : "\u2014"}</span></div>${chart(series, "speed", "#10B981")}</div>
+        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>\uACE0\uB3C4 \uBCC0\uD654 \uADF8\uB798\uD504</b><span class="mr-mono mr-accent">${range ? `${whole(range.min)}m \u2013 ${whole(range.max)}m` : "\u2014"}</span></div>${chart(series, "elevation", "#38BDF8", x0, x1, { fill: true })}</div>
+        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>\uC18D\uB3C4 \uBCC0\uD654 \uADF8\uB798\uD504</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${kmh(s.maxSpeedMps)} km/h` : "\u2014"}</span></div>${chart(series, "speed", "#10B981", x0, x1)}</div>
       </div>
     </section>
     <section class="mr-card mr-pad mr-stack">
       <div class="mr-row"><h3 class="mr-h2-text">\uAC1C\uBCC4 \uB77C\uC774\uB529 \uAD6C\uAC04 (RUNS)</h3><span class="mr-mono">\uCD1D ${runs.length}\uAC1C \uAD6C\uAC04</span></div>
-      <div class="mr-runs">${runs.length ? runs.map((r) => `<div class="mr-sub mr-pad-sm mr-row">
+      <div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
         <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} \uCD9C\uBC1C` : `\uD65C\uC8FC ${r.index}`}</b>
           <span class="mr-small">\uAC70\uB9AC ${km(r.distanceM) ?? "\u2014"}km \xB7 \uD558\uAC15 ${whole(r.dropM) ?? "\u2014"}m \xB7 ${formatDuration(r.durationMs)}</span></div></div>
-        <div class="mr-right"><b class="mr-accent mr-block">${kmh(r.maxSpeedMps) ?? "\u2014"} km/h</b><span class="mr-small">\uCD5C\uACE0 \uC18D\uB3C4</span></div></div>`).join("") : '<p class="mr-small">\uBD84\uC11D\uB41C \uD65C\uC8FC \uAD6C\uAC04\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>
+        <div class="mr-right"><b class="mr-accent mr-block">${kmh(r.maxSpeedMps) ?? "\u2014"} km/h</b><span class="mr-small">\uCD5C\uACE0 \uC18D\uB3C4</span></div></button>`).join("") : '<p class="mr-small">\uBD84\uC11D\uB41C \uD65C\uC8FC \uAD6C\uAC04\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>
     </section>`}
     <section class="mr-card mr-pad mr-stack-sm">
       <div class="mr-row"><h3 class="mr-h2-text">\uB77C\uC774\uB529 \uBA54\uBAA8</h3><button type="button" class="mr-link mr-soon" disabled aria-disabled="true" title="\uBA54\uBAA8 \uC218\uC815 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">\uBA54\uBAA8 \uC218\uC815 (\uC900\uBE44 \uC911)</button></div>
@@ -23268,7 +23504,30 @@
   </main>
   <footer class="mr-dock mr-dock-4">
     ${[["photo_library", "\uC0AC\uC9C4 \uC568\uBC94"], ["edit_note", "\uB77C\uC774\uB529 \uBA54\uBAA8"], ["3d_rotation", "3D \uB9AC\uD50C\uB808\uC774"], ["share", "SNS \uACF5\uC720"]].map(([i, l]) => `<button type="button" class="mr-dock-item mr-soon" disabled aria-disabled="true" title="${l} \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon(i)}<span>${l}</span><small>\uC900\uBE44 \uC911</small></button>`).join("")}
-  </footer>`;
+  </footer>
+  ${openRun2 ? runModal(openRun2) : ""}`;
+  }
+  var compactDuration = (ms) => {
+    if (ms == null || !Number.isFinite(ms)) return "\u2014";
+    const t = Math.round(ms / 1e3), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, sec = String(t % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+  };
+  function runModal(r) {
+    const tile = (label, value, cls = "") => `<div><span>${label}</span><b class="${cls}">${value}</b></div>`;
+    return `<div class="mr-modal" data-backdrop role="presentation">
+    <section class="mr-dialog" role="dialog" aria-modal="true" aria-labelledby="mrRunTitle">
+      <header class="mr-dialog-head"><h2 id="mrRunTitle" tabindex="-1"><span class="mr-run-no">R${r.index}</span>${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} \uCD9C\uBC1C` : `\uD65C\uC8FC ${r.index}`}</h2>
+        <span class="mr-dialog-actions"><button type="button" class="mr-dialog-close" data-action="map-fit" aria-label="\uAD6C\uAC04 \uC804\uCCB4 \uBCF4\uAE30" title="\uAD6C\uAC04 \uC804\uCCB4 \uBCF4\uAE30">${icon("fit_screen")}</button>
+        <button type="button" class="mr-dialog-close" data-action="close-run" aria-label="\uB2EB\uAE30">${icon("close")}</button></span></header>
+      <div class="mr-map-slot mr-map-slot-run" data-map-slot="run"><div class="mr-route-empty">${icon("map")}<span>3D \uC9C0\uB3C4\uB97C \uD45C\uC2DC\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4</span></div></div>
+      <div class="mr-key-stats mr-run-stats">
+        ${tile("\uAC70\uB9AC", val(km(r.distanceM), "km"), "mr-accent")}
+        ${tile("\uC18C\uC694 \uC2DC\uAC04", esc(compactDuration(r.durationMs)))}
+        ${tile("\uCD5C\uACE0 \uC18D\uB3C4", val(kmh(r.maxSpeedMps), "km/h"))}
+        ${tile("\uD3C9\uADE0 \uC18D\uB3C4", val(kmh(r.averageSpeedMps), "km/h"))}
+        ${tile("\uD558\uAC15 \uACE0\uB3C4", val(whole(r.descentM), "m"))}
+      </div>
+    </section></div>`;
   }
   async function render({ focus = true } = {}) {
     if (!screen || screen.hidden) return;
@@ -23282,6 +23541,7 @@
           return render({ focus });
         }
         html = detailView(activity);
+        state.mapActivity = activity;
         queueAnalysis(activity);
       } else {
         const all = await loadActivities();
@@ -23296,15 +23556,64 @@
     const searching = document.activeElement?.dataset?.input === "query";
     screen.innerHTML = html;
     screen.dataset.view = state.view;
+    placeMap();
     if (searching) {
       const q = screen.querySelector('[data-input="query"]');
       q?.focus();
       q?.setSelectionRange(q.value.length, q.value.length);
-    } else if (focus) {
+    } else if (state.runModal != null) screen.querySelector("#mrRunTitle")?.focus({ preventScroll: true });
+    else if (focus) {
       screen.scrollTop = 0;
       screen.querySelector("#mrTitle")?.focus({ preventScroll: true });
     }
     void refreshEntry();
+  }
+  function placeMap() {
+    if (state.view !== "detail" || !state.mapActivity) return;
+    const runSlot = screen.querySelector('[data-map-slot="run"]');
+    const run = runSlot && state.runModal != null ? derived(state.mapActivity).runs[state.runModal] : null;
+    if (run) show(runSlot, state.mapActivity, { range: run.range });
+    else show(screen.querySelector('[data-map-slot="ride"]'), state.mapActivity);
+  }
+  function moveCursor(box, clientX) {
+    const c = state.chart;
+    if (!c) return;
+    const rect = box.getBoundingClientRect();
+    const f = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(rect.width, 1)));
+    const hit = sampleAt(c.series, c.x0 + f * (c.x1 - c.x0));
+    if (!hit) return;
+    const at = hit.sample ? (hit.sample.x - c.x0) / Math.max(c.x1 - c.x0, 1) : f;
+    screen.querySelectorAll(".mr-chart-box .mr-cursor").forEach((cursor) => {
+      cursor.hidden = false;
+      cursor.style.left = `${(at * 100).toFixed(2)}%`;
+      cursor.classList.toggle("is-gap", hit.gap);
+    });
+    const out = screen.querySelector("[data-readout]");
+    if (!out) return;
+    if (hit.gap) {
+      out.innerHTML = `<b>${icon("signal_disconnected")}GPS \uB2E8\uC808 \xB7 \uC77C\uC2DC\uC815\uC9C0 \uAD6C\uAC04</b><span>\uAE30\uB85D\uB41C \uAC12\uC774 \uC5C6\uC2B5\uB2C8\uB2E4</span>`;
+      return;
+    }
+    const q = hit.sample;
+    out.innerHTML = `<b>${esc(new Date(q.x).toTimeString().slice(0, 8))}</b><span>\uACE0\uB3C4 <b>${q.elevation == null ? "\u2014" : `${esc(whole(q.elevation))} m`}</b></span><span>\uC18D\uB3C4 <b>${q.speed == null ? "\u2014" : `${esc(kmh(q.speed))} km/h`}</b></span>`;
+  }
+  function openRun(index) {
+    const run = state.mapActivity && derived(state.mapActivity).runs[index];
+    if (!run || state.view !== "detail") return;
+    screen.querySelector(".mr-modal")?.remove();
+    state.runModal = index;
+    screen.insertAdjacentHTML("beforeend", runModal(run));
+    placeMap();
+    screen.querySelector("#mrRunTitle")?.focus({ preventScroll: true });
+  }
+  function closeRun() {
+    if (state.runModal == null) return false;
+    const index = state.runModal;
+    state.runModal = null;
+    screen.querySelector(".mr-modal")?.remove();
+    placeMap();
+    screen.querySelector(`[data-run="${index}"]`)?.focus({ preventScroll: true });
+    return true;
   }
   var analysing = /* @__PURE__ */ new Set();
   function queueAnalysis(activity) {
@@ -23329,6 +23638,10 @@
   function close() {
     if (!screen || screen.hidden) return;
     screen.hidden = true;
+    destroy();
+    state.runModal = null;
+    state.mapActivity = null;
+    state.chart = null;
     screen.replaceChildren();
     state.pending = null;
     document.body.classList.remove("my-ride-open");
@@ -23336,12 +23649,13 @@
     void refreshEntry();
   }
   function go(view, extra = {}) {
-    Object.assign(state, extra, { view });
+    Object.assign(state, { runModal: null }, extra, { view });
     void render();
   }
   function handleBack() {
     if (!screen || screen.hidden) return false;
     if (state.importing) return true;
+    if (closeRun()) return true;
     if (state.view === "list") close();
     else go("list", { pending: null });
     return true;
@@ -23407,6 +23721,10 @@
   var searchTimer = 0;
   function bind() {
     screen.addEventListener("click", (event) => {
+      if (event.target.matches?.(".mr-modal[data-backdrop]")) {
+        closeRun();
+        return;
+      }
       const el = event.target.closest("[data-action]");
       if (!el || el.disabled) return;
       const { action, id } = el.dataset;
@@ -23414,6 +23732,9 @@
       else if (action === "back") handleBack();
       else if (action === "open-import") go("import", { pending: null });
       else if (action === "open-detail") go("detail", { detailId: id, pending: null });
+      else if (action === "open-run") openRun(Number(el.dataset.run));
+      else if (action === "close-run") closeRun();
+      else if (action === "map-fit") fit({ animate: true });
       else if (action === "all") {
         state.filters = ALL_FILTERS();
         void render({ focus: false });
@@ -23444,6 +23765,26 @@
       input.value = "";
       void choose(file);
     });
+    let dragging = null;
+    screen.addEventListener("pointerdown", (event) => {
+      const box = event.target.closest(".mr-chart-box");
+      if (!box) return;
+      dragging = box;
+      try {
+        box.setPointerCapture(event.pointerId);
+      } catch {
+      }
+      moveCursor(box, event.clientX);
+    });
+    screen.addEventListener("pointermove", (event) => {
+      const box = dragging || (event.pointerType === "mouse" ? event.target.closest(".mr-chart-box") : null);
+      if (box) moveCursor(box, event.clientX);
+    });
+    const endDrag = () => {
+      dragging = null;
+    };
+    screen.addEventListener("pointerup", endDrag);
+    screen.addEventListener("pointercancel", endDrag);
     screen.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -23472,7 +23813,13 @@
   }
   if (typeof window !== "undefined") {
     window.PowderlineRideActivity = Object.freeze({ saveRideOnRecording: saveAndAnalyzeRideOn });
-    window.PowderlineMyRide = Object.freeze({ open, close, handleBack, isOpen: () => Boolean(screen && !screen.hidden) });
+    window.PowderlineMyRide = Object.freeze({
+      open,
+      close,
+      handleBack,
+      isOpen: () => Boolean(screen && !screen.hidden),
+      mapStats: stats
+    });
   }
   if (typeof document !== "undefined") {
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initialize, { once: true });

@@ -100,3 +100,38 @@ test('year filter: years with records only, newest first; a year narrows totals 
   assert.deepEqual(V.filterActivities(all, {year: 'all'}).map(a => a.id), ['d', 'b', 'a', 'c']);
   assert.deepEqual(V.yearsOf([]), []);
 });
+
+test('3D map lines never cross a GPS gap or a pause; a run shows only its own range', () => {
+  const t = s => new Date(Date.UTC(2026, 1, 1, 0, 0, s)).toISOString();
+  const points = Array.from({length: 12}, (_, i) => ({lng: 142 + i * 0.001, lat: 43, elevationM: 1000 - i, time: t(i < 6 ? i * 10 : 900 + i * 10)}));
+  const activity = {id: 'g', name: 'g', analysisState: 'READY', source: {format: 'GPX'},
+    tracks: [{points, breaks: [{afterPointIndex: 8, kind: 'RECORDING_PAUSE'}]}],
+    segments: [{type: 'RUN', trackIndex: 0, startPoint: 0, endPoint: 5}, {type: 'UNKNOWN', trackIndex: 0, startPoint: 5, endPoint: 6, method: 'gps_gap_v4'},
+      {type: 'LIFT', trackIndex: 0, startPoint: 6, endPoint: 11}]};
+  const all = V.routeFeatures(activity);
+  const joined = line => line.coords.map(([lng]) => Math.round((lng - 142) * 1000));
+  assert.deepEqual(all.lines.map(joined), [[0, 1, 2, 3, 4, 5], [6, 7, 8], [9, 10, 11]], 'split at the gap (5-6) and the pause (8-9)');
+  assert.deepEqual(all.lines.map(l => l.type), ['RUN', 'LIFT', 'LIFT']);
+  const run = V.routeFeatures(activity, {range: {trackIndex: 0, start: 0, end: 5}});
+  assert.deepEqual(run.lines.map(joined), [[0, 1, 2, 3, 4, 5]]);
+  assert.deepEqual(run.bounds, [[142, 43], [142.005, 43]]);
+  assert.ok(V.routeFeatures(activity, {maxCoords: 4}).lines.every(l => l.coords.length >= 2));
+});
+
+test('chart lookup returns recorded samples only and reports GPS gaps', () => {
+  const series = [{x: 0, elevation: 10, speed: 1}, {x: 100, elevation: 20, speed: 2}, {x: 1000, gapBefore: true, elevation: 90, speed: 9}];
+  assert.equal(V.sampleAt(series, 40).sample.elevation, 10);
+  assert.equal(V.sampleAt(series, 60).sample.elevation, 20, 'nearest sample, no interpolated 16');
+  assert.deepEqual(V.sampleAt(series, 500), {sample: null, gap: true});
+  assert.equal(V.sampleAt(series, 5000).sample.speed, 9);
+  assert.equal(V.sampleAt([], 1), null);
+});
+
+test('chart buckets never span a GPS gap, so no line joins the two sides', () => {
+  const t = s => new Date(Date.UTC(2026, 1, 1, 0, 0, s)).toISOString();
+  const points = Array.from({length: 9}, (_, i) => ({lng: 142 + i * 0.0003, lat: 43, elevationM: 1000 - i, time: t(i < 5 ? i * 10 : 3600 + i * 10)}));
+  const series = V.telemetrySeries({analysisState: 'READY', tracks: [{points, breaks: []}], segments: []}, {maxPoints: 4});
+  const after = series.findIndex(p => p.x >= Date.parse(t(3600)));
+  assert.ok(after > 0 && series[after].gapBefore, JSON.stringify(series.map(p => [p.x, p.gapBefore])));
+  assert.ok(series.slice(0, after).every(p => p.x < Date.parse(t(3600))), 'no bucket mixes both sides');
+});

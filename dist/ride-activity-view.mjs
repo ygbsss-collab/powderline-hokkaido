@@ -151,6 +151,51 @@ export function typedRuns(activity) {
   return runs;
 }
 
+// Lines for the 3D map: one LineString per typed run, never across a GPS gap or a recorder pause (typedRuns).
+// range = {trackIndex, start, end} keeps only that point range (one RUN segment), drawn as RUN. Coordinates are
+// thinned evenly to at most maxCoords for mobile rendering; every line keeps its first and last point.
+export function routeFeatures(activity, {range = null, maxCoords = 8000} = {}) {
+  const parts = [];
+  for (const run of typedRuns(activity)) {
+    let {trackIndex, type, start, end} = run;
+    if (range) {
+      if (trackIndex !== range.trackIndex) continue;
+      start = Math.max(start, range.start); end = Math.min(end, range.end);
+      if (end <= start) continue;
+      type = 'RUN';
+    }
+    parts.push({trackIndex, type: type || 'UNKNOWN', start, end});
+  }
+  const total = parts.reduce((sum, part) => sum + part.end - part.start + 1, 0);
+  const stride = Math.max(1, Math.ceil(total / maxCoords));
+  let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
+  const lines = [];
+  for (const part of parts) {
+    const points = activity.tracks[part.trackIndex].points;
+    const coords = [];
+    for (let i = part.start; i <= part.end; i += stride) coords.push(points[i]);
+    if (coords.at(-1) !== points[part.end]) coords.push(points[part.end]);
+    const lngLat = coords.filter(Boolean).map(q => [q.lng, q.lat]);
+    if (lngLat.length < 2) continue;
+    for (const [lng, lat] of lngLat) { west = Math.min(west, lng); east = Math.max(east, lng); south = Math.min(south, lat); north = Math.max(north, lat); }
+    lines.push({type: part.type, coords: lngLat});
+  }
+  if (!lines.length) return null;
+  return {lines, start: lines[0].coords[0], end: lines.at(-1).coords.at(-1), bounds: [[west, south], [east, north]]};
+}
+
+// The recorded sample under time t for the synced charts: the nearest sample, never a value made up between two
+// samples. Inside a GPS gap / pause (between two samples split by gapBefore) there is no value: {gap: true}.
+export function sampleAt(series, t) {
+  if (!series?.length || !Number.isFinite(t)) return null;
+  let lo = 0, hi = series.length - 1;
+  if (t <= series[0].x) return {sample: series[0], gap: false};
+  if (t >= series[hi].x) return {sample: series[hi], gap: false};
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (series[mid].x <= t) lo = mid; else hi = mid; }
+  if (series[hi].gapBefore) return {sample: null, gap: true};
+  return {sample: t - series[lo].x <= series[hi].x - t ? series[lo] : series[hi], gap: false};
+}
+
 // Equirectangular projection of every track into a w x h box (padding p); lines keep their segment type.
 export function routeGeometry(activity, {w = 320, h = 180, p = 14, maxPoints = 1500} = {}) {
   const pts = allPoints(activity);
@@ -203,13 +248,21 @@ export function telemetrySeries(activity, {maxPoints = 300} = {}) {
   }
   const stride = Math.max(1, Math.ceil(raw.length / maxPoints));
   const out = [];
-  for (let i = 0; i < raw.length; i += stride) {
-    const bucket = raw.slice(i, i + stride);
+  // A bucket never spans a GPS gap / pause: a point with gapBefore always starts a new bucket, so no line joins the two sides.
+  let bucket = [];
+  const flush = () => {
+    if (!bucket.length) return;
     const vals = key => bucket.map(b => b[key]).filter(v => v != null && Number.isFinite(v));
     const el = vals('elevation'), sp = vals('speed');
-    out.push({x: bucket[0].x, gapBefore: bucket.some(b => b.gapBefore),
+    out.push({x: bucket[0].x, gapBefore: bucket[0].gapBefore,
       elevation: el.length ? el.reduce((s, v) => s + v, 0) / el.length : null, speed: sp.length ? Math.max(...sp) : null});
+    bucket = [];
+  };
+  for (const point of raw) {
+    if (point.gapBefore || bucket.length >= stride) flush();
+    bucket.push(point);
   }
+  flush();
   return out;
 }
 
@@ -239,10 +292,13 @@ export function timeShares(summary) {
 // Every analysed RUN with its own distance, vertical drop, duration and top speed, computed by the analyzer's
 // run-only statistics (median speed over a short window inside the run, so single GPS jumps cannot set it).
 export function runList(activity) {
-  return runSegmentStats(activity).map(({segment, distanceM, dropM, durationMs, maxSpeedMps}, index) => {
+  return runSegmentStats(activity).map(({segment, distanceM, dropM, descentM, durationMs, movingMs, maxSpeedMps}, index) => {
     const t0 = Date.parse(activity.tracks[segment.trackIndex].points[segment.startPoint]?.time);
-    return {index: index + 1, startedAt: Number.isFinite(t0) ? new Date(t0).toISOString() : null,
-      distanceM, dropM, durationMs: Number.isFinite(t0) ? durationMs : null, maxSpeedMps};
+    const timed = Number.isFinite(t0);
+    return {index: index + 1, startedAt: timed ? new Date(t0).toISOString() : null,
+      range: {trackIndex: segment.trackIndex, start: segment.startPoint, end: segment.endPoint},
+      distanceM, dropM, descentM, durationMs: timed ? durationMs : null, maxSpeedMps,
+      averageSpeedMps: timed && movingMs > 0 ? distanceM / (movingMs / 1000) : null}; // moving time, as in the summary
   });
 }
 

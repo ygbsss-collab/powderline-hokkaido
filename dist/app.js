@@ -889,6 +889,19 @@ const initialRegion = regions[initialRegionId] || (pwaOfflineStart
   : regions.furano);
 const map=new mapboxgl.Map({container:'map',style:pwaOfflineStart?pwaOfflineStyle(state.mapStyle):hasMapboxToken?MAPBOX_STYLES.satellite:tokenFallbackStyle,center:initialRegion.center,zoom:initialRegion.zoom,bearing:initialRegion.bearing,pitch:initialRegion.pitch,antialias:true,maxPitch:75});
 map.addControl(new mapboxgl.NavigationControl({showCompass:true}), 'bottom-right');
+// MY RIDE detail map (one reused secondary map): the same satellite style and 3D terrain as this main map, online or
+// from a downloaded offline region (stored tiles are served by the service worker). Read-only; the main map is not touched.
+window.PowderlineMapEngine = Object.freeze({
+  style: () => pwaOffline.active ? pwaOfflineStyle('satellite') : hasMapboxToken ? MAPBOX_STYLES.satellite : tokenFallbackStyle,
+  applyTerrain(target) {
+    if (pwaOffline.active) { if (target.getSource('pwa-offline-dem')) target.setTerrain({ source: 'pwa-offline-dem', exaggeration: 1.0 }); return; }
+    if (!hasMapboxToken) return;
+    if (!target.getSource('mapbox-dem')) target.addSource('mapbox-dem', { type: 'raster-dem', url: 'mapbox://mapbox.mapbox-terrain-dem-v1', tileSize: 512, maxzoom: 14 });
+    target.setTerrain({ source: 'mapbox-dem', exaggeration: 1.0 });
+  },
+  isOffline: () => pwaOffline.active,
+  hasToken: hasMapboxToken
+});
 if (isPwaBrowser() && location.hostname === '127.0.0.1') window.__powderlineTest = { map, pwaOffline, state }; // local desktop test origin only (scripts/test-pwa-offline-regions.mjs)
 const geolocateControl = new mapboxgl.GeolocateControl({
   positionOptions: { enableHighAccuracy: true },
