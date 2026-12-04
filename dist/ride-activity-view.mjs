@@ -1,5 +1,6 @@
 // MY RIDE view model: pure read-only helpers that turn a stored RideActivity (GPS + ④ analysis) into screen values.
 // Nothing here writes to IndexedDB or changes an activity; missing data becomes null (shown as "—"), never invented.
+import {runSegmentStats} from './ride-activity-analysis.mjs';
 
 export const SEGMENT_STYLE = Object.freeze({
   RUN: {label: '활주', color: '#38BDF8', dash: null},
@@ -229,33 +230,14 @@ export function timeShares(summary) {
   return {total, items: TIME_ORDER.map(type => ({type, ms: ms[type] || 0, pct: Math.round((ms[type] || 0) / total * 1000) / 10}))};
 }
 
-// Every analysed RUN with its own distance, vertical drop, duration and top speed (from the stored GPS points).
+// Every analysed RUN with its own distance, vertical drop, duration and top speed, computed by the analyzer's
+// run-only statistics (median speed over a short window inside the run, so single GPS jumps cannot set it).
 export function runList(activity) {
-  const out = [];
-  for (const s of activity.segments) {
-    if (s.type !== 'RUN') continue;
-    const track = activity.tracks[s.trackIndex];
-    if (!track) continue;
-    const cuts = new Set(track.breaks.map(b => b.afterPointIndex));
-    let distanceM = 0, maxSpeed = null, top = null, bottom = null;
-    for (let e = s.startPoint; e < s.endPoint; e++) {
-      const a = track.points[e], b = track.points[e + 1];
-      if (!a || !b || cuts.has(e)) continue;
-      const d = meters(a, b), dt = (Date.parse(b.time) - Date.parse(a.time)) / 1000;
-      distanceM += d;
-      const v = b.speedMps ?? (dt > 0 ? d / dt : null);
-      if (v != null && v <= 45) maxSpeed = Math.max(maxSpeed ?? 0, v);
-    }
-    for (let i = s.startPoint; i <= s.endPoint; i++) {
-      const z = track.points[i]?.elevationM;
-      if (z == null) continue;
-      top = top == null ? z : Math.max(top, z); bottom = bottom == null ? z : Math.min(bottom, z);
-    }
-    const t0 = Date.parse(track.points[s.startPoint]?.time), t1 = Date.parse(track.points[Math.min(s.endPoint, track.points.length - 1)]?.time);
-    out.push({index: out.length + 1, startedAt: Number.isFinite(t0) ? new Date(t0).toISOString() : null,
-      distanceM, dropM: top != null ? top - bottom : null, durationMs: Number.isFinite(t0) && Number.isFinite(t1) ? t1 - t0 : null, maxSpeedMps: maxSpeed});
-  }
-  return out;
+  return runSegmentStats(activity).map(({segment, distanceM, dropM, durationMs, maxSpeedMps}, index) => {
+    const t0 = Date.parse(activity.tracks[segment.trackIndex].points[segment.startPoint]?.time);
+    return {index: index + 1, startedAt: Number.isFinite(t0) ? new Date(t0).toISOString() : null,
+      distanceM, dropM, durationMs: Number.isFinite(t0) ? durationMs : null, maxSpeedMps};
+  });
 }
 
 export function segmentCounts(activity) {

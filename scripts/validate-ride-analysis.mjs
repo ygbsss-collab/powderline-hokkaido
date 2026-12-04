@@ -48,6 +48,12 @@ for (const file of files) {
   console.log(`runs ${summary.rideCount}  lifts ${summary.liftCount}  run ${mins(summary.runDurationMs)}m  lift ${mins(summary.liftDurationMs)}m  `
     + `ascent ${mins(summary.ascentDurationMs)}m  stop ${mins(summary.stopDurationMs)}m  unknown ${mins(summary.unknownDurationMs)}m  `
     + `pause ${mins(summary.pauseDurationMs)}m  gap ${mins(summary.gpsGapDurationMs)}m  total ${mins(summary.totalElapsedMs)}m  segments ${segments.length}`);
+  const km = m => m == null ? '-' : (m / 1000).toFixed(1);
+  const kmh = mps => mps == null ? '-' : (mps * 3.6).toFixed(0);
+  const whole = m => m == null ? '-' : m.toFixed(0);
+  console.log(`  hike moving ${mins(summary.ascentMovingMs)}m rest ${mins(summary.ascentRestMs)}m | run moving ${mins(summary.runMovingMs)}m `
+    + `| shown: run ${km(summary.runDistanceM)}km avg ${kmh(summary.averageRunSpeedMps)} max ${kmh(summary.maxSpeedMps)}km/h descent ${whole(summary.descentM)}m `
+    + `| whole record: ${km(summary.totalDistanceM)}km max ${kmh(summary.totalMaxSpeedMps)}km/h descent ${whole(summary.totalDescentM)}m ascent ${whole(summary.totalAscentM ?? summary.ascentM)}m`);
   if (brief) continue;
   for (const segment of segments) {
     const points = activity.tracks[segment.trackIndex].points;

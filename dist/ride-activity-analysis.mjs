@@ -1,6 +1,7 @@
 import {getRideActivity, saveRideActivityAnalysis} from './ride-activity-store.mjs';
 
-export const RIDE_ANALYSIS_VERSION = 3; // 3: time-window smoothing, merged lift rides / runs / hike-ups, explicit pauses only
+export const RIDE_ANALYSIS_VERSION = 4; // 3: time-window smoothing, merged segments, explicit pauses only
+// 4: runs split only by a lift ride / hike-up / interruption, hike-up moving vs rest time, run-only statistics
 const RAD = Math.PI / 180;
 const EARTH_M = 6371000;
 const MAX_GAP_MS = 120000;
@@ -111,10 +112,17 @@ const HIKE_MIN_CLIMB_MPS = 0.05, HIKE_MAX_MPS = 1.8;
 const HIKE_STEEP_CLIMB_MPS = 0.1, HIKE_STEEP_MIN_MPS = 0.15; // steep bootpack: slow over the ground but clearly climbing
 const RUN_MIN_DROP_MPS = 0.15, RUN_MIN_MPS = 1.2, RUN_FAST_MPS = 4, RUN_NO_ELEVATION_MPS = 4.5;
 const RUN_STEEP_DROP_MPS = 0.3;      // clearly descending: riding even when slow across the slope
+const RUN_MIN_GRADE = 0.02; // gliding on snow needs a slope: a 'descent' flatter than 2 % overall is not counted as a run
+const RUN_FAST_MIN_DROP_MPS = 0.03; // fast on a cat track still descends a little; fast on the level is not riding on snow
 const LIFT_CORRIDOR_M = 80;           // a stopped / swaying lift ride stays this close to its line
 const LIFT_RIDE_MAX_GAP_MS = 15 * 60000, LIFT_SWITCH_MAX_GAP_MS = 30000, LIFT_MAX_DROP_M = 15;
-const HIKE_MAX_GAP_MS = 5 * 60000, HIKE_MAX_DROP_M = 15; // short rests stay inside the hike-up
-const RUN_MAX_GAP_MS = 10 * 60000, RUN_MAX_CLIMB_M = 10; // regroup stops on the slope stay inside the run; longer breaks split
+const HIKE_MAX_GAP_MS = Infinity, HIKE_MAX_DROP_M = 15; // rests of any length stay inside the hike-up unless it descends
+// A run ends only at a lift ride, a hike-up, a real climb or an interruption (pause / GPS gap): stops of any length stay inside it.
+const RUN_MAX_GAP_MS = Infinity, RUN_MAX_CLIMB_M = 10;
+// Distance covered without descending (walking around the base, transport, ...) is not a stop: more than this ends the
+// run, unless that stretch itself keeps going down. The same applies to hike-ups with "climbing".
+const MAX_MOVING_GAP_M = 1000, GAP_CONTINUES_M = 10;
+const MIN_TAIL_CHANGE_M = 10, TAIL_STOP_MS = 60000; // a tail after a stop adding less than this is not part of the run / hike-up
 const FILLER_MIN_MS = 30000;
 const ELEVATION_HYSTERESIS_M = 3;
 // Only explicit recorder pauses count as pause: RIDE ON pause/resume and FIT timer stop events.
@@ -148,7 +156,6 @@ function makeEdges(track, totals) {
     if (elevationDelta !== null && durationMs !== null && Math.abs(elevationDelta) > Math.max(20, durationMs / 1000 * 5)) elevationDelta = null;
     if (!invalid) {
       totals.hasDistance = true;
-      if (distanceM > 2) totals.totalDistanceM += distanceM;
       if (elevationDelta !== null) totals.hasElevationChange = true;
     }
     edges.push({index, distanceM: invalid ? 0 : distanceM, durationMs, elevationDelta, invalid,
@@ -177,7 +184,16 @@ function makeEdges(track, totals) {
     const elevation = finite(point.elevationM);
     if (elevation !== null) totals.highestElevationM = Math.max(totals.highestElevationM ?? -Infinity, elevation);
   }
-  return {edges, badElevation};
+  return {edges, badElevation, badPosition};
+}
+
+function medianEdgeSpeed(edges, fromPoint, toPoint) {
+  const speeds = [];
+  for (let k = fromPoint; k < toPoint; k++) if (edges[k].durationMs) speeds.push(edges[k].distanceM / (edges[k].durationMs / 1000));
+  if (!speeds.length) return null;
+  speeds.sort((a, b) => a - b);
+  const middle = speeds.length >> 1;
+  return speeds.length % 2 ? speeds[middle] : (speeds[middle - 1] + speeds[middle]) / 2;
 }
 
 function pointFeatures(points, edges, badElevation, liftLines) {
@@ -222,7 +238,9 @@ function pointFeatures(points, edges, badElevation, liftLines) {
     const spanS = (times[hi] - times[lo]) / 1000;
     const [peakLo, peakHi] = windowOf(index, peakHalf);
     const peakSpanS = (times[peakHi] - times[peakLo]) / 1000;
-    const feature = {zMean, climbMps, speedMps: null, peakMps: peakSpanS > 0 ? (cumulative[peakHi] - cumulative[peakLo]) / peakSpanS : null,
+    // Peak speed = median edge speed in a short window, so a single GPS jump cannot set it.
+    const peakMps = peakSpanS > 0 ? medianEdgeSpeed(edges, peakLo, peakHi) : null;
+    const feature = {zMean, climbMps, speedMps: null, peakMps, peakLo, peakHi,
       label: 'UNKNOWN', liftId: null};
     features[index] = feature;
     if (!(spanS > 0)) continue;
@@ -237,7 +255,7 @@ function pointFeatures(points, edges, badElevation, liftLines) {
     }
     if (climbMps !== null && climbMps >= HIKE_MIN_CLIMB_MPS && speedMps <= HIKE_MAX_MPS) feature.label = 'ASCENT';
     else if (climbMps !== null ? climbMps <= -RUN_MIN_DROP_MPS && speedMps >= RUN_MIN_MPS || climbMps <= -RUN_STEEP_DROP_MPS
-      || speedMps >= RUN_FAST_MPS && climbMps <= LIFT_MIN_CLIMB_MPS
+      || speedMps >= RUN_FAST_MPS && climbMps <= -RUN_FAST_MIN_DROP_MPS
       : speedMps >= RUN_NO_ELEVATION_MPS) feature.label = 'RUN';
   }
   return {features, times};
@@ -268,6 +286,16 @@ function trackContext(track, edges, features, times, liftLines) {
       return sum;
     },
     z: index => features[index]?.zMean ?? null,
+    movedM: (startPoint, endPoint) => { // distance covered while not stationary
+      let sum = 0;
+      for (let index = startPoint; index < endPoint; index++) if (features[index]?.label !== 'STOP') sum += edges[index].distanceM;
+      return sum;
+    },
+    stopped: (startPoint, endPoint) => { // time inside the range where the rider was not moving
+      let sum = 0;
+      for (let index = startPoint; index < endPoint; index++) if (features[index]?.label === 'STOP') sum += edges[index].durationMs || 0;
+      return sum;
+    },
     zRange: (startPoint, endPoint) => {
       let min = Infinity, max = -Infinity;
       for (let index = startPoint; index <= endPoint; index++) {
@@ -307,13 +335,14 @@ function clusterEvidence(context, cluster, type) {
   const start = cluster[0].start, end = cluster.at(-1).end;
   const zStart = context.z(start), zEnd = context.z(end);
   return {parts: cluster.filter(group => group.raw === type).length, absorbedS, maxGapS: round(maxGapS),
-    durationS: round(context.duration(start, end) / 1000), distanceM: round(context.distance(start, end)),
+    durationS: round(context.duration(start, end) / 1000), movingS: round((context.duration(start, end) - context.stopped(start, end)) / 1000),
+    restS: round(context.stopped(start, end) / 1000), distanceM: round(context.distance(start, end)),
     elevationChangeM: zStart === null || zEnd === null ? null : round(zEnd - zStart)};
 }
 
 const PASSES = {
   LIFT: {
-    method: 'lift_corridor_climb_v3',
+    method: 'lift_corridor_climb_v4',
     maxGapMs: LIFT_RIDE_MAX_GAP_MS,
     join(context, cluster, next) {
       const last = cluster.at(-1), first = cluster[0];
@@ -335,34 +364,39 @@ const PASSES = {
     }
   },
   ASCENT: {
-    method: 'hike_climb_v3',
+    method: 'hike_climb_v4',
+    direction: 1,
     maxGapMs: HIKE_MAX_GAP_MS,
     join(context, cluster, next) {
       const zRef = context.z(cluster.at(-1).end);
       const range = context.zRange(cluster.at(-1).end, next.start);
-      return zRef !== null && range !== null && range.min >= zRef - HIKE_MAX_DROP_M;
+      if (zRef === null || range === null || range.min < zRef - HIKE_MAX_DROP_M) return false;
+      return context.movedM(cluster.at(-1).end, next.start) <= MAX_MOVING_GAP_M || context.z(next.start) >= zRef + GAP_CONTINUES_M;
     },
     confirm(context, cluster) {
       const evidence = clusterEvidence(context, cluster, 'ASCENT');
-      if (!(evidence.durationS >= 60 && evidence.elevationChangeM >= 10)) return null;
+      if (!(evidence.movingS >= 60 && evidence.elevationChangeM >= 10)) return null;
       return {evidence: {...evidence, reason: 'slow sustained climb off any lift line; rests without descent absorbed'}};
     }
   },
   RUN: {
-    method: 'descent_merge_v3',
+    method: 'descent_merge_v4',
+    direction: -1,
     maxGapMs: RUN_MAX_GAP_MS,
     join(context, cluster, next) {
       const zRef = context.z(cluster.at(-1).end);
       const range = context.zRange(cluster.at(-1).end, next.start);
       if (zRef === null || range === null) return context.duration(cluster.at(-1).end, next.start) <= 60000;
-      return range.max <= zRef + RUN_MAX_CLIMB_M; // no climb in between: still the same descent
+      if (range.max > zRef + RUN_MAX_CLIMB_M) return false; // climbed in between: a new descent
+      return context.movedM(cluster.at(-1).end, next.start) <= MAX_MOVING_GAP_M || context.z(next.start) <= zRef - GAP_CONTINUES_M;
     },
     confirm(context, cluster) {
       const evidence = clusterEvidence(context, cluster, 'RUN');
       const ok = evidence.elevationChangeM === null
         ? evidence.durationS >= 30 && evidence.distanceM >= 200
-        : evidence.durationS >= 30 && evidence.distanceM >= 100 && evidence.elevationChangeM <= -20;
-      return ok ? {evidence: {...evidence, reason: 'continuous descent; short stops / slowdowns without climbing absorbed'}} : null;
+        : evidence.durationS >= 30 && evidence.distanceM >= 100 && evidence.elevationChangeM <= -20
+          && -evidence.elevationChangeM >= RUN_MIN_GRADE * evidence.distanceM;
+      return ok ? {evidence: {...evidence, reason: 'continuous descent; stops without climbing absorbed until a lift, hike-up or interruption'}} : null;
     }
   }
 };
@@ -383,6 +417,19 @@ function mergePass(groups, type, context) {
       if (!rules.join(context, cluster, candidate)) break;
       for (let k = last + 1; k <= next; k++) cluster.push(groups[k]);
       last = next;
+    }
+    // Trim a tail that follows a real stop and adds almost no height (e.g. a long stop, then a few metres of noise).
+    while (rules.direction) {
+      const parts = cluster.map((item, position) => item.raw === type && !item.invalid ? position : -1).filter(position => position >= 0);
+      let cut = -1;
+      for (let k = parts.length - 1; k >= 1 && cut < 0; k--) {
+        if (context.stopped(cluster[parts[k - 1]].end, cluster[parts[k]].start) >= TAIL_STOP_MS) cut = parts[k - 1];
+      }
+      if (cut < 0) break;
+      const before = context.z(cluster[cut].end), after = context.z(cluster.at(-1).end);
+      if (before === null || after === null || (after - before) * rules.direction >= MIN_TAIL_CHANGE_M) break;
+      cluster.length = cut + 1;
+      last = index + cluster.length - 1;
     }
     const verdict = rules.confirm(context, cluster);
     if (verdict) out.push({final: type, start: group.start, end: groups[last].end, liftId: verdict.liftId ?? null,
@@ -426,7 +473,7 @@ function settleFiller(groups, context) {
       const durationS = context.duration(item.start, item.end) / 1000;
       const type = item.label === 'STOP' && durationS >= 10 ? 'STOP' : 'UNKNOWN';
       out.push({final: type, start: item.start, end: item.end, liftId: null,
-        method: type === 'STOP' ? 'stationary_v3' : 'unclassified_v3',
+        method: type === 'STOP' ? 'stationary_v4' : 'unclassified_v4',
         evidence: {parts: item.parts, durationS: round(durationS), distanceM: round(context.distance(item.start, item.end)),
           reason: type === 'STOP' ? 'not moving over the time window' : 'movement without enough evidence for lift, hike-up or run'}});
     }
@@ -437,7 +484,7 @@ function settleFiller(groups, context) {
     else if (group.interruption) {
       flush();
       out.push({final: 'UNKNOWN', start: group.start, end: group.end, liftId: null, interruption: group.interruption,
-        method: group.interruption === 'PAUSE' ? `recording_pause_v3:${group.boundaryKind}` : 'gps_gap_v3',
+        method: group.interruption === 'PAUSE' ? `recording_pause_v4:${group.boundaryKind}` : 'gps_gap_v4',
         evidence: {durationS: round(context.duration(group.start, group.end) / 1000),
           reason: group.interruption === 'PAUSE' ? 'explicit recorder pause' : `no GPS fix for more than ${MAX_GAP_MS / 1000} s`}});
     } else span.push(group);
@@ -446,10 +493,66 @@ function settleFiller(groups, context) {
   return out;
 }
 
-function classifyTrack(track, liftLines, totals) {
-  const {edges, badElevation} = makeEdges(track, totals);
+function trackAnalysis(track, liftLines, totals) {
+  const {edges, badElevation, badPosition} = makeEdges(track, totals);
   const {features, times} = pointFeatures(track.points, edges, badElevation, liftLines);
   const context = trackContext(track, edges, features, times, liftLines);
+  context.badElevation = badElevation;
+  context.badPosition = badPosition;
+  // Whole-record distance: movement only, so GPS jitter while standing still is not counted at any recording interval.
+  for (const [index, edge] of edges.entries()) if (!edge.invalid && features[index]?.label !== 'STOP') totals.totalDistanceM += edge.distanceM;
+  return context;
+}
+
+const emptyTotals = () => ({totalDistanceM: 0, ascentM: 0, descentM: 0, highestElevationM: null,
+  totalElapsedMs: 0, completeTime: true, hasDistance: false, hasElevationChange: false, maxSensorSpeedMps: null});
+
+// Run-only statistics of one point range: the same numbers for the summary and for the per-run list.
+function rangeStats(context, startPoint, endPoint) {
+  const {points, features, badElevation, badPosition} = context;
+  let maxSpeedMps = null, descentM = 0, reference = null, top = null, bottom = null;
+  for (let index = startPoint; index <= endPoint; index++) {
+    const point = points[index];
+    if (!badPosition.has(index) && !(point.accuracyM > MAX_ACCURACY_M)) {
+      const sensor = finite(point.speedMps);
+      const feature = features[index];
+      // peak window clipped to the segment: speeds just outside a run never count for it
+      const peak = feature && index < endPoint ? medianEdgeSpeed(context.edges, Math.max(feature.peakLo, startPoint), Math.min(feature.peakHi, endPoint)) : null;
+      for (const speed of [sensor, peak]) if (speed != null && speed >= 0 && speed <= MAX_SPEED_MPS) maxSpeedMps = Math.max(maxSpeedMps ?? 0, speed);
+    }
+    const elevation = badElevation.has(index) ? null : finite(point.elevationM);
+    if (elevation === null) continue;
+    top = top === null ? elevation : Math.max(top, elevation);
+    bottom = bottom === null ? elevation : Math.min(bottom, elevation);
+    const edge = context.edges[index - 1];
+    if (reference === null || index > startPoint && edge && (edge.invalid || edge.elevationDelta === null)) { reference = elevation; continue; }
+    const change = elevation - reference;
+    if (change <= -ELEVATION_HYSTERESIS_M) { descentM -= change; reference = elevation; }
+    else if (change >= ELEVATION_HYSTERESIS_M) reference = elevation;
+  }
+  const durationMs = context.duration(startPoint, endPoint);
+  const stoppedMs = context.stopped(startPoint, endPoint);
+  return {distanceM: context.distance(startPoint, endPoint), durationMs, movingMs: durationMs - stoppedMs, stoppedMs,
+    maxSpeedMps, descentM: top === null ? null : descentM, dropM: top === null ? null : top - bottom};
+}
+
+// Per-RUN-segment statistics for a stored activity (used by the run list so it matches the summary).
+export function runSegmentStats(activity) {
+  const contexts = new Map();
+  const out = [];
+  for (const segment of activity.segments || []) {
+    if (segment.type !== 'RUN') continue;
+    const track = activity.tracks[segment.trackIndex];
+    if (!track || segment.endPoint >= track.points.length) continue;
+    if (!contexts.has(segment.trackIndex)) contexts.set(segment.trackIndex, trackAnalysis(track, [], emptyTotals()));
+    out.push({segment, ...rangeStats(contexts.get(segment.trackIndex), segment.startPoint, segment.endPoint)});
+  }
+  return out;
+}
+
+function classifyTrack(track, liftLines, totals) {
+  const context = trackAnalysis(track, liftLines, totals);
+  const {edges, features} = context;
   const edgeFeature = index => features[index]?.label ? features[index] : features[index + 1];
   let groups = [];
   for (const [index, edge] of edges.entries()) {
@@ -467,66 +570,75 @@ function classifyTrack(track, liftLines, totals) {
 
 export function analyzeRideActivity(activity, {liftGeojson = null, liftReferenceStatus = liftGeojson ? 'available' : 'unavailable'} = {}) {
   const liftLines = prepareLiftLines(liftGeojson);
-  const totals = {totalDistanceM: 0, ascentM: 0, descentM: 0, highestElevationM: null,
-    totalElapsedMs: 0, completeTime: true, hasDistance: false, hasElevationChange: false, maxSensorSpeedMps: null};
+  const totals = emptyTotals();
   const segments = [];
   const classified = [];
   let hasTimedEdges = false;
-  let computedMaxSpeedMps = null;
+  let totalPeakMps = null;
   for (const [trackIndex, track] of activity.tracks.entries()) {
     const {groups, context} = classifyTrack(track, liftLines, totals);
     if (context.edges.some(edge => edge.durationMs !== null)) hasTimedEdges = true;
+    for (const feature of context.features) {
+      if (feature?.peakMps != null && feature.peakMps <= MAX_SPEED_MPS) totalPeakMps = Math.max(totalPeakMps ?? 0, feature.peakMps);
+    }
     for (const group of groups) {
       const durationMs = context.duration(group.start, group.end);
       const distanceM = context.distance(group.start, group.end);
-      // stationary time absorbed into a run (regroup stops) is excluded from the average run speed only
-      let stoppedMs = 0;
-      if (group.final === 'RUN') for (let index = group.start; index < group.end; index++) {
-        if (context.features[index]?.label === 'STOP') stoppedMs += context.edges[index].durationMs || 0;
-      }
-      classified.push({type: group.final, durationMs, distanceM, stoppedMs, interruption: group.interruption || null});
-      if (['RUN', 'LIFT', 'ASCENT'].includes(group.final)) {
-        for (let index = group.start; index <= group.end; index++) {
-          const peak = context.features[index]?.peakMps;
-          if (peak != null && peak <= MAX_SPEED_MPS) computedMaxSpeedMps = Math.max(computedMaxSpeedMps ?? -Infinity, peak);
-        }
-      }
+      const stats = group.final === 'RUN' ? rangeStats(context, group.start, group.end) : null;
+      classified.push({type: group.final, durationMs, distanceM, interruption: group.interruption || null,
+        stoppedMs: ['RUN', 'ASCENT'].includes(group.final) ? context.stopped(group.start, group.end) : 0,
+        maxSpeedMps: stats?.maxSpeedMps ?? null, descentM: stats?.descentM ?? null});
       segments.push({type: group.final, trackIndex, startPoint: group.start, endPoint: group.end,
         confidence: group.interruption ? 0.1 : {LIFT: 0.85, RUN: 0.8, ASCENT: 0.7, STOP: 0.7, UNKNOWN: 0.1}[group.final],
         method: group.method, liftId: group.liftId || null, evidence: group.evidence});
     }
   }
   const of = type => classified.filter(group => group.type === type);
-  const sum = (groups, field = 'durationMs') => groups.reduce((total, group) => total + group[field], 0);
+  const sum = (groups, field = 'durationMs') => groups.reduce((total, group) => total + (group[field] || 0), 0);
   const runGroups = of('RUN');
+  const ascentGroups = of('ASCENT');
   const runDistanceM = sum(runGroups, 'distanceM');
   const runDurationMs = sum(runGroups);
-  const maxSpeedMps = totals.maxSensorSpeedMps === null ? computedMaxSpeedMps
-    : computedMaxSpeedMps === null ? totals.maxSensorSpeedMps : Math.max(totals.maxSensorSpeedMps, computedMaxSpeedMps);
+  const runMovingMs = runDurationMs - sum(runGroups, 'stoppedMs');
+  const runMaxSpeedMps = runGroups.reduce((max, group) => group.maxSpeedMps == null ? max : Math.max(max ?? 0, group.maxSpeedMps), null);
+  const runDescentM = runGroups.some(group => group.descentM != null) ? sum(runGroups, 'descentM') : null;
+  const totalMaxSpeedMps = totals.maxSensorSpeedMps === null ? totalPeakMps
+    : totalPeakMps === null ? totals.maxSensorSpeedMps : Math.max(totals.maxSensorSpeedMps, totalPeakMps);
+  const timed = value => hasTimedEdges ? value : null;
   const summary = {
     analysisVersion: RIDE_ANALYSIS_VERSION,
     liftReferenceStatus,
+    // Whole recording (every valid point, including time that is not riding: walking, unknown movement, transport).
     totalDistanceM: totals.hasDistance ? totals.totalDistanceM : null,
-    runDistanceM: hasTimedEdges ? runDistanceM : null,
-    maxSpeedMps: hasTimedEdges || totals.maxSensorSpeedMps !== null ? maxSpeedMps : null,
-    averageRunSpeedMps: runDurationMs - sum(runGroups, 'stoppedMs') > 0 ? runDistanceM / ((runDurationMs - sum(runGroups, 'stoppedMs')) / 1000) : null,
-    descentM: totals.hasElevationChange ? totals.descentM : null,
-    ascentM: totals.hasElevationChange ? totals.ascentM : null,
+    totalAscentM: totals.hasElevationChange ? totals.ascentM : null,
+    totalDescentM: totals.hasElevationChange ? totals.descentM : null,
+    totalMaxSpeedMps,
     highestElevationM: totals.highestElevationM,
-    rideCount: hasTimedEdges ? runGroups.length : null,
-    liftCount: hasTimedEdges ? of('LIFT').length : null,
     totalElapsedMs: totals.completeTime && hasTimedEdges ? totals.totalElapsedMs : null,
-    runDurationMs: hasTimedEdges ? runDurationMs : null,
-    liftDurationMs: hasTimedEdges ? sum(of('LIFT')) : null,
-    ascentDurationMs: hasTimedEdges ? sum(of('ASCENT')) : null,
-    stopDurationMs: hasTimedEdges ? sum(of('STOP')) : null,
-    unknownDurationMs: hasTimedEdges ? sum(of('UNKNOWN').filter(group => !group.interruption)) : null,
-    pauseDurationMs: hasTimedEdges ? sum(classified.filter(group => group.interruption === 'PAUSE')) : null,
-    gpsGapDurationMs: hasTimedEdges ? sum(classified.filter(group => group.interruption === 'GPS_GAP')) : null
+    // Riding only (confirmed RUN segments). maxSpeedMps / descentM are the run-only values shown as ride statistics.
+    runDistanceM: timed(runDistanceM),
+    runDurationMs: timed(runDurationMs),
+    runMovingMs: timed(runMovingMs),
+    averageRunSpeedMps: runMovingMs > 0 ? runDistanceM / (runMovingMs / 1000) : null,
+    runMaxSpeedMps: timed(runMaxSpeedMps),
+    runDescentM: timed(runDescentM),
+    maxSpeedMps: timed(runMaxSpeedMps),
+    descentM: timed(runDescentM),
+    ascentM: totals.hasElevationChange ? totals.ascentM : null,
+    rideCount: timed(runGroups.length),
+    liftCount: timed(of('LIFT').length),
+    liftDurationMs: timed(sum(of('LIFT'))),
+    // Hike-up: total time, of which moving and resting.
+    ascentDurationMs: timed(sum(ascentGroups)),
+    ascentMovingMs: timed(sum(ascentGroups) - sum(ascentGroups, 'stoppedMs')),
+    ascentRestMs: timed(sum(ascentGroups, 'stoppedMs')),
+    stopDurationMs: timed(sum(of('STOP'))),
+    unknownDurationMs: timed(sum(of('UNKNOWN').filter(group => !group.interruption))),
+    pauseDurationMs: timed(sum(classified.filter(group => group.interruption === 'PAUSE'))),
+    gpsGapDurationMs: timed(sum(classified.filter(group => group.interruption === 'GPS_GAP')))
   };
   return {segments, summary};
 }
-
 
 const REGION_CENTERS = {
   asahidake: [142.854, 43.663], rusutsu: [140.88, 42.74], furano: [142.355, 43.325],

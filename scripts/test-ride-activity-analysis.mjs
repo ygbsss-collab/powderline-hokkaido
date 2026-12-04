@@ -33,7 +33,9 @@ test('lift alignment, descent, slow hike and rest produce distinct segments and 
   assert.equal(result.summary.ascentDurationMs, 60000);
   assert.equal(result.summary.stopDurationMs, 45000);
   assert.ok(result.summary.totalDistanceM > result.summary.runDistanceM);
-  assert.ok(result.summary.maxSpeedMps > result.summary.averageRunSpeedMps);
+  assert.equal(result.summary.maxSpeedMps, result.summary.runMaxSpeedMps); // shown max speed is run-only
+  assert.ok(result.summary.runMaxSpeedMps >= result.summary.averageRunSpeedMps * 0.99);
+  assert.ok(result.summary.totalMaxSpeedMps > result.summary.runMaxSpeedMps); // the faster lift counts only for the whole record
   assert.ok(result.summary.descentM >= 48);
   assert.ok(result.summary.ascentM >= 112);
   assert.equal(result.summary.highestElevationM, 200);
@@ -55,10 +57,12 @@ test('untimed GPX keeps route and elevation statistics while uncertain values re
   ], breaks: []}]);
   const result = analyzeRideActivity(activity, {liftGeojson});
   assert.ok(result.summary.totalDistanceM > 200);
-  assert.equal(result.summary.descentM, 20);
+  assert.equal(result.summary.totalDescentM, 20);
+  assert.equal(result.summary.descentM, null); // no timed runs: no run-only descent
   assert.equal(result.summary.highestElevationM, 100);
   assert.equal(result.summary.totalElapsedMs, null);
-  assert.equal(result.summary.maxSpeedMps, 2.5);
+  assert.equal(result.summary.totalMaxSpeedMps, 2.5);
+  assert.equal(result.summary.maxSpeedMps, null);
   assert.equal(result.summary.rideCount, null);
   assert.equal(result.summary.runDistanceM, null);
   assert.ok(result.segments.every(segment => segment.type === 'UNKNOWN'));
@@ -84,7 +88,7 @@ test('poor GPS accuracy stays UNKNOWN; a plain GPS gap is counted apart from UNK
   assert.equal(result.summary.gpsGapDurationMs, 270000);
   assert.ok(result.summary.unknownDurationMs >= 20000 && result.summary.unknownDurationMs < 270000);
   assert.equal(result.summary.pauseDurationMs, 0);
-  assert.ok(result.segments.some(segment => segment.method === 'gps_gap_v3'));
+  assert.ok(result.segments.some(segment => segment.method === 'gps_gap_v4'));
   assert.ok(result.summary.totalDistanceM < 120);
 });
 
@@ -96,7 +100,7 @@ test('explicit recording pause is counted as pause, not UNKNOWN or GPS gap', () 
   assert.equal(result.summary.pauseDurationMs, 610000);
   assert.equal(result.summary.gpsGapDurationMs, 0);
   assert.ok(result.summary.unknownDurationMs < 600000);
-  assert.ok(result.segments.some(segment => segment.method === 'recording_pause_v3:RECORDING_PAUSE'));
+  assert.ok(result.segments.some(segment => segment.method === 'recording_pause_v4:RECORDING_PAUSE'));
 });
 
 test('original track and break data stay intact after IndexedDB analysis update; a TCX lap is not a pause', async () => {
@@ -172,21 +176,51 @@ test('one lift ride with a stop on the line stays one ride; riding the same lift
   }
 });
 
-test('a descent with brief stops and altitude noise is one run; a long break or a climb starts a new run', () => {
+test('a descent stays one run through stops of any length; a climb or a GPS gap starts a new run', () => {
   const far = (lng, z) => [0.5 + lng, 0.5, z];
-  const brief = [{seconds: 150, from: far(0, 400), to: far(0.006, 300)}, {seconds: 45, from: far(0.006, 300), to: far(0.006, 300)},
-    {seconds: 150, from: far(0.006, 300), to: far(0.012, 200)}];
-  const longBreak = [{seconds: 150, from: far(0, 400), to: far(0.006, 300)}, {seconds: 720, from: far(0.006, 300), to: far(0.006, 300)},
+  const withStop = seconds => [{seconds: 150, from: far(0, 400), to: far(0.006, 300)}, {seconds, from: far(0.006, 300), to: far(0.006, 300)},
     {seconds: 150, from: far(0.006, 300), to: far(0.012, 200)}];
   const climb = [{seconds: 150, from: far(0, 400), to: far(0.006, 300)}, {seconds: 240, from: far(0.006, 300), to: far(0.008, 340)},
     {seconds: 150, from: far(0.008, 340), to: far(0.014, 240)}];
   for (const interval of [1, 5, 10]) {
-    assert.equal(analyzeRideActivity(ride('GPX', 'brief', [recording(brief, interval)])).summary.rideCount, 1, `brief stop @${interval}s`);
-    assert.equal(analyzeRideActivity(ride('GPX', 'long', [recording(longBreak, interval)])).summary.rideCount, 2, `long break @${interval}s`);
+    for (const stop of [45, 720, 3600]) {
+      const result = analyzeRideActivity(ride('GPX', `stop-${stop}`, [recording(withStop(stop), interval)])).summary;
+      assert.equal(result.rideCount, 1, `${stop}s stop @${interval}s`);
+      assert.ok(result.runDurationMs - result.runMovingMs >= (stop - 2 * interval - 30) * 1000, `stop time kept apart from moving time @${interval}s`);
+    }
     const climbed = analyzeRideActivity(ride('GPX', 'climb', [recording(climb, interval)])).summary;
     assert.equal(climbed.rideCount, 2, `climb between @${interval}s`);
     assert.ok(climbed.ascentDurationMs >= 120000, `hike-up between runs @${interval}s`);
+    const gap = recording(withStop(0), interval);
+    for (const point of gap.points.slice(Math.floor(gap.points.length / 2))) point.time = new Date(Date.parse(point.time) + 900000).toISOString();
+    assert.equal(analyzeRideActivity(ride('GPX', 'gap', [gap])).summary.rideCount, 2, `continuity is not assumed across a GPS gap @${interval}s`);
   }
+});
+
+test('a hike-up keeps long rests inside it and reports moving, rest and total time', () => {
+  const far = (lng, z) => [0.7 + lng, 0.7, z];
+  const legs = [{seconds: 300, from: far(0, 100), to: far(0.002, 130)}, {seconds: 1200, from: far(0.002, 130), to: far(0.002, 130)},
+    {seconds: 300, from: far(0.002, 130), to: far(0.004, 160)}];
+  for (const interval of [1, 5, 10]) {
+    const summary = analyzeRideActivity(ride('GPX', 'hike-rest', [recording(legs, interval)])).summary;
+    assert.ok(summary.ascentDurationMs >= 1700000, `one hike-up incl. the rest @${interval}s`);
+    assert.ok(summary.ascentRestMs >= 1100000 && summary.ascentRestMs <= 1300000, `rest @${interval}s`);
+    assert.equal(summary.ascentMovingMs + summary.ascentRestMs, summary.ascentDurationMs);
+  }
+});
+
+test('travel without descending is not riding: run-only statistics leave it out, whole-record statistics keep it', () => {
+  const far = (lng, z) => [0.9 + lng, 0.9, z];
+  const legs = [{seconds: 200, from: far(0, 500), to: far(0.008, 400)}, {seconds: 60, from: far(0.008, 400), to: far(0.008, 400)},
+    {seconds: 300, from: far(0.008, 400), to: far(0.08, 400)}, // 8 km on the flat at ~27 m/s
+    {seconds: 60, from: far(0.08, 400), to: far(0.08, 400)}, {seconds: 200, from: far(0.08, 400), to: far(0.088, 300)}];
+  const summary = analyzeRideActivity(ride('GPX', 'travel', [recording(legs, 5)])).summary;
+  assert.equal(summary.rideCount, 2);
+  assert.ok(summary.runDistanceM < 2500, 'the flat travel is not run distance');
+  assert.ok(summary.maxSpeedMps < 12 && summary.runMaxSpeedMps === summary.maxSpeedMps, 'nor run max speed');
+  assert.ok(summary.totalMaxSpeedMps > 20 && summary.totalDistanceM > 9000, 'but it is in the whole-record statistics');
+  assert.ok(summary.unknownDurationMs >= 250000, 'and it is not classified as anything (no vehicle guess)');
+  assert.ok(summary.descentM >= 190 && summary.descentM <= 210);
 });
 
 test('a slow hike-up along a lift line is a hike-up, not a lift ride', () => {
@@ -208,7 +242,7 @@ test('only explicit recorder pauses are pauses; GPX segments and laps are not', 
   const paused = analyzeRideActivity(ride('FIT', 'timer', [timer]));
   assert.equal(paused.summary.pauseDurationMs, 305000);
   assert.equal(paused.summary.gpsGapDurationMs, 0);
-  assert.ok(paused.segments.some(segment => segment.method === 'recording_pause_v3:TIMER_STOP_ALL'));
+  assert.ok(paused.segments.some(segment => segment.method === 'recording_pause_v4:TIMER_STOP_ALL'));
 });
 
 test('every segment carries the evidence it was classified on', () => {
