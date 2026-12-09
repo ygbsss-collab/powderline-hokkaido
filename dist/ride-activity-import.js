@@ -29,9 +29,9 @@
     mod
   ));
 
-  // ../powderline-integration/node_modules/base64-js/index.js
+  // node_modules/base64-js/index.js
   var require_base64_js = __commonJS({
-    "../powderline-integration/node_modules/base64-js/index.js"(exports) {
+    "node_modules/base64-js/index.js"(exports) {
       "use strict";
       exports.byteLength = byteLength;
       exports.toByteArray = toByteArray;
@@ -130,9 +130,9 @@
     }
   });
 
-  // ../powderline-integration/node_modules/ieee754/index.js
+  // node_modules/ieee754/index.js
   var require_ieee754 = __commonJS({
-    "../powderline-integration/node_modules/ieee754/index.js"(exports) {
+    "node_modules/ieee754/index.js"(exports) {
       exports.read = function(buffer, offset, isLE, mLen, nBytes) {
         var e, m;
         var eLen = nBytes * 8 - mLen - 1;
@@ -213,9 +213,9 @@
     }
   });
 
-  // ../powderline-integration/node_modules/buffer/index.js
+  // node_modules/buffer/index.js
   var require_buffer = __commonJS({
-    "../powderline-integration/node_modules/buffer/index.js"(exports) {
+    "node_modules/buffer/index.js"(exports) {
       "use strict";
       var base64 = require_base64_js();
       var ieee754 = require_ieee754();
@@ -1805,10 +1805,10 @@
     }
   });
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/binary.js
+  // node_modules/fit-file-parser/dist/binary.js
   var import_buffer = __toESM(require_buffer(), 1);
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/profile-lookup-data.js
+  // node_modules/fit-file-parser/dist/profile-lookup-data.js
   var FIT_PROFILE_COURSE_POINTS = {
     0: "generic",
     1: "summit",
@@ -2811,7 +2811,7 @@
     254: "all"
   };
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/profile.js
+  // node_modules/fit-file-parser/dist/profile.js
   var PROFILE_MESSAGES = {
     0: {
       0: {
@@ -20108,7 +20108,7 @@
     }
   };
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/fit.js
+  // node_modules/fit-file-parser/dist/fit.js
   var metersInOneKilometer = 1e3;
   var secondsInOneHour = 3600;
   var metersInOneMile = 1609.344;
@@ -20144,7 +20144,7 @@
     types: PROFILE_TYPES
   };
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/messages.js
+  // node_modules/fit-file-parser/dist/messages.js
   function getFieldObject(fieldNum, messageNum) {
     const message = FIT.messages[messageNum];
     if (!message) {
@@ -20166,7 +20166,7 @@
     return inp;
   }
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/raw-message-reader.js
+  // node_modules/fit-file-parser/dist/raw-message-reader.js
   var FIT_BASE_TYPE_WIDTHS = /* @__PURE__ */ new Map([
     [0, 1],
     [1, 1],
@@ -20197,7 +20197,7 @@
     return FIT_BASE_TYPE_WIDTHS.has(id) ? id : null;
   }
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/binary.js
+  // node_modules/fit-file-parser/dist/binary.js
   var CompressedLocalMsgNumMask = 96;
   var CompressedHeaderMask = 128;
   var CompressedTimestampMask = 31;
@@ -20905,7 +20905,7 @@
     return crc;
   }
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/helper.js
+  // node_modules/fit-file-parser/dist/helper.js
   function timestampValue(value) {
     if (value === void 0 || value === null) {
       return void 0;
@@ -20973,7 +20973,7 @@
     return sessions;
   }
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/fit-encoder.js
+  // node_modules/fit-file-parser/dist/fit-encoder.js
   var BIGINT_ZERO = BigInt(0);
   var BIGINT_EIGHT = BigInt(8);
   var BIGINT_BYTE_MASK = BigInt(255);
@@ -21002,7 +21002,7 @@
     FitBaseType2[FitBaseType2["Uint64z"] = 144] = "Uint64z";
   })(FitBaseType || (FitBaseType = {}));
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/profile-lookup.js
+  // node_modules/fit-file-parser/dist/profile-lookup.js
   function normalizeProfileName(value) {
     return value.trim().toLowerCase().replace(/[\s_-]/g, "");
   }
@@ -21013,7 +21013,7 @@
   var FIT_PROFILE_SUB_SPORT_IDS = createProfileIdMap(FIT_PROFILE_SUB_SPORTS);
   var FIT_PROFILE_COURSE_POINT_IDS = createProfileIdMap(FIT_PROFILE_COURSE_POINTS);
 
-  // ../powderline-integration/node_modules/fit-file-parser/dist/fit-parser.js
+  // node_modules/fit-file-parser/dist/fit-parser.js
   var __awaiter = function(thisArg, _arguments, P, generator) {
     function adopt(value) {
       return value instanceof P ? value : new P(function(resolve) {
@@ -24156,6 +24156,34 @@
     appliedKey = null;
   }
 
+  // src/ride-garmin.mjs
+  var listeners = /* @__PURE__ */ new Set();
+  var garmin = { status: "disconnected", notice: null };
+  function set(patch) {
+    Object.assign(garmin, patch);
+    listeners.forEach((fn) => fn(garmin));
+  }
+  var GARMIN_STATUS = Object.freeze({ DISCONNECTED: "disconnected", CONNECTED: "connected", SYNCING: "syncing" });
+  function garminState() {
+    return garmin;
+  }
+  function onGarminChange(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  }
+  var NOT_READY = 'Garmin \uC5F0\uB3D9\uC740 \uC900\uBE44 \uC911\uC785\uB2C8\uB2E4. \uC9C0\uAE08\uC740 FIT \uD30C\uC77C\uC744 \uB0B4\uBCF4\uB0B4 "\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30"\uB85C \uBD88\uB7EC\uC62C \uC218 \uC788\uC2B5\uB2C8\uB2E4.';
+  async function connectGarmin() {
+    set({ notice: NOT_READY });
+  }
+  async function importGarminActivities() {
+    if (garmin.status !== GARMIN_STATUS.CONNECTED) return;
+    set({ status: GARMIN_STATUS.SYNCING, notice: null });
+    try {
+    } finally {
+      set({ status: GARMIN_STATUS.CONNECTED });
+    }
+  }
+
   // src/ride-activity-entry.mjs
   var needsAnalysis = (activity) => Boolean(activity) && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== "unavailable" && !(activity.summary.liftReferenceStatus === "outside_known_regions" && resortOf(activity)) && !activity.segments.some((segment) => segment.type === "LIFT" && !segment.liftId));
   async function analyzeLocally(activity) {
@@ -24366,15 +24394,15 @@
         <div><span>${LS("\uB77C\uC774\uB529 \uD69F\uC218")}</span><b>${val(stats2.rideCount, "\uD68C")}</b></div>
       </div>
     </section>
-    <section class="mr-card mr-pad mr-import-banner">
-      <div class="mr-banner-text"><div class="mr-icon-box">${icon2("upload_file")}</div>
-        <div><h3>${L("\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30")}</h3><p>${L("FIT \xB7 TCX \xB7 GPX \uD30C\uC77C\uC744 \uBD88\uB7EC\uC640 RIDE ON \uAE30\uB85D\uACFC \uB3D9\uC77C\uD558\uAC8C \uBD84\uC11D\uD569\uB2C8\uB2E4.")}</p></div></div>
+    <section class="mr-card mr-import-banner mr-import-slim">
+      <div class="mr-banner-text"><div><h3>${L("\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30")}</h3><p>${L("FIT \xB7 TCX \xB7 GPX \uC9C0\uC6D0")}</p></div></div>
       <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon2("add")}<span>${L("\uD30C\uC77C \uAC00\uC838\uC624\uAE30")}</span></button>
     </section>
+    ${garminCard()}
     ${!all.length ? `<section class="mr-card mr-empty">
       <div class="mr-empty-icon">${icon2("route")}</div>
       <h3>${L("\uC544\uC9C1 \uC800\uC7A5\uB41C \uB77C\uC774\uB529 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4")}</h3>
-      <p>${L("\uC2AC\uB85C\uD504\uC5D0\uC11C RIDE ON\uC73C\uB85C \uC9C1\uC811 \uAE30\uB85D\uD558\uAC70\uB098, GPS \uC6CC\uCE58\xB7\uD0C0 \uC571\uC758 FIT, TCX, GPX \uD30C\uC77C\uC744 \uAC00\uC838\uC640 \uC0C1\uC138 \uBD84\uC11D\uC744 \uC2DC\uC791\uD558\uC138\uC694.")}</p>
+      <p>${L("RIDE ON\uC73C\uB85C \uC9C1\uC811 \uAE30\uB85D\uD558\uAC70\uB098, \uC678\uBD80 GPS \uD30C\uC77C \uB610\uB294 Garmin \uC5F0\uB3D9\uC73C\uB85C \uAE30\uB85D\uC744 \uAC00\uC838\uC640 \uC0C1\uC138 \uBD84\uC11D\uC744 \uC2DC\uC791\uD558\uC138\uC694.")}</p>
       <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon2("upload_file")}<span>${L("\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30")}</span></button>
     </section>` : `<section class="mr-controls">
       <div class="mr-search-row">
@@ -24384,6 +24412,18 @@
     </section>
     <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join("") : `<p class="mr-none">${L("\uC870\uAC74\uC5D0 \uB9DE\uB294 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.")}</p>`}</section>`}
   </main>`;
+  }
+  var GARMIN_LOGO = "./images/garmin-connect.png";
+  function garminCard() {
+    const g = garminState();
+    const syncing = g.status === GARMIN_STATUS.SYNCING;
+    const connected = g.status === GARMIN_STATUS.CONNECTED;
+    const label = syncing ? "Garmin \uAE30\uB85D \uAC00\uC838\uC624\uB294 \uC911" : connected ? "Garmin \uAE30\uB85D \uAC00\uC838\uC624\uAE30" : "Garmin Connect \uC5F0\uACB0";
+    const action = syncing ? "" : connected ? "garmin-import" : "garmin-connect";
+    const logo = syncing ? icon2("progress_activity", "mr-spin") : `<img class="mr-garmin-logo" src="${GARMIN_LOGO}" alt="" width="24" height="24" decoding="async">${icon2("watch", "mr-garmin-fallback")}`;
+    return `<button type="button" class="mr-card mr-garmin-btn is-${esc(g.status)}"${action ? ` data-action="${action}"` : ' disabled aria-busy="true"'}>
+      ${logo}<span>${L(label)}</span></button>
+    ${g.notice ? `<p class="mr-garmin-notice" role="status" aria-live="polite">${icon2("info")}<span>${L(g.notice)}</span></p>` : ""}`;
   }
   function importView() {
     const p = state.pending;
@@ -25234,6 +25274,9 @@
   }
   var searchTimer = 0;
   function bind() {
+    screen.addEventListener("error", (event) => {
+      if (event.target.matches?.(".mr-garmin-logo")) event.target.closest(".mr-garmin-btn")?.classList.add("no-logo");
+    }, true);
     screen.addEventListener("click", (event) => {
       if (event.target.matches?.(".mr-modal[data-backdrop]")) {
         if (event.target.dataset.modal === "delete") closeDeleteConfirm();
@@ -25246,6 +25289,8 @@
       if (action === "close") close();
       else if (action === "back") handleBack();
       else if (action === "open-import") go("import", { pending: null });
+      else if (action === "garmin-connect") void connectGarmin();
+      else if (action === "garmin-import") void importGarminActivities();
       else if (action === "open-detail") go("detail", { detailId: id, pending: null });
       else if (action === "open-run") openRun(Number(el.dataset.run));
       else if (action === "open-gps") openGps();
@@ -25350,6 +25395,9 @@
     if (!screen) return;
     bind();
     void refreshEntry();
+    onGarminChange(() => {
+      if (screen && !screen.hidden && state.view === "list") void render({ focus: false });
+    });
     window.addEventListener("powderline:languagechange", () => {
       if (screen && !screen.hidden) void render({ focus: false });
       else void refreshEntry();

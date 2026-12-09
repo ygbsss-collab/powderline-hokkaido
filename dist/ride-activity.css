@@ -325,6 +325,26 @@
 .mr-banner-text h3 { font-size: 13px; line-height: 18px; }
 .mr-banner-text p { font-size: 11px; line-height: 15px; }
 .mr-import-banner .mr-btn { padding: 8px 10px; }
+/* 외부 GPS card, slim: no icon box, one-line hint, tight padding */
+.mr-import-slim { gap: 8px; padding: 6px 8px 6px 12px; }
+.mr-import-slim .mr-banner-text h3 { font-size: 13px; line-height: 17px; }
+.mr-import-slim .mr-banner-text p { font-size: 11px; line-height: 14px; }
+.mr-import-slim .mr-btn { min-height: 32px; padding: 6px 8px; gap: 2px; white-space: nowrap; }
+.mr-import-slim .mr-btn .material-symbols-outlined { font-size: 18px; }
+/* Garmin Connect: the whole card is one button, logo + label centred */
+.mr-garmin-btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 40px; padding: 6px 12px;
+  color: var(--mr-on); font: 600 15px/20px var(--mr-body); cursor: pointer; transition: background-color 120ms ease-out; }
+.mr-garmin-btn:hover:not(:disabled) { background: var(--mr-c-high); }
+.mr-garmin-btn:focus-visible { outline: 2px solid var(--mr-cyan); outline-offset: 2px; }
+.mr-screen .mr-garmin-btn:disabled { opacity: .7; cursor: default; }
+.mr-garmin-logo { width: 24px; height: 24px; flex-shrink: 0; border-radius: 6px; object-fit: cover; }
+.mr-garmin-fallback { display: none; color: var(--mr-cyan); font-size: 20px; }
+.mr-garmin-btn.no-logo .mr-garmin-logo { display: none; }
+.mr-garmin-btn.no-logo .mr-garmin-fallback { display: inline-block; }
+.mr-garmin-btn .mr-spin { color: var(--mr-cyan); }
+.mr-garmin-notice { display: flex; align-items: flex-start; gap: 6px; margin: -4px 0 0; padding: 6px 10px; border-radius: var(--mr-r-sm);
+  background: var(--mr-c-high); color: var(--mr-on-var); font-size: 11px; line-height: 16px; }
+.mr-garmin-notice .material-symbols-outlined { font-size: 16px; color: var(--mr-cyan); }
 .mr-search input { padding: 7px 10px 7px 34px; font-size: 13px; line-height: 20px; border-radius: var(--mr-r-sm); min-height: 36px; }
 .mr-search .material-symbols-outlined { left: 10px; }
 .mr-tool { min-height: 36px; padding: 6px 10px; border-radius: var(--mr-r-sm); }

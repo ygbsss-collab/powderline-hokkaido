@@ -7,6 +7,7 @@ import {saveRideOnRecording} from '../dist/ride-on-activity.mjs';
 import {analyzeAndSaveRideActivity, analyzeRideActivity, loadLiftReference, RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs';
 import * as V from '../dist/ride-activity-view.mjs';
 import * as RideMap from './ride-activity-map.mjs';
+import {garminState, onGarminChange, connectGarmin, importGarminActivities, GARMIN_STATUS} from './ride-garmin.mjs';
 
 // ---- ①~④ pipeline (unchanged behaviour) ----
 // Analyse again for a new analysis version, when lift data was unavailable, or when a record that matched no map region
@@ -204,15 +205,15 @@ function listView(all) {
         <div><span>${LS('라이딩 횟수')}</span><b>${val(stats.rideCount, '회')}</b></div>
       </div>
     </section>
-    <section class="mr-card mr-pad mr-import-banner">
-      <div class="mr-banner-text"><div class="mr-icon-box">${icon('upload_file')}</div>
-        <div><h3>${L('외부 GPS 기록 가져오기')}</h3><p>${L('FIT · TCX · GPX 파일을 불러와 RIDE ON 기록과 동일하게 분석합니다.')}</p></div></div>
+    <section class="mr-card mr-import-banner mr-import-slim">
+      <div class="mr-banner-text"><div><h3>${L('외부 GPS 기록 가져오기')}</h3><p>${L('FIT · TCX · GPX 지원')}</p></div></div>
       <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon('add')}<span>${L('파일 가져오기')}</span></button>
     </section>
+    ${garminCard()}
     ${!all.length ? `<section class="mr-card mr-empty">
       <div class="mr-empty-icon">${icon('route')}</div>
       <h3>${L('아직 저장된 라이딩 기록이 없습니다')}</h3>
-      <p>${L('슬로프에서 RIDE ON으로 직접 기록하거나, GPS 워치·타 앱의 FIT, TCX, GPX 파일을 가져와 상세 분석을 시작하세요.')}</p>
+      <p>${L('RIDE ON으로 직접 기록하거나, 외부 GPS 파일 또는 Garmin 연동으로 기록을 가져와 상세 분석을 시작하세요.')}</p>
       <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon('upload_file')}<span>${L('외부 GPS 기록 가져오기')}</span></button>
     </section>` : `<section class="mr-controls">
       <div class="mr-search-row">
@@ -222,6 +223,23 @@ function listView(all) {
     </section>
     <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join('') : `<p class="mr-none">${L('조건에 맞는 기록이 없습니다.')}</p>`}</section>`}
   </main>`;
+}
+
+// Garmin Connect: the whole card is one button (Garmin Connect app icon + label). State and actions live in ride-garmin.mjs.
+// 미연동 -> "Garmin Connect 연결" (connect handler; before API approval it only shows the 준비 중 notice).
+// 연동됨 / 동기화 중 are reached only by a real link: never shown as connected otherwise.
+const GARMIN_LOGO = './images/garmin-connect.png';
+function garminCard() {
+  const g = garminState();
+  const syncing = g.status === GARMIN_STATUS.SYNCING;
+  const connected = g.status === GARMIN_STATUS.CONNECTED;
+  const label = syncing ? 'Garmin 기록 가져오는 중' : connected ? 'Garmin 기록 가져오기' : 'Garmin Connect 연결';
+  const action = syncing ? '' : connected ? 'garmin-import' : 'garmin-connect';
+  const logo = syncing ? icon('progress_activity', 'mr-spin')
+    : `<img class="mr-garmin-logo" src="${GARMIN_LOGO}" alt="" width="24" height="24" decoding="async">${icon('watch', 'mr-garmin-fallback')}`;
+  return `<button type="button" class="mr-card mr-garmin-btn is-${esc(g.status)}"${action ? ` data-action="${action}"` : ' disabled aria-busy="true"'}>
+      ${logo}<span>${L(label)}</span></button>
+    ${g.notice ? `<p class="mr-garmin-notice" role="status" aria-live="polite">${icon('info')}<span>${L(g.notice)}</span></p>` : ''}`;
 }
 
 // ---- 10. import ----
@@ -1043,6 +1061,8 @@ function messageFor(error) {
 
 let searchTimer = 0;
 function bind() {
+  // Garmin Connect logo missing / failed -> the watch icon beside it takes its place.
+  screen.addEventListener('error', event => { if (event.target.matches?.('.mr-garmin-logo')) event.target.closest('.mr-garmin-btn')?.classList.add('no-logo'); }, true);
   screen.addEventListener('click', event => {
     if (event.target.matches?.('.mr-modal[data-backdrop]')) { if (event.target.dataset.modal === 'delete') closeDeleteConfirm(); else if (!closeRun()) closeGps(); return; }
     const el = event.target.closest('[data-action]');
@@ -1051,6 +1071,8 @@ function bind() {
     if (action === 'close') close();
     else if (action === 'back') handleBack();
     else if (action === 'open-import') go('import', {pending: null});
+    else if (action === 'garmin-connect') void connectGarmin();
+    else if (action === 'garmin-import') void importGarminActivities();
     else if (action === 'open-detail') go('detail', {detailId: id, pending: null});
     else if (action === 'open-run') openRun(Number(el.dataset.run));
     else if (action === 'open-gps') openGps();
@@ -1130,6 +1152,7 @@ function initialize() {
   bind();
   void refreshEntry();
   // Language switch (i18n.js): draw the open screen / the account entry again in the new language (data unchanged).
+  onGarminChange(() => { if (screen && !screen.hidden && state.view === 'list') void render({focus: false}); });
   window.addEventListener('powderline:languagechange', () => { if (screen && !screen.hidden) void render({focus: false}); else void refreshEntry(); });
   // The app switched to another screen (tab, deep link, notification): leave MY RIDE.
   new MutationObserver(() => { if (document.body.dataset.mobileView !== state.openedView) close(); })

@@ -1347,5 +1347,20 @@ window.PowderlineI18n?.addPhrases('en', {
  "{0} 지도를 불러오지 못했습니다. {1} 지도를 유지합니다.": "Could not load the {0} map. Keeping the {1} map.",
  "지도 종류 전환 ({0} → {1} → {2})": "Switch map type ({0} → {1} → {2})",
  "지형도": "Topo",
- "윈터": "WINTER"
+ "윈터": "WINTER",
+ "Garmin Connect 연동": "Garmin Connect",
+ "Garmin 계정을 연결하면 스키/스노보드 활동 기록을 불러와 MY RIDE에서 분석할 수 있습니다.": "Connect your Garmin account to import skiing and snowboarding activities into MY RIDE.",
+ "Garmin 연동하기": "Connect Garmin",
+ "Garmin Connect 연결됨": "Garmin Connected",
+ "새 활동을 가져와 MY RIDE에 저장할 수 있습니다.": "Import new activities and save them to MY RIDE.",
+ "가져오기": "Import activities",
+ "연결 해제": "Disconnect",
+ "Garmin 기록 가져오는 중": "Syncing Garmin activities",
+ "최근 활동을 확인하고 있습니다.": "Checking your recent activities",
+ "가져오는 중": "Syncing…",
+ "Garmin 연동은 준비 중입니다. 지금은 FIT 파일을 내보내 \"외부 GPS 기록 가져오기\"로 불러올 수 있습니다.": "Garmin Connect is coming soon. For now, export a FIT file and add it with \"Import External GPS Records\".",
+ "RIDE ON으로 직접 기록하거나, 외부 GPS 파일 또는 Garmin 연동으로 기록을 가져와 상세 분석을 시작하세요.": "Record with RIDE ON, or import a GPS file or your Garmin activities to start detailed analysis.",
+ "FIT · TCX · GPX 지원": "FIT · TCX · GPX supported",
+ "Garmin Connect 연결": "Connect Garmin",
+ "Garmin 기록 가져오기": "Import Garmin activities"
 });
