@@ -4715,6 +4715,8 @@ select {
   .gps-recording-finish-dialog #gpsRecordingFinishSummary { margin-bottom: 12px; }
   .gps-recording-finish-actions { display: grid; grid-template-columns: 1fr 1.25fr; gap: 8px; }
   .gps-recording-finish-actions button { width: 100%; min-height: 44px; }
+  #rideEndText { margin-bottom: 12px; }
+  .ride-end-error { margin: -4px 0 12px; color: #fca5a5; font-size: 13px; line-height: 1.45; }
   .ride-topbar { z-index: 30; }
   .ride-course-card { position: absolute; top: calc(52px + env(safe-area-inset-top)); left: 12px; right: 12px; height: 58px; padding: 8px 12px; gap: 10px; z-index: 30; pointer-events: auto; }
   .ride-course-card > div { display: flex; flex-direction: column; min-width: 0; }

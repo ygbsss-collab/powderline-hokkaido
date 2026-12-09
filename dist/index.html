@@ -1216,6 +1216,18 @@
         </form>
       </div>
     </div>
+    <!-- RIDE ON 라이딩 종료: same popup in the Android app and the PWA (style = the 경로 기록 finish modal). -->
+    <div id="rideEndModal" class="modal-backdrop gps-recording-finish-modal" hidden>
+      <div class="modal-dialog gps-recording-finish-dialog" role="dialog" aria-modal="true" aria-labelledby="rideEndTitle" aria-describedby="rideEndText">
+        <h3 id="rideEndTitle">라이딩 종료</h3>
+        <p id="rideEndText">라이딩 기록을 저장하시겠습니까?</p>
+        <p id="rideEndError" class="ride-end-error" role="alert" hidden></p>
+        <div class="modal-actions gps-recording-finish-actions">
+          <button id="rideEndContinueBtn" type="button" class="ghost">계속 라이딩</button>
+          <button id="rideEndSaveBtn" type="button" class="primary">저장</button>
+        </div>
+      </div>
+    </div>
     <div id="favoritesModal" class="fav-modal" hidden>
       <section class="fav-dialog" role="dialog" aria-modal="true" aria-labelledby="favoritesTitle">
         <header class="fav-head"><h1 id="favoritesTitle">즐겨찾기</h1><button id="favoritesCloseBtn" type="button" class="fav-close" aria-label="닫기"><span class="material-symbols-outlined" aria-hidden="true">close</span></button></header>

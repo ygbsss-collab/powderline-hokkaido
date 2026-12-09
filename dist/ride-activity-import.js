@@ -25135,10 +25135,11 @@
       if (screen && !screen.hidden && (state.view === "list" || state.detailId === activity.id)) void render({ focus: false });
     });
   }
-  function open(origin) {
+  function open(origin, detailId = null) {
     if (!screen) return;
     state.returnFocus = origin || document.activeElement;
-    state.view = "list";
+    state.view = detailId ? "detail" : "list";
+    if (detailId) Object.assign(state, { detailId, pending: null });
     state.openedView = document.body.dataset.mobileView;
     screen.hidden = false;
     document.body.classList.add("my-ride-open");
@@ -25428,6 +25429,12 @@
       close,
       handleBack,
       isOpen: () => Boolean(screen && !screen.hidden),
+      openDetail: (id) => {
+        if (!screen || !id) return false;
+        if (!screen.hidden) go("detail", { detailId: id, pending: null });
+        else open(null, id);
+        return true;
+      },
       mapStats: stats
     });
   }

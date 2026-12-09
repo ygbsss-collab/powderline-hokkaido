@@ -1362,5 +1362,10 @@ window.PowderlineI18n?.addPhrases('en', {
  "RIDE ON으로 직접 기록하거나, 외부 GPS 파일 또는 Garmin 연동으로 기록을 가져와 상세 분석을 시작하세요.": "Record with RIDE ON, or import a GPS file or your Garmin activities to start detailed analysis.",
  "FIT · TCX · GPX 지원": "FIT · TCX · GPX supported",
  "Garmin Connect 연결": "Connect Garmin",
- "Garmin 기록 가져오기": "Import Garmin activities"
+ "Garmin 기록 가져오기": "Import Garmin activities",
+ "라이딩 기록을 저장하시겠습니까?": "Save this ride?",
+ "계속 라이딩": "Keep riding",
+ "라이딩 기록을 저장했습니다.": "Ride saved.",
+ "라이딩을 종료했습니다. 저장할 GPS 기록이 없습니다.": "Ride ended. There was no GPS recording to save.",
+ "저장하지 못했습니다. 기록은 이 기기에 그대로 보관되어 있습니다. 다시 시도해 주세요.": "Could not save. Your recording is still kept on this device. Please try again."
 });

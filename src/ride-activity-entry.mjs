@@ -924,10 +924,12 @@ function queueAnalysis(activity) {
   });
 }
 
-function open(origin) {
+// detailId: open straight on that record's details (RIDE ON 라이딩 종료 -> 저장); back still goes detail -> list -> close.
+function open(origin, detailId = null) {
   if (!screen) return;
   state.returnFocus = origin || document.activeElement;
-  state.view = 'list';
+  state.view = detailId ? 'detail' : 'list';
+  if (detailId) Object.assign(state, {detailId, pending: null});
   state.openedView = document.body.dataset.mobileView;
   screen.hidden = false;
   document.body.classList.add('my-ride-open');
@@ -1162,6 +1164,7 @@ function initialize() {
 if (typeof window !== 'undefined') {
   window.PowderlineRideActivity = Object.freeze({saveRideOnRecording: saveAndAnalyzeRideOn});
   window.PowderlineMyRide = Object.freeze({open, close, handleBack, isOpen: () => Boolean(screen && !screen.hidden),
+    openDetail: id => { if (!screen || !id) return false; if (!screen.hidden) go('detail', {detailId: id, pending: null}); else open(null, id); return true; },
     mapStats: RideMap.stats}); // diagnostics: the one shared map (instances / creations / shown lines)
 }
 if (typeof document !== 'undefined') {
