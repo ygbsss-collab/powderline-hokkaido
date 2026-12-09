@@ -127,16 +127,18 @@ function overlays(ctx) {
   const top = ctx.createLinearGradient(0, 0, 0, 410);
   top.addColorStop(0, 'rgba(6, 14, 26, 0.68)'); top.addColorStop(0.65, 'rgba(6, 14, 26, 0.18)'); top.addColorStop(1, 'rgba(6, 14, 26, 0)');
   ctx.fillStyle = top; ctx.fillRect(0, 0, CARD_W, 410);
-  const bottom = ctx.createLinearGradient(0, 1160, 0, CARD_H);
-  bottom.addColorStop(0, 'rgba(6, 14, 26, 0)'); bottom.addColorStop(0.3, 'rgba(6, 14, 26, 0.65)'); bottom.addColorStop(0.65, 'rgba(6, 14, 26, 0.86)'); bottom.addColorStop(1, 'rgba(6, 14, 26, 0.92)');
-  ctx.fillStyle = bottom; ctx.fillRect(0, 1160, CARD_W, CARD_H - 1160);
+  // bottom: clear above the stats (photo stays visible), dark behind the stats and panels
+  const bottom = ctx.createLinearGradient(0, 1080, 0, CARD_H);
+  bottom.addColorStop(0, 'rgba(6, 14, 26, 0)'); bottom.addColorStop(0.22, 'rgba(6, 14, 26, 0.62)'); bottom.addColorStop(0.5, 'rgba(6, 14, 26, 0.84)'); bottom.addColorStop(1, 'rgba(6, 14, 26, 0.92)');
+  ctx.fillStyle = bottom; ctx.fillRect(0, 1080, CARD_W, CARD_H - 1080);
 }
+// low ridge strip under the panels only (peaks below FOOTER_TOP, never into the data area)
 function footerMountains(ctx) {
   ctx.save();
   ctx.globalAlpha = 0.9;
   const rand = seeded('powderline-footer');
-  ridge(ctx, rand, 1880, 110, 46, 'rgba(30, 58, 86, 0.75)', true);
-  ridge(ctx, rand, 1910, 70, 34, 'rgba(10, 20, 34, 0.95)', false);
+  ridge(ctx, rand, CARD_H, 44, 46, 'rgba(30, 58, 86, 0.75)', true);
+  ridge(ctx, rand, CARD_H, 24, 34, 'rgba(10, 20, 34, 0.95)', false);
   ctx.restore();
 }
 
@@ -168,10 +170,10 @@ function drawTrack(ctx, box, activity, bearing) {
   ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   ctx.beginPath();
   sampled.forEach((p, i) => { const [x, y] = toScreen(p); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.27)'; ctx.lineWidth = 12; ctx.shadowColor = CYAN; ctx.shadowBlur = 15; ctx.stroke();
-  ctx.shadowBlur = 0; ctx.strokeStyle = CYAN; ctx.lineWidth = 3.5; ctx.stroke();
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.27)'; ctx.lineWidth = 16; ctx.shadowColor = CYAN; ctx.shadowBlur = 18; ctx.stroke();
+  ctx.shadowBlur = 0; ctx.strokeStyle = CYAN; ctx.lineWidth = 5; ctx.stroke();
   if (high && low) {
-    const marker = (p, fill) => { const [x, y] = toScreen(p); ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#0B1626'; ctx.stroke(); };
+    const marker = (p, fill) => { const [x, y] = toScreen(p); ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#0B1626'; ctx.stroke(); };
     marker(low, 'rgba(248, 250, 252, 0.85)');
     if (high !== low) marker(high, CYAN);
   }
@@ -217,7 +219,7 @@ function drawProfile(ctx, box, series, timeline) {
   ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   ctx.beginPath();
   points.forEach((q, i) => (i ? ctx.lineTo(X(q.x), Y(q.y)) : ctx.moveTo(X(q.x), Y(q.y))));
-  ctx.strokeStyle = CYAN; ctx.lineWidth = 3.5; ctx.stroke();
+  ctx.strokeStyle = CYAN; ctx.lineWidth = 5; ctx.stroke();
   ctx.restore();
   return true;
 }
@@ -234,41 +236,58 @@ export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !==
   if (photo) photoBackground(ctx, photo); else defaultBackground(ctx, a.id);
   overlays(ctx);
 
-  // top: logo, edited title, date and region
-  if (logo) { const h = 54, w = logo.width / logo.height * h; ctx.drawImage(logo, PAD, 58, w, h); }
-  else { ctx.font = font(40, 700, 'italic'); ctx.fillStyle = INK; ctx.fillText('POWDERLINE', PAD, 100); }
+  // top: title where the logo was (left), logo top-right; then date + region, memo
+  const TOP = 56;
+  const LOGO_H = 88;
+  let logoW;
+  if (logo) { logoW = logo.width / logo.height * LOGO_H; ctx.drawImage(logo, CARD_W - PAD - logoW, TOP, logoW, LOGO_H); }
+  else { ctx.font = font(60, 700, 'italic'); logoW = ctx.measureText('POWDERLINE').width; ctx.fillStyle = INK; ctx.fillText('POWDERLINE', CARD_W - PAD - logoW, TOP + 68); }
   ctx.font = font(54, 700);
-  const titleLines = wrap(ctx, data.title, CARD_W - PAD * 2, 2);
+  const titleLines = wrap(ctx, data.title, CARD_W - PAD * 2 - logoW - 32, 2); // never runs under the logo
+  const titleY = TOP + 44;
   ctx.fillStyle = INK; ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'; ctx.shadowBlur = 12;
-  titleLines.forEach((line, i) => ctx.fillText(line, PAD, 184 + i * 62));
+  titleLines.forEach((line, i) => ctx.fillText(line, PAD, titleY + i * 62));
   ctx.shadowBlur = 0;
   const date = tr(V.dateLabel(a, {weekday: true}));
-  const dateY = 184 + (titleLines.length - 1) * 62 + 40;
-  ctx.font = font(26, 500); ctx.fillStyle = INK; ctx.fillText(date, PAD, dateY);
+  const dateY = titleY + (titleLines.length - 1) * 62 + 52;
+  ctx.font = font(32, 500); ctx.fillStyle = INK; ctx.fillText(date, PAD, dateY);
   if (resort?.name) {
-    const pinX = PAD + ctx.measureText(date).width + 20;
-    icon(ctx, 'location_on', pinX, dateY - 9, 27, CYAN);
-    ctx.font = font(26, 500); ctx.fillStyle = INK;
-    ctx.fillText(ellipsize(ctx, tr(resort.name), CARD_W - PAD - pinX - 38), pinX + 35, dateY);
+    const pinX = PAD + ctx.measureText(date).width + 22;
+    icon(ctx, 'location_on', pinX, dateY - 11, 33, CYAN);
+    ctx.font = font(32, 500); ctx.fillStyle = INK;
+    const right = dateY - 36 < TOP + LOGO_H ? CARD_W - PAD - logoW - 32 : CARD_W - PAD; // beside the logo: stop before it
+    ctx.fillText(ellipsize(ctx, tr(resort.name), right - pinX - 44), pinX + 41, dateY);
   }
   if (data.memo?.trim()) {
-    ctx.font = font(26, 400);
+    // memo in blue quotes: “ hangs left of every line, ” follows the last line
+    ctx.font = font(32, 400);
+    const open = '“', close = '”';
+    const qo = ctx.measureText(open).width + 6, qc = ctx.measureText(close).width + 6;
+    const lines = wrap(ctx, data.memo.trim(), CARD_W - PAD * 2 - qo - qc, 2);
+    const memoY = dateY + 50;
+    ctx.fillStyle = CYAN; ctx.fillText(open, PAD, memoY);
     ctx.fillStyle = MUTED;
-    wrap(ctx, data.memo.trim(), CARD_W - PAD * 2, 2)
-      .forEach((line, i) => ctx.fillText(line, PAD, dateY + 42 + i * 34));
+    lines.forEach((line, i) => ctx.fillText(line, PAD + qo, memoY + i * 42));
+    const last = lines.length - 1;
+    ctx.fillStyle = CYAN; ctx.fillText(close, PAD + qo + ctx.measureText(lines[last]).width + 6, memoY + last * 42);
   }
 
-  // middle: stats
-  const panelH = 215, footerTop = 1840;
-  const panelY = footerTop - 18 - panelH;
-  const row2Y = panelY - 16 - 92, row1Y = row2Y - 20 - 108;
+  // middle: stats (bottom logo removed: that height goes to the stats and panels)
+  const ROW1_H = 134, ROW2_H = 112;
+  const panelH = 300, panelBottom = 1862; // ridge strip below stays under ~1876
+  const panelY = panelBottom - panelH;
+  const row2Y = panelY - 20 - ROW2_H, row1Y = row2Y - 24 - ROW1_H;
+  // sizes: icon, label, value (number; unit = 0.46 x), label baseline, icon centre, value baseline (from the row top)
+  const BIG = {icon: 48, label: 28, value: 66, labelY: 38, iconY: 66, valueY: 108};
+  const SMALL = {icon: 40, label: 25, value: 50, labelY: 33, iconY: 58, valueY: 90};
   const stat = (x, w, top, iconName, label, value, unit, opts = {}) => {
     label = trIn('card', label); unit = unit ? trIn('unit', unit) : unit; if (opts.note) opts = {...opts, note: tr(opts.note)};
-    const iconSize = opts.small ? 32 : 38;
-    icon(ctx, iconName, x, top + (opts.small ? 46 : 52), iconSize, INK);
+    const S = opts.small ? SMALL : BIG;
+    const iconSize = S.icon;
+    icon(ctx, iconName, x, top + S.iconY, iconSize, INK);
     const tx = x + iconSize + 8;
-    ctx.font = font(opts.small ? 20 : 22, 400); ctx.fillStyle = MUTED; ctx.fillText(label, tx, top + (opts.small ? 28 : 32));
-    const vy = top + (opts.small ? 69 : 82);
+    ctx.font = font(S.label, 400); ctx.fillStyle = MUTED; ctx.fillText(ellipsize(ctx, label, x + w - tx - 8), tx, top + S.labelY);
+    const vy = top + S.valueY;
     const parts = Array.isArray(value) ? value : [[value ?? '—', value == null ? '' : unit]];
     // one size for the whole value (number + unit) that fits this cell: numbers are never cut or run into the next cell
     const room = x + w - tx - 8;
@@ -277,7 +296,7 @@ export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !==
       if (u) { ctx.font = font(Math.round(size * 0.46), 400, 'italic'); wv += ctx.measureText(u).width + 12; }
       return sum + wv;
     }, 0);
-    let size = opts.small ? 38 : 52;
+    let size = S.value;
     while (size > 22 && widthAt(size) > room) size -= 2;
     let vx = tx;
     for (const [v, u] of parts) {
@@ -285,22 +304,22 @@ export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !==
       ctx.fillText(String(v), vx, vy); vx += ctx.measureText(String(v)).width + 8;
       if (u) { ctx.font = font(Math.round(size * 0.46), 400, 'italic'); ctx.fillStyle = INK; ctx.fillText(u, vx, vy); vx += ctx.measureText(u).width + 12; }
     }
-    if (opts.note) { ctx.font = font(16, 600); ctx.fillStyle = '#F59E0B'; ctx.fillText(opts.note, tx, vy + 21); }
+    if (opts.note) { ctx.font = font(19, 600); ctx.fillStyle = '#F59E0B'; ctx.fillText(ellipsize(ctx, opts.note, x + w - tx - 8), tx, vy + 24); }
   };
   const colW = (CARD_W - PAD * 2) / 3;
   stat(PAD, colW, row1Y, 'conversion_path', '활주 거리', V.km(s.runDistanceM), 'km', {color: CYAN});
   stat(PAD + colW, colW, row1Y, 'speed', '최고 속도', V.kmh(s.maxSpeedMps), 'km/h');
   stat(PAD + colW * 2, colW, row1Y, 'landscape', '최고 고도', V.whole(s.highestElevationM), 'm');
   ctx.strokeStyle = LINE; ctx.lineWidth = 2;
-  for (const i of [1, 2]) { ctx.beginPath(); ctx.moveTo(PAD + colW * i - 9, row1Y + 16); ctx.lineTo(PAD + colW * i - 9, row1Y + 96); ctx.stroke(); }
-  ctx.beginPath(); ctx.moveTo(PAD, row2Y - 10); ctx.lineTo(CARD_W - PAD, row2Y - 10); ctx.stroke();
+  for (const i of [1, 2]) { ctx.beginPath(); ctx.moveTo(PAD + colW * i - 9, row1Y + 18); ctx.lineTo(PAD + colW * i - 9, row1Y + ROW1_H - 10); ctx.stroke(); }
+  ctx.beginPath(); ctx.moveTo(PAD, row2Y - 12); ctx.lineTo(CARD_W - PAD, row2Y - 12); ctx.stroke();
   const col4 = (CARD_W - PAD * 2) / 4;
   stat(PAD, col4, row2Y, 'downhill_skiing', '라이딩', n0(s.rideCount), '회', {small: true});
   stat(PAD + col4, col4, row2Y, 'gondola_lift', '리프트', n0(s.liftCount), '회', {small: true, note: s.liftCountEstimated ? `추정 ${s.liftCountEstimated}회 포함` : ''});
   stat(PAD + col4 * 2, col4, row2Y, 'hiking', '하이크업', hm(s.ascentDurationMs), '', {small: true});
   stat(PAD + col4 * 3, col4, row2Y, 'schedule', '총 시간', hm(s.totalElapsedMs), '', {small: true});
-  for (const i of [1, 2, 3]) { ctx.beginPath(); ctx.moveTo(PAD + col4 * i - 8, row2Y + 10); ctx.lineTo(PAD + col4 * i - 8, row2Y + 82); ctx.stroke(); }
-  ctx.beginPath(); ctx.moveTo(PAD, row2Y + 92); ctx.lineTo(CARD_W - PAD, row2Y + 92); ctx.stroke();
+  for (const i of [1, 2, 3]) { ctx.beginPath(); ctx.moveTo(PAD + col4 * i - 8, row2Y + 12); ctx.lineTo(PAD + col4 * i - 8, row2Y + ROW2_H - 10); ctx.stroke(); }
+  ctx.beginPath(); ctx.moveTo(PAD, row2Y + ROW2_H + 6); ctx.lineTo(CARD_W - PAD, row2Y + ROW2_H + 6); ctx.stroke();
 
   // bottom panels: GPS track + elevation profile
   const gap = 24, pw = (CARD_W - PAD * 2 + 40 - gap) / 2, px0 = PAD - 20;
@@ -309,28 +328,31 @@ export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !==
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)'; ctx.lineWidth = 1; ctx.stroke();
   }
   // panel titles: same place / size / colour in both panels; plots start below the title band (bottoms unchanged)
-  const TITLE_BAND = 60;
+  const TITLE_BAND = 72;
   const panelTitle = (text, x) => {
-    ctx.save(); ctx.font = font(24, 600); ctx.fillStyle = '#CBD5E1'; ctx.textBaseline = 'alphabetic';
+    ctx.save(); ctx.font = font(30, 600); ctx.fillStyle = '#CBD5E1'; ctx.textBaseline = 'alphabetic';
     if ('letterSpacing' in ctx) ctx.letterSpacing = '3px';
-    ctx.fillText(text, x + 24, panelY + 42); ctx.restore();
+    ctx.fillText(ellipsize(ctx, text, pw - 48), x + 24, panelY + 50); ctx.restore();
   };
   panelTitle('GPS ROUTE', px0);
   panelTitle('ELEVATION PROFILE', px0 + pw + gap);
-  const drewTrack = drawTrack(ctx, {x: px0 + 30, y: panelY + TITLE_BAND, w: pw - 60, h: panelH - TITLE_BAND - 22}, a, data.bearing);
-  if (!drewTrack) { ctx.font = font(19, 400); ctx.fillStyle = MUTED; ctx.fillText(tr('표시할 GPS 좌표가 없습니다'), px0 + 24, panelY + 110); }
+  const drewTrack = drawTrack(ctx, {x: px0 + 32, y: panelY + TITLE_BAND, w: pw - 64, h: panelH - TITLE_BAND - 28}, a, data.bearing);
+  if (!drewTrack) { ctx.font = font(23, 400); ctx.fillStyle = MUTED; ctx.fillText(tr('표시할 GPS 좌표가 없습니다'), px0 + 24, panelY + 140); }
   const qx = px0 + pw + gap;
-  const drewProfile = drawProfile(ctx, {x: qx + 24, y: panelY + TITLE_BAND, w: pw - 48, h: panelH - TITLE_BAND - 50}, data.series, data.timeline);
-  if (!drewProfile) { ctx.font = font(19, 400); ctx.fillStyle = MUTED; ctx.fillText(tr('고도 기록이 없습니다'), qx + 24, panelY + 110); }
+  const drewProfile = drawProfile(ctx, {x: qx + 24, y: panelY + TITLE_BAND, w: pw - 48, h: panelH - TITLE_BAND - 70}, data.series, data.timeline);
+  if (!drewProfile) { ctx.font = font(23, 400); ctx.fillStyle = MUTED; ctx.fillText(tr('고도 기록이 없습니다'), qx + 24, panelY + 140); }
   if (n0(s.totalAscentM) != null) {
-    ctx.font = font(18, 500); ctx.fillStyle = MUTED; ctx.fillText(tr('↗ 상승고도'), qx + 24, panelY + panelH - 20);
-    ctx.font = font(23, 700); ctx.fillStyle = CYAN; ctx.fillText(`${V.whole(s.totalAscentM)} m`, qx + 130, panelY + panelH - 20);
+    const ay = panelY + panelH - 24;
+    const label = tr('↗ 상승고도');
+    ctx.font = font(24, 500); ctx.fillStyle = MUTED; ctx.fillText(label, qx + 24, ay);
+    const vx = qx + 24 + ctx.measureText(label).width + 14;
+    ctx.font = font(32, 700, 'italic'); ctx.fillStyle = CYAN; const num = String(V.whole(s.totalAscentM)); ctx.fillText(num, vx, ay);
+    const ux = vx + ctx.measureText(num).width + 6;
+    ctx.font = font(18, 400, 'italic'); ctx.fillStyle = INK; ctx.fillText(trIn('unit', 'm'), ux, ay);
   }
 
-  // footer
+  // footer: low ridge strip only (no logo)
   footerMountains(ctx);
-  if (logo) { const h = 40, w = logo.width / logo.height * h; ctx.globalAlpha = 0.95; ctx.drawImage(logo, (CARD_W - w) / 2, footerTop + 26, w, h); ctx.globalAlpha = 1; }
-  else { ctx.font = font(30, 700); ctx.fillStyle = INK; ctx.textAlign = 'center'; ctx.fillText('P O W D E R L I N E', CARD_W / 2, footerTop + 60); ctx.textAlign = 'left'; }
   photo?.close?.(); logo?.close?.();
   return canvas;
 }

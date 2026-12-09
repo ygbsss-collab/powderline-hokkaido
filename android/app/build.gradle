@@ -36,7 +36,7 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
-    implementation 'com.mapbox.maps:android:11.9.0'
+    implementation 'com.mapbox.maps:android-ndk27:11.9.0'
     // PowderlineLocationService (FusedLocationProviderClient); same version as @capacitor-community/background-geolocation.
     implementation "com.google.android.gms:play-services-location:${rootProject.ext.has('playServicesLocationVersion') ? rootProject.ext.playServicesLocationVersion : '21.0.1'}"
     testImplementation "junit:junit:$junitVersion"
