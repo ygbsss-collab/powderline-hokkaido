@@ -399,6 +399,8 @@
   const OFFLINE_STALL_MS = 60000;
   const mobileCustomCourseRegions = (() => { try { const saved = JSON.parse(localStorage.getItem('powderline.courseRegions') || '[]'); return Array.isArray(saved) ? saved.filter(item => item && /^course-region-\d+$/.test(item.id) && typeof item.label === 'string' && Array.isArray(item.center) && item.center.length === 2 && item.center.every(Number.isFinite)) : [] } catch { return [] } })();
   const $ = s => document.querySelector(s);
+  // Shared i18n module (i18n.js): the ko/en pairs of this table also translate the same Korean text elsewhere.
+  window.PowderlineI18n?.addTable(I18N);
   function t(key, ...args) {
     const dict = I18N[state.lang] || I18N.ko;
     const val = dict[key];
@@ -648,6 +650,36 @@
   window.PowderlineAccount = Object.freeze({ userId: () => state.session?.user?.id || null });
   let backgroundGeolocationPlugin = null;
   let localNotificationsPlugin = null;
+  // Android APK: PowderlineLocationService is the one native GPS collector (party sharing uploads natively, My Riding
+  // recording gets the same 1 s fixes as before). Older APKs / PWA: null -> the previous plugin / web paths.
+  let powderlineLocationPlugin = null;
+  function getPowderlineLocationPlugin() {
+    if (powderlineLocationPlugin) return powderlineLocationPlugin;
+    const capacitor = window.Capacitor;
+    if (capacitor?.getPlatform?.() !== 'android' || !capacitor.isNativePlatform?.()) return null;
+    if (typeof capacitor.isPluginAvailable === 'function' && !capacitor.isPluginAvailable('PowderlineLocation')) return null;
+    powderlineLocationPlugin = capacitor.registerPlugin ? capacitor.registerPlugin('PowderlineLocation') : capacitor.Plugins?.PowderlineLocation || null;
+    return powderlineLocationPlugin;
+  }
+  // supabase-js session storage (localStorage) that first takes a token pair the native service refreshed in the
+  // background, so supabase-js never refreshes with an already rotated refresh token (which would end the session).
+  // Asks the service only while it shares, or once after start / return to the foreground.
+  let nativeAuthCheckPending = true;
+  const nativeAwareAuthStorage = {
+    async getItem(key) {
+      const plugin = key === SUPABASE_AUTH_STORAGE ? getPowderlineLocationPlugin() : null;
+      if (plugin && (nativeAuthCheckPending || partyGpsRuntime.nativeActive)) {
+        try {
+          const pair = await plugin.getAuthHandoff();
+          if (pair?.refreshToken) adoptNativeAuthPair(pair); else nativeAuthCheckPending = false;
+        } catch { nativeAuthCheckPending = false; }
+      }
+      return localStorage.getItem(key);
+    },
+    setItem(key, value) { localStorage.setItem(key, value); },
+    removeItem(key) { localStorage.removeItem(key); }
+  };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) nativeAuthCheckPending = true; });
   let gpsRecordingUiTimer = null;
   let gpsRecordingPersistTimer = null;
   let gpsRecordingLastPersistAt = 0;
@@ -2423,6 +2455,7 @@ geolocateControl.on('error', (e) => {
     state.lang = lang === 'en' ? 'en' : 'ko';
     localStorage.setItem('powderline.lang', state.lang);
     document.documentElement.lang = state.lang;
+    window.PowderlineI18n?.setLang(state.lang); // same language = no-op (no loop with the languagechange listener)
     $('#langKoBtn')?.classList.toggle('active', state.lang === 'ko');
     $('#langEnBtn')?.classList.toggle('active', state.lang === 'en');
     $('#langKoBtn')?.setAttribute('aria-pressed', String(state.lang === 'ko'));
@@ -2441,6 +2474,7 @@ geolocateControl.on('error', (e) => {
     if (!profile.samples.length) $('#profileMessage').textContent = t('profileEmptyMsg');
     applyPcEditorLabels();
     renderSaved();
+    try { syncMapStyleButtons(); } catch (_) { /* map controls not ready yet: synced when the map starts */ }
   }
 
   // PC web shows the GPX point-editing names; Android/mobile keep the original data-i18n labels.
@@ -2920,8 +2954,167 @@ const partyGpsRuntime = {
   lastSentAt: 0,
   lastSentFixTimestamp: 0,
   sending: false,
-  polling: false
+  polling: false,
+  nativeActive: false, // Android: the native service is sharing (no JS watch / send timer)
+  nativeFailed: false, // native start failed once: this party uses the web path
+  nativeEventsRegistered: false
 };
+
+// ---- Android: party sharing runs in the native foreground service (screen off / locked / home / other apps) ----
+// The WebView only shows the result (own marker from 'partyFix', last send from 'partySent') and keeps polling the
+// other members while it is open. Session tokens go to the service with the start; refreshed pairs flow both ways.
+function nativePartyLocation() {
+  return partyGpsRuntime.nativeFailed ? null : getPowderlineLocationPlugin();
+}
+
+async function startNativePartySharing(party = state.currentParty) {
+  const plugin = nativePartyLocation();
+  const client = supabaseClient;
+  const userId = state.session?.user?.id;
+  if (!plugin || !client || !userId || !party?.id) return false;
+  registerNativePartyLocationEvents();
+  let session = null;
+  try { session = (await client.auth.getSession())?.data?.session || null; } catch {}
+  if (!session?.refresh_token || session.user?.id !== userId) return false;
+  if (state.currentParty?.id !== party.id || !isMyPartyLocationSharingEnabled(party) || client !== supabaseClient) return false;
+  try {
+    await plugin.startPartySharing({
+      supabaseUrl: SUPABASE_URL,
+      anonKey: localStorage.getItem(SUPABASE_KEY_STORAGE) || DEFAULT_SUPABASE_CONFIG.publishableKey,
+      userId, partyId: party.id, partyName: party.name || '',
+      intervalSeconds: sanitizePartyGpsInterval(party.gps_interval_seconds),
+      accessToken: session.access_token, refreshToken: session.refresh_token, expiresAt: Number(session.expires_at) || 0
+    });
+    partyGpsRuntime.nativeActive = true;
+    return true;
+  } catch (error) {
+    console.warn('Native party location sharing unavailable:', error?.code || 'unknown');
+    partyGpsRuntime.nativeActive = false;
+    if (error?.code === 'NOT_AUTHORIZED') { toast('위치 권한이 있어야 파티 위치를 공유할 수 있습니다.'); return false; }
+    partyGpsRuntime.nativeFailed = true; // fall back to the web watch for this run
+    startPartyGpsWatcher();
+    return false;
+  }
+}
+
+function stopNativePartySharing({ clearAuth = false } = {}) {
+  const plugin = getPowderlineLocationPlugin();
+  partyGpsRuntime.nativeActive = false;
+  if (!plugin) return;
+  void plugin.stopPartySharing({ clearAuth }).catch(() => {});
+}
+
+function registerNativePartyLocationEvents() {
+  const plugin = getPowderlineLocationPlugin();
+  if (!plugin || partyGpsRuntime.nativeEventsRegistered) return;
+  partyGpsRuntime.nativeEventsRegistered = true;
+  void plugin.addListener('partyFix', handleNativePartyFix);
+  void plugin.addListener('partySent', event => {
+    if (event?.partyId !== state.currentParty?.id) return;
+    partyGpsRuntime.lastSentAt = Number(event.sentAt) || Date.now();
+    partyGpsRuntime.lastSentFixTimestamp = Number(event.fixTime) || 0;
+    partyGpsRuntime.powerSaveMode = Boolean(event.stationary);
+  });
+  void plugin.addListener('partySharingStopped', event => { void handleNativePartySharingStopped(event); });
+}
+
+// Own position from the native collector: marker / blue dot / my row only (the service already uploads it).
+function handleNativePartyFix(event) {
+  const party = state.currentParty;
+  const userId = state.session?.user?.id;
+  if (!party?.id || event?.partyId !== party.id || !userId) return;
+  const lat = Number(event.latitude), lng = Number(event.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  const measuredAt = Number(event.time) || Date.now();
+  const num = value => (value === null || value === undefined || !Number.isFinite(Number(value)) ? null : Number(value));
+  const coords = { latitude: lat, longitude: lng, accuracy: num(event.accuracy), heading: num(event.heading), speed: num(event.speed) };
+  const fix = { lat, lng, accuracy: coords.accuracy, heading: coords.heading, speed: coords.speed, timestamp: measuredAt,
+    updatedAt: new Date(Math.min(measuredAt, Date.now())).toISOString() };
+  partyGpsRuntime.lastFix = fix;
+  partyGpsRuntime.powerSaveMode = Boolean(event.stationary);
+  syncMyLocationBlueDotFromFix(coords, measuredAt);
+  if (!isMyPartyLocationSharingEnabled(party)) return;
+  applyLocalMemberFix(party, userId, fix, fix.updatedAt);
+  syncPartyMemberMapMarkers();
+  refreshVisiblePartyScreens();
+}
+
+// The service stopped by itself: notification button, server refusal, OS restriction, other account.
+async function handleNativePartySharingStopped(event) {
+  partyGpsRuntime.nativeActive = false;
+  const party = state.currentParty;
+  const userId = state.session?.user?.id;
+  const reason = event?.reason || '';
+  if (reason === 'os_restricted') { // not the user's choice: share again now that the app is open
+    if (party?.id === event?.partyId && isMyPartyLocationSharingEnabled(party) && !document.hidden) syncPartyGpsRuntimeForCurrentParty();
+    return;
+  }
+  if (reason === 'notification' && !event?.serverUpdated) void finishPendingSharingOff(event?.partyId);
+  if (!party?.id || party.id !== event?.partyId || !userId || reason === 'account_changed') return;
+  if (reason === 'notification' || reason === 'server_refused') {
+    party.myLocationSharingEnabled = false;
+    const myMember = getMyPartyMemberRecord(party);
+    if (myMember) myMember.locationSharingEnabled = false;
+    clearLocalMemberFix(party, userId, false);
+    syncPartyMemberMapMarkers();
+    schedulePartyGpsTimer();
+    refreshVisiblePartyScreens();
+    refreshCurrentPartyMemberLocations();
+    toast(reason === 'notification' ? '알림에서 내 위치 공유를 껐습니다.' : '서버에서 위치 공유가 중단되었습니다.');
+  }
+}
+
+// Sharing OFF from the notification could not reach the server: finish it with the app's own session.
+async function finishPendingSharingOff(partyId) {
+  const client = supabaseClient;
+  const plugin = getPowderlineLocationPlugin();
+  if (!partyId || !client || !state.session?.user) return;
+  try {
+    const { error } = await client.rpc('set_my_party_location_sharing', { p_party_id: partyId, p_enabled: false });
+    if (!error) await plugin?.clearPendingSharingOff?.({ partyId });
+  } catch {}
+}
+
+// supabase-js session <-> native service. Pushes JS refreshes while sharing; adopts a pair the service refreshed in
+// the background (written to the supabase-js storage key) so a rotated refresh token is never used twice.
+function pushNativePartyAuth(session) {
+  const plugin = getPowderlineLocationPlugin();
+  if (!plugin || !partyGpsRuntime.nativeActive || !session?.refresh_token || !session.user?.id) return;
+  void plugin.updateAuth({ userId: session.user.id, accessToken: session.access_token, refreshToken: session.refresh_token,
+    expiresAt: Number(session.expires_at) || 0 }).catch(() => {});
+}
+
+function adoptNativeAuthPair(pair) {
+  if (!pair?.refreshToken || !pair.accessToken || !pair.userId) return false;
+  let stored = null;
+  try { stored = JSON.parse(localStorage.getItem(SUPABASE_AUTH_STORAGE) || 'null'); } catch {}
+  if (!stored || typeof stored !== 'object' || !stored.refresh_token || stored.user?.id !== pair.userId) return false; // never for another account
+  if (stored.refresh_token !== pair.refreshToken) {
+    const expiresAt = Number(pair.expiresAt) || Number(stored.expires_at) || 0;
+    Object.assign(stored, { access_token: pair.accessToken, refresh_token: pair.refreshToken, expires_at: expiresAt,
+      expires_in: Math.max(0, expiresAt - Math.floor(Date.now() / 1000)) });
+    try { localStorage.setItem(SUPABASE_AUTH_STORAGE, JSON.stringify(stored)); } catch { return false; }
+    if (state.session?.user?.id === pair.userId) state.session = { ...state.session, access_token: pair.accessToken, refresh_token: pair.refreshToken, expires_at: expiresAt };
+  }
+  void getPowderlineLocationPlugin()?.ackAuthHandoff?.({ refreshToken: pair.refreshToken }).catch(() => {});
+  return true;
+}
+
+let nativeAuthListenerRegistered = false;
+async function adoptNativeAuthHandoff() {
+  const plugin = getPowderlineLocationPlugin();
+  if (!plugin) return;
+  if (!nativeAuthListenerRegistered) {
+    nativeAuthListenerRegistered = true;
+    void plugin.addListener('authRefreshed', pair => { adoptNativeAuthPair(pair); });
+  }
+  try { adoptNativeAuthPair(await plugin.getAuthHandoff()); } catch {}
+  try {
+    const nativeState = await plugin.getState();
+    if (nativeState?.active) { partyGpsRuntime.nativeActive = true; registerNativePartyLocationEvents(); }
+    if (nativeState?.pendingSharingOffPartyId) partyGpsRuntime.pendingSharingOffPartyId = nativeState.pendingSharingOffPartyId;
+  } catch {}
+}
 
 function normalizePartySosEvent(row) {
   if (!row?.id || !row?.party_id || !row?.requester_id) return null;
@@ -2945,7 +3138,7 @@ function getOwnActivePartySos() {
 function formatPartySosTime(value) {
   const time = value ? new Date(value) : null;
   return time && Number.isFinite(time.getTime())
-    ? time.toLocaleString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+    ? time.toLocaleString(window.PowderlineI18n?.locale() || 'ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
     : '시간 정보 없음';
 }
 
@@ -3893,8 +4086,10 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     authInitializationComplete=false;
     syncMobileAuthState();
   }
-  if (typeof stopPartyGpsRuntime === 'function') stopPartyGpsRuntime({ clearMarkers: true });
+  // A share running in the native service continues while the app (re)initialises; it stops on OFF / leave / logout.
+  if (typeof stopPartyGpsRuntime === 'function') stopPartyGpsRuntime({ clearMarkers: true, keepNative: true });
   if (typeof stopPartySosRuntime === 'function') stopPartySosRuntime({ clearMarkers: true });
+  await adoptNativeAuthHandoff();
   supabaseAuthSubscription?.unsubscribe();
   supabaseAuthSubscription=null;
   supabaseClient=null;
@@ -3921,7 +4116,8 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   }
 
   const client = window.supabase.createClient(SUPABASE_URL, key, {
-    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey: SUPABASE_AUTH_STORAGE }
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey: SUPABASE_AUTH_STORAGE,
+      storage: nativeAwareAuthStorage } // = localStorage, plus the native service's refreshed tokens (Android)
   });
   let verified;
   try {
@@ -3954,7 +4150,9 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (client !== supabaseClient) return;
     const previousUserId = state.session?.user?.id;
     state.session=nextSession||null;
+    if (nextSession && (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN')) pushNativePartyAuth(nextSession);
     if (!nextSession) {
+      stopNativePartySharing({ clearAuth: true }); // logout: no further sends for this account
       endRideOnSession(); // signed out (any logout path) ends the Ride On session
       stopPartySosRuntime({ clearMarkers: true });
       await stopGpsRecordingWatcher();
@@ -4305,7 +4503,9 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   // Online map style: one state (state.mapStyle = 'satellite' | 'topo' | 'winter') for PC / mobile web / Android WebView.
   // setStyle on the same map object; the existing style.load handler rebuilds terrain / ski / route layers.
   // Function (hoisted), not a const: the i18n pass can call syncMapStyleButtons before this line has run.
-  function mapStyleLabel(key) { return ({ satellite: '위성', topo: '지형도', winter: 'WINTER' })[key] || '위성'; }
+  // Map type names per UI language (top button, style menu, PC tooltip). Japanese later: add a 'ja' row.
+  const MAP_STYLE_LABELS = { ko: { satellite: '위성', topo: '지형도', winter: '윈터' }, en: { satellite: 'Satellite', topo: 'Topo', winter: 'WINTER' } };
+  function mapStyleLabel(key) { const labels = MAP_STYLE_LABELS[state.lang] || MAP_STYLE_LABELS.ko; return labels[key] || labels.satellite; }
   // state.mapStyle = the style actually shown (confirmed on style.load); mapStyleRequest = the one being loaded.
   let mapStyleRequest = null, mapStyleLoadTimer = null;
   function setMapStyle(style) {
@@ -4353,7 +4553,8 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       try { keepsPrevious = (map.getStyle()?.layers || []).length > 0; } catch { keepsPrevious = false; }
       if (!keepsPrevious && MAPBOX_STYLES[previous]) map.setStyle(MAPBOX_STYLES[previous]);
       syncMapStyleButtons();
-      toast(mapStyleLabel(style) + ' 지도를 불러오지 못했습니다. ' + mapStyleLabel(previous) + ' 지도를 유지합니다.');
+      toast(window.PowderlineI18n?.format ? window.PowderlineI18n.format('{0} 지도를 불러오지 못했습니다. {1} 지도를 유지합니다.', mapStyleLabel(style), mapStyleLabel(previous))
+        : mapStyleLabel(style) + ' 지도를 불러오지 못했습니다. ' + mapStyleLabel(previous) + ' 지도를 유지합니다.');
     };
     const onError = (e) => {
       if (e?.sourceId || e?.tile) return; // tile / source errors are not a style failure
@@ -4392,7 +4593,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       // PC web: the button cycles styles (no menu), so only the current name; elsewhere it opens the popover (▾).
       const pcWeb = document.body.dataset.pcWeb === 'true';
       pcBtn.textContent = pcWeb ? label : label + ' ▾';
-      if (pcWeb) pcBtn.title = '지도 종류 전환 (위성 → 지형도 → WINTER)';
+      if (pcWeb) pcBtn.title = (window.PowderlineI18n?.format || ((ko, ...v) => ko.replace(/\{(\d)\}/g, (_, i) => v[i])))('지도 종류 전환 ({0} → {1} → {2})', mapStyleLabel('satellite'), mapStyleLabel('topo'), mapStyleLabel('winter'));
       pcBtn.classList.add('active');
       if (pcWeb) pcBtn.removeAttribute('aria-haspopup'); else pcBtn.setAttribute('aria-haspopup', 'menu');
       pcBtn.setAttribute('aria-pressed', 'true');
@@ -4405,6 +4606,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (icon) icon.textContent = styleKey === 'topo' ? 'terrain' : styleKey === 'winter' ? 'ac_unit' : 'satellite_alt';
     const pop = document.getElementById('mapStylePopover');
     pop?.querySelectorAll('[data-map-style]').forEach(item => {
+      if (item.lastChild?.nodeType === 3) item.lastChild.data = mapStyleLabel(item.dataset.mapStyle); // menu names follow the language
       const on = item.dataset.mapStyle === styleKey;
       item.classList.toggle('is-current', on);
       item.setAttribute('aria-checked', String(on));
@@ -5731,9 +5933,9 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (backgroundGeolocationPlugin) return backgroundGeolocationPlugin;
     const capacitor = window.Capacitor;
     if (capacitor?.getPlatform?.() !== 'android') return null;
-    backgroundGeolocationPlugin = capacitor.registerPlugin
+    backgroundGeolocationPlugin = getPowderlineLocationPlugin() || (capacitor.registerPlugin
       ? capacitor.registerPlugin('BackgroundGeolocation')
-      : capacitor.Plugins?.BackgroundGeolocation || null;
+      : capacitor.Plugins?.BackgroundGeolocation || null);
     return backgroundGeolocationPlugin;
   }
 
@@ -7536,6 +7738,11 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
 
   $('#langKoBtn')?.addEventListener('click', () => setLanguage('ko'));
   $('#langEnBtn')?.addEventListener('click', () => setLanguage('en'));
+  // Mobile home toggle (i18n.js) -> the same path as the PC buttons.
+  window.addEventListener('powderline:languagechange', event => {
+    const lang = event.detail?.lang;
+    if (lang && lang !== state.lang) setLanguage(lang);
+  });
 
   $('#profileToggle').addEventListener('click', () => {
     const collapsed = $('#profilePanel').classList.toggle('collapsed');
@@ -11965,7 +12172,8 @@ function formatMyLocationSubtext(party = state.currentParty) {
   if (!fix) return `${modeLabel} · GPS 수신 대기 중`;
   const accText = formatPartyGpsAccuracy(fix.accuracy);
   const timeText = formatPartyGpsUpdatedAt(fix.updatedAt || fix.timestamp);
-  return timeText ? `${modeLabel} · ${accText} · ${timeText}` : `${modeLabel} · ${accText}`;
+  const webNote = getPowderlineLocationPlugin() ? '' : ' · 웹: 화면 OFF·다른 앱 사용 시 전송 중단';
+  return (timeText ? `${modeLabel} · ${accText} · ${timeText}` : `${modeLabel} · ${accText}`) + webNote;
 }
 
 function renderPartyMemberRowHtml(member, isJoinedView = false) {
@@ -11977,7 +12185,7 @@ function renderPartyMemberRowHtml(member, isJoinedView = false) {
     ? '온라인'
     : status === 'off'
       ? '위치 공유 꺼짐'
-      : (member?.updatedAt ? '오프라인 (지연)' : 'GPS 대기 중');
+      : (member?.updatedAt ? '오프라인 (통신 끊김)' : 'GPS 대기 중');
   const statusClass = status === 'online' ? 'online' : (member?.updatedAt && status !== 'off' ? 'stale' : '');
   const hasTelemetry = status !== 'off' && (Number.isFinite(member?.accuracy) || member?.updatedAt);
   const accHtml = escapeHtml(formatPartyGpsAccuracy(member?.accuracy));
@@ -12979,6 +13187,7 @@ async function sendCurrentPartyGpsFix(force = false) {
   const userId = state.session?.user?.id;
   const fix = partyGpsRuntime.lastFix;
   if (!party?.id || !client || !userId || state.profile?.status !== 'approved') return;
+  if (partyGpsRuntime.nativeActive) return; // the native service uploads (one sender, never reordered)
   if (!isMyPartyLocationSharingEnabled(party) || !fix || partyGpsRuntime.sending) return;
   if (Date.now() < partyGpsRuntime.nextSendAllowedAt) return;
   const fixTimestamp = Number(fix.timestamp);
@@ -13135,7 +13344,8 @@ function handlePartyGeolocateEvent(event) {
   }
 }
 
-function stopPartyGpsWatcher() {
+function stopPartyGpsWatcher({ keepNative = false } = {}) {
+  if (!keepNative && (partyGpsRuntime.nativeActive || getPowderlineLocationPlugin())) stopNativePartySharing();
   if (partyGpsRuntime.watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
     try { navigator.geolocation.clearWatch(partyGpsRuntime.watchId); } catch {}
   }
@@ -13150,8 +13360,9 @@ function stopPartyGpsWatcher() {
   partyGpsRuntime.lastSentAt = 0;
 }
 
-function stopPartyGpsRuntime({ clearMarkers = false } = {}) {
-  stopPartyGpsWatcher();
+function stopPartyGpsRuntime({ clearMarkers = false, keepNative = false } = {}) {
+  stopPartyGpsWatcher({ keepNative });
+  if (!keepNative) partyGpsRuntime.nativeFailed = false;
   if (partyGpsRuntime.sendTimer !== null) {
     clearInterval(partyGpsRuntime.sendTimer);
     partyGpsRuntime.sendTimer = null;
@@ -13196,7 +13407,7 @@ function recoverPartyGpsRuntime() {
   refreshCurrentPartyMemberLocations();
   void refreshActivePartySos();
   void syncCurrentFcmToken();
-  if (sharing) requestFreshPartyGpsFix().then(() => sendCurrentPartyGpsFix(true));
+  if (sharing && !partyGpsRuntime.nativeActive) requestFreshPartyGpsFix().then(() => sendCurrentPartyGpsFix(true));
 }
 
 function registerPartyGpsLifecycleListeners() {
@@ -13220,6 +13431,7 @@ function schedulePartyGpsWatcherRetry() {
 }
 
 function startPartyGpsWatcher() {
+  if (nativePartyLocation()) { void startNativePartySharing(); return; } // Android APK: no WebView watch at all
   if (partyGpsRuntime.watchId !== null || typeof navigator === 'undefined' || !navigator.geolocation) return;
   if (partyGpsRuntime.watchRetryTimer !== null) {
     clearTimeout(partyGpsRuntime.watchRetryTimer);
@@ -13256,6 +13468,10 @@ function schedulePartyGpsSendTimer() {
   const party = state.currentParty;
   if (!party?.id || !state.session?.user || state.profile?.status !== 'approved'
       || !isMyPartyLocationSharingEnabled(party)) return;
+  if (nativePartyLocation()) { // native timers: just pass a changed interval / session to the service
+    if (partyGpsRuntime.nativeActive) void startNativePartySharing(party);
+    return;
+  }
   const normalIntervalMs = sanitizePartyGpsInterval(party.gps_interval_seconds) * 1000;
   const tickMs = partyGpsRuntime.powerSaveMode
     ? PARTY_GPS_STATIONARY_INTERVAL_MS
@@ -13303,6 +13519,16 @@ function schedulePartyGpsTimer() {
 
 function syncPartyGpsRuntimeForCurrentParty() {
   const party = state.currentParty;
+  if (partyGpsRuntime.pendingSharingOffPartyId && supabaseClient && state.session?.user) {
+    const pendingId = partyGpsRuntime.pendingSharingOffPartyId;
+    partyGpsRuntime.pendingSharingOffPartyId = '';
+    if (party?.id === pendingId) {
+      party.myLocationSharingEnabled = false;
+      const myMember = getMyPartyMemberRecord(party);
+      if (myMember) myMember.locationSharingEnabled = false;
+    }
+    void finishPendingSharingOff(pendingId);
+  }
   if (!party?.id || !state.session?.user || state.profile?.status !== 'approved') {
     stopPartyGpsRuntime({ clearMarkers: true });
     return;
@@ -14834,6 +15060,10 @@ async function startPartyMemberSelectedRideOn() {
     }
 
     if (!appPlugin) return false; // plain browser: let the browser leave the page
+    if (partyGpsRuntime.nativeActive && typeof appPlugin.minimizeApp === 'function') {
+      await appPlugin.minimizeApp(); // party location sharing keeps running in its foreground service
+      return true;
+    }
     if (exitConfirmationOpen) return true;
     exitConfirmationOpen = true;
     try {

@@ -36,6 +36,15 @@
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
 
+        <!-- The one native GPS collector: party location sharing (native upload) + My Riding recording.
+             Not tied to the task (stopWithTask=false): sharing survives removing the app from recents. -->
+        <service
+            android:name=".PowderlineLocationService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="location" />
+
         <!-- FCM: PowderlineMessagingService extends Capacitor's MessagingService (adds the repeating SOS alert). -->
         <service
             android:name="com.capacitorjs.plugins.pushnotifications.MessagingService"
@@ -63,4 +72,11 @@
     <!-- MY RIDE share card image save (@capacitor/filesystem, Documents/POWDERLINE): only Android 10 and older need a
          storage permission; Android 11+ writes its own files to Documents without one. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- Party location sharing / My Riding: location foreground service, its notification, reconnect detection,
+         a short wake lock while a stationary 5-minute report is measured. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 </manifest>

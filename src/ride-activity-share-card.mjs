@@ -13,6 +13,9 @@ const CYAN = '#38BDF8', INK = '#F8FAFC', MUTED = 'rgba(226, 232, 240, 0.78)', LI
 const LOGO_URL = './assets/powderline-logo.png';
 
 const font = (size, weight = 400, style = '') => `${style ? `${style} ` : ''}${weight} ${size}px ${FONT}`;
+// Canvas text is not in the DOM, so the shared i18n module (dist/i18n.js) translates it here; Korean mode = unchanged.
+const tr = text => globalThis.PowderlineI18n?.tr ? globalThis.PowderlineI18n.tr(text) : text;
+const trIn = (context, text) => globalThis.PowderlineI18n?.trIn ? globalThis.PowderlineI18n.trIn(context, text) : text; // card labels / units
 
 async function loadFonts() {
   if (typeof document === 'undefined' || !document.fonts?.load) return;
@@ -239,14 +242,14 @@ export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !==
   ctx.fillStyle = INK; ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'; ctx.shadowBlur = 12;
   titleLines.forEach((line, i) => ctx.fillText(line, PAD, 184 + i * 62));
   ctx.shadowBlur = 0;
-  const date = V.dateLabel(a, {weekday: true});
+  const date = tr(V.dateLabel(a, {weekday: true}));
   const dateY = 184 + (titleLines.length - 1) * 62 + 40;
   ctx.font = font(26, 500); ctx.fillStyle = INK; ctx.fillText(date, PAD, dateY);
   if (resort?.name) {
     const pinX = PAD + ctx.measureText(date).width + 20;
     icon(ctx, 'location_on', pinX, dateY - 9, 27, CYAN);
     ctx.font = font(26, 500); ctx.fillStyle = INK;
-    ctx.fillText(ellipsize(ctx, resort.name, CARD_W - PAD - pinX - 38), pinX + 35, dateY);
+    ctx.fillText(ellipsize(ctx, tr(resort.name), CARD_W - PAD - pinX - 38), pinX + 35, dateY);
   }
   if (data.memo?.trim()) {
     ctx.font = font(26, 400);
@@ -260,6 +263,7 @@ export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !==
   const panelY = footerTop - 18 - panelH;
   const row2Y = panelY - 16 - 92, row1Y = row2Y - 20 - 108;
   const stat = (x, w, top, iconName, label, value, unit, opts = {}) => {
+    label = trIn('card', label); unit = unit ? trIn('unit', unit) : unit; if (opts.note) opts = {...opts, note: tr(opts.note)};
     const iconSize = opts.small ? 32 : 38;
     icon(ctx, iconName, x, top + (opts.small ? 46 : 52), iconSize, INK);
     const tx = x + iconSize + 8;
@@ -304,13 +308,22 @@ export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !==
     roundRect(ctx, px, panelY, pw, panelH, 24); ctx.fillStyle = 'rgba(8, 16, 29, 0.68)'; ctx.fill();
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)'; ctx.lineWidth = 1; ctx.stroke();
   }
-  const drewTrack = drawTrack(ctx, {x: px0 + 30, y: panelY + 22, w: pw - 60, h: panelH - 44}, a, data.bearing);
-  if (!drewTrack) { ctx.font = font(19, 400); ctx.fillStyle = MUTED; ctx.fillText('표시할 GPS 좌표가 없습니다', px0 + 24, panelY + 110); }
+  // panel titles: same place / size / colour in both panels; plots start below the title band (bottoms unchanged)
+  const TITLE_BAND = 60;
+  const panelTitle = (text, x) => {
+    ctx.save(); ctx.font = font(24, 600); ctx.fillStyle = '#CBD5E1'; ctx.textBaseline = 'alphabetic';
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '3px';
+    ctx.fillText(text, x + 24, panelY + 42); ctx.restore();
+  };
+  panelTitle('GPS ROUTE', px0);
+  panelTitle('ELEVATION PROFILE', px0 + pw + gap);
+  const drewTrack = drawTrack(ctx, {x: px0 + 30, y: panelY + TITLE_BAND, w: pw - 60, h: panelH - TITLE_BAND - 22}, a, data.bearing);
+  if (!drewTrack) { ctx.font = font(19, 400); ctx.fillStyle = MUTED; ctx.fillText(tr('표시할 GPS 좌표가 없습니다'), px0 + 24, panelY + 110); }
   const qx = px0 + pw + gap;
-  const drewProfile = drawProfile(ctx, {x: qx + 24, y: panelY + 26, w: pw - 48, h: panelH - 76}, data.series, data.timeline);
-  if (!drewProfile) { ctx.font = font(19, 400); ctx.fillStyle = MUTED; ctx.fillText('고도 기록이 없습니다', qx + 24, panelY + 110); }
+  const drewProfile = drawProfile(ctx, {x: qx + 24, y: panelY + TITLE_BAND, w: pw - 48, h: panelH - TITLE_BAND - 50}, data.series, data.timeline);
+  if (!drewProfile) { ctx.font = font(19, 400); ctx.fillStyle = MUTED; ctx.fillText(tr('고도 기록이 없습니다'), qx + 24, panelY + 110); }
   if (n0(s.totalAscentM) != null) {
-    ctx.font = font(18, 500); ctx.fillStyle = MUTED; ctx.fillText('↗ 상승고도', qx + 24, panelY + panelH - 20);
+    ctx.font = font(18, 500); ctx.fillStyle = MUTED; ctx.fillText(tr('↗ 상승고도'), qx + 24, panelY + panelH - 20);
     ctx.font = font(23, 700); ctx.fillStyle = CYAN; ctx.fillText(`${V.whole(s.totalAscentM)} m`, qx + 130, panelY + panelH - 20);
   }
 

@@ -308,9 +308,10 @@
 .mr-stat-row > div { padding: 4px 6px; }
 .mr-stat-row span { font-size: 10px; line-height: 14px; }
 .mr-stat-row b { font-size: 14px; line-height: 19px; }
-.mr-filter { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.mr-filter { display: flex; align-items: stretch; gap: 6px; margin-left: auto; } /* year box = 전체 box height */
 .mr-year { position: relative; display: inline-flex; align-items: center; }
-.mr-year select { min-height: 32px; padding: 6px 28px 6px 12px; border: 1px solid var(--mr-outline-var); border-radius: 999px; background: var(--mr-c-high);
+.mr-year select { align-self: stretch; }
+.mr-year select { height: auto; min-height: 32px; padding: 6px 28px 6px 12px; /* height: the global select 43px off = same box as 전체 */ border: 1px solid var(--mr-outline-var); border-radius: 999px; background: var(--mr-c-high);
   color: var(--mr-on-var); font: 600 11px/16px var(--mr-body); appearance: none; -webkit-appearance: none; cursor: pointer; }
 .mr-year select:focus-visible { outline: 2px solid var(--mr-cyan); outline-offset: 2px; }
 .mr-year.is-on select { border-color: var(--mr-primary-c); background: var(--mr-primary-c); color: var(--mr-on-primary-c); }
@@ -565,3 +566,8 @@
   aspect-ratio: 9 / 16; border: 1px dashed var(--mr-outline-var); border-radius: var(--mr-r-md); color: var(--mr-on-var); font-size: 12px; }
 .mr-share-note { text-align: center; }
 .mr-share ~ .mr-dock .mr-btn { gap: 6px; }
+/* English mode only (i18n.js sets <html lang>): the narrow stat cells use short labels and never cut a label, number or
+   unit with "…"; a little tighter letter spacing instead. Korean mode and the card sizes are unchanged. */
+html[lang="en"] .mr-key-stats span, html[lang="en"] .mr-stat-row span { text-overflow: clip; letter-spacing: -.2px; }
+html[lang="en"] .mr-key-stats b, html[lang="en"] .mr-stat-row b, html[lang="en"] .mr-ride-stats b { text-overflow: clip; letter-spacing: -.3px; }
+html[lang="en"] .mr-key-stats b small, html[lang="en"] .mr-ride-stats b small { margin-left: 1px; letter-spacing: 0; }

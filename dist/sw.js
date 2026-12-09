@@ -1,12 +1,15 @@
 // Bump this version when the app shell changes so installed clients can update together.
 const SHELL_CACHE_PREFIX = 'powderline-pwa-shell-';
-const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v59`;
+const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v66`;
 const SHELL_FILES = [
   './',
   './index.html',
+  './privacy.html',
   './pwa-offline-store.js',
   './pwa-offline-contour-worker.js',
   './manifest.webmanifest',
+  './i18n.js',
+  './i18n/en.js',
   './config.js',
   './map-auto-bearing.js',
   './app.js',

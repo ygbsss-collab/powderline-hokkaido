@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OfflineMapTestPlugin.class);
         registerPlugin(GpxFileSaverPlugin.class);
         registerPlugin(RideAlertSoundPlugin.class); // course alert MP3s (res/raw), called from app.js
+        registerPlugin(PowderlineLocationPlugin.class); // one native GPS collector: party sharing + My Riding
         super.onCreate(savedInstanceState);
         SosAlertNotifier.ensureChannels(this); // before push-notifications.js can create the SOS channel without sound/pattern
     }

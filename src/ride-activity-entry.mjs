@@ -33,7 +33,14 @@ async function saveAndAnalyzeRideOn(recording, details) {
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const icon = (name, extra = '') => `<span class="material-symbols-outlined${extra ? ` ${extra}` : ''}" aria-hidden="true">${name}</span>`;
-const val = (value, unit) => value == null ? '<span class="mr-na">—</span>' : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ''}`;
+// i18n (dist/i18n.js): Korean mode returns the Korean text unchanged. L = fixed text / system names, LS = short label
+// for narrow stat cells, F = text with values (key and values kept apart).
+const I18N = () => globalThis.PowderlineI18n;
+const L = text => (I18N()?.tr ? I18N().tr(text) : text);
+const LS = text => (I18N()?.trIn ? I18N().trIn('short', text) : text);
+const F = (ko, ...args) => (I18N()?.format ? I18N().format(ko, ...args) : ko.replace(/\{(\d)\}/g, (_, i) => args[i] ?? ''));
+// Unit: 회 / 일 -> '' in English (the label already says it).
+const val = (value, unit) => { const u = unit ? (I18N()?.trIn ? I18N().trIn('unit', unit) : unit) : ''; return value == null ? '<span class="mr-na">—</span>' : `${esc(value)}${u ? `<small>${esc(u)}</small>` : ''}`; };
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
 const ALL_FILTERS = () => ({query: '', order: 'desc', year: 'all'});
@@ -63,6 +70,9 @@ async function loadActivities() {
 // ---- edits: shown title / photo / memo (the activity record keeps its own name) ----
 const editOf = activity => state.edits.get(activity?.id) || null;
 const titleOf = activity => editOf(activity)?.title || activity.name;
+// Shown title: a title the user typed is never translated; a system-made name (file activity type such as
+// "리조트 스키/스노보드", "GPS 기록 …") is shown in the current language only when the dictionary knows it. Stored data unchanged.
+const shownTitle = activity => editOf(activity)?.title || L(activity.name);
 const photoUrls = new Map(); // `${id}:${kind}:${updatedAt}` -> object URL of a stored Blob
 function photoUrl(activity, kind = 'thumb') {
   const edit = editOf(activity), blob = edit?.photo?.[kind];
@@ -85,7 +95,7 @@ async function refreshEntry() {
   let count = '—', bytes = '—';
   try {
     const list = await loadActivities();
-    count = `${list.length}개`;
+    count = F('{0}개', list.length);
     bytes = V.formatBytes(list.reduce((sum, a) => sum + sizeOf(a), 0));
   } catch { /* storage unavailable: keep dashes */ }
   cards.forEach(card => {
@@ -98,29 +108,29 @@ async function refreshEntry() {
 // No back button of its own: POWDERLINE's back (phone / browser back -> app.js -> handleBack, Esc) is the only back.
 function header({kicker, title, actions = ''}) {
   return `<header class="mr-header"><div class="mr-header-in">
-    <div class="mr-header-left"><div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title" tabindex="-1">${esc(title)}</h1></div></div>
+    <div class="mr-header-left"><div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title" tabindex="-1">${esc(L(title))}</h1></div></div>
     <div class="mr-header-right">${actions}</div></div></header>`;
 }
 // Features of later steps: visible as in Stitch, but disabled and labelled "준비 중" (never pretend to work).
-const soon = (label, iconName) => `<button type="button" class="mr-round mr-soon" disabled aria-disabled="true" title="${esc(label)} · 다음 단계에서 제공" aria-label="${esc(label)} (준비 중)">${icon(iconName)}</button>`;
+const soon = (label, iconName) => `<button type="button" class="mr-round mr-soon" disabled aria-disabled="true" title="${esc(F('{0} · 다음 단계에서 제공', L(label)))}" aria-label="${esc(F('{0} (준비 중)', L(label)))}">${icon(iconName)}</button>`;
 
 function routeSvg(activity, {w = 320, h = 180, cls = 'mr-route', label = 'GPS 경로'} = {}) {
   const g = V.routeGeometry(activity, {w, h});
-  if (!g) return `<div class="${cls} mr-route-empty">${icon('location_off')}<span>표시할 GPS 좌표가 없습니다</span></div>`;
+  if (!g) return `<div class="${cls} mr-route-empty">${icon('location_off')}<span>${L('표시할 GPS 좌표가 없습니다')}</span></div>`;
   const lines = g.lines.map(line => {
     const style = V.SEGMENT_STYLE[line.type] || {color: '#38BDF8', dash: null};
     const width = line.type === 'RUN' || line.type == null ? 3 : 2.2;
     return `<polyline points="${line.coords.map(c => c.join(',')).join(' ')}" stroke="${style.color}" stroke-width="${width}"${style.dash ? ` stroke-dasharray="${style.dash}"` : ''} fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
   }).join('');
   const dot = (p, color) => p ? `<circle cx="${p[0]}" cy="${p[1]}" r="4.5" fill="${color}" stroke="#0F1418" stroke-width="2"/>` : '';
-  return `<svg class="${cls}" viewBox="0 0 ${g.w} ${g.h}" role="img" aria-label="${esc(activity.name)} ${esc(label)}">${lines}${dot(g.end, '#38BDF8')}${dot(g.start, '#10B981')}</svg>`;
+  return `<svg class="${cls}" viewBox="0 0 ${g.w} ${g.h}" role="img" aria-label="${esc(shownTitle(activity))} ${esc(L(label))}">${lines}${dot(g.end, '#38BDF8')}${dot(g.start, '#10B981')}</svg>`;
 }
 
 function legend(activity) {
   if (!activity.segments.length || !V.hasTime(activity)) return '';
   const counts = V.segmentCounts(activity);
   const types = V.SEGMENT_ORDER.filter(t => counts[t] || t === 'RUN' || t === 'LIFT');
-  return `<div class="mr-legend">${types.map(t => `<span><i style="background:${V.SEGMENT_STYLE[t].color}"></i>${V.SEGMENT_STYLE[t].label}</span>`).join('')}</div>`;
+  return `<div class="mr-legend">${types.map(t => `<span><i style="background:${V.SEGMENT_STYLE[t].color}"></i>${L(V.SEGMENT_STYLE[t].label)}</span>`).join('')}</div>`;
 }
 
 // Both charts share the stored activity's real-time axis. Gap values are display-only linear estimates.
@@ -137,7 +147,7 @@ function chart(series, key, x0, x1, timeline, activity, {fill = false} = {}) {
   });
   const values = series.filter(p => Number.isFinite(p[key])).map(p => p[key]).concat(pieces.flatMap(p => p.points.map(q => q.y)));
   const strip = `<g class="mr-strip">${timeline.map(e => `<rect x="${X(e.t0)}" y="86" width="${Math.max(0.4, (e.t1 - e.t0) / span * 300).toFixed(1)}" height="4" fill="${V.SEGMENT_STYLE[e.type].color}"${e.measured ? '' : ' fill-opacity="0.75"'}/>`).join('')}</g>`;
-  if (values.length < 2) return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${strip}</svg><div class="mr-chart-empty-in">측정 데이터 없음</div><i class="mr-cursor" hidden></i></div>`;
+  if (values.length < 2) return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${strip}</svg><div class="mr-chart-empty-in">${L('측정 데이터 없음')}</div><i class="mr-cursor" hidden></i></div>`;
   let y0 = Math.min(...values), y1 = Math.max(...values);
   if (y1 - y0 < 1) { y0 -= 1; y1 += 1; }
   const Y = y => (80 - (y - y0) / (y1 - y0) * 74).toFixed(1);
@@ -153,21 +163,21 @@ function chart(series, key, x0, x1, timeline, activity, {fill = false} = {}) {
 function rideCard(activity) {
   const s = activity.summary || {};
   const resort = V.resortOf(activity);
-  const status = activity.analysisState === 'MISSING_TIME' ? '<span class="mr-badge">시각 정보 없음</span>'
-    : needsAnalysis(activity) ? '<span class="mr-badge">분석 대기</span>' : '';
+  const status = activity.analysisState === 'MISSING_TIME' ? `<span class="mr-badge">${L('시각 정보 없음')}</span>`
+    : needsAnalysis(activity) ? `<span class="mr-badge">${L('분석 대기')}</span>` : '';
   const thumb = photoUrl(activity, 'thumb');
   return `<button type="button" class="mr-card mr-ride-card" data-action="open-detail" data-id="${esc(activity.id)}">
     <div class="mr-ride-thumb">${thumb ? `<img class="mr-thumb-photo" src="${thumb}" alt="" loading="lazy" decoding="async">` : routeSvg(activity, {w: 320, h: 160, cls: 'mr-thumb-svg'})}
-      <div class="mr-thumb-tags"><span class="mr-source ${V.isExternal(activity) ? 'mr-source-ext' : ''}">${esc(V.sourceLabel(activity))}</span>${status}</div>
-      <span class="mr-thumb-note">${thumb ? '라이딩 사진' : 'GPS 경로 썸네일'}</span></div>
+      <div class="mr-thumb-tags"><span class="mr-source ${V.isExternal(activity) ? 'mr-source-ext' : ''}">${esc(L(V.sourceLabel(activity)))}</span>${status}</div>
+      <span class="mr-thumb-note">${L(thumb ? '라이딩 사진' : 'GPS 경로 썸네일')}</span></div>
     <div class="mr-ride-body">
-      <div><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || '위치 미확인')}</span><span class="mr-date">${V.dateLabel(activity)}</span></div>
-      <h3 class="mr-ride-name">${esc(activity.name)}</h3></div>
+      <div><div class="mr-ride-meta"><span class="mr-resort">${esc(L(resort?.name || '위치 미확인'))}</span><span class="mr-date">${esc(L(V.dateLabel(activity)))}</span></div>
+      <h3 class="mr-ride-name">${esc(shownTitle(activity))}</h3></div>
       <div class="mr-ride-stats">
-        <div><span>활주 거리</span><b>${val(V.km(s.runDistanceM), 'km')}</b></div>
-        <div><span>최고 속도</span><b>${val(V.kmh(s.maxSpeedMps), 'km/h')}</b></div>
-        <div><span>하강 고도</span><b class="mr-accent">${val(V.whole(s.descentM), 'm')}</b></div>
-        <div><span>라이딩</span><b>${val(s.rideCount, '회')}</b></div>
+        <div><span>${LS('활주 거리')}</span><b>${val(V.km(s.runDistanceM), 'km')}</b></div>
+        <div><span>${LS('최고 속도')}</span><b>${val(V.kmh(s.maxSpeedMps), 'km/h')}</b></div>
+        <div><span>${LS('하강 고도')}</span><b class="mr-accent">${val(V.whole(s.descentM), 'm')}</b></div>
+        <div><span>${LS('라이딩')}</span><b>${val(s.rideCount, '회')}</b></div>
       </div></div></button>`;
 }
 
@@ -178,39 +188,39 @@ function listView(all) {
   const shown = V.filterActivities(all.map(a => editOf(a)?.title ? {...a, name: titleOf(a)} : a), f); // search covers season ("25/26"), date, resort and (edited) title
   const stats = V.seasonStats(shown);
   const isAll = !f.query.trim() && f.order === 'desc' && f.year === 'all';
-  const scope = f.query.trim() ? `검색 결과 ${shown.length}건` : f.year !== 'all' ? `${f.year}년 ${shown.length}건` : `전체 ${all.length}건`;
+  const scope = f.query.trim() ? F('검색 결과 {0}건', shown.length) : f.year !== 'all' ? F('{0}년 {1}건', f.year, shown.length) : F('전체 {0}건', all.length);
   return `${header({kicker: 'MY RIDE', title: '내 라이딩 기록'})}
   <main class="mr-main">
     <section class="mr-card mr-stats-compact">
-      <div class="mr-row"><div class="mr-h2">${icon('analytics', 'mr-accent')}<h2>누적 통계</h2><span class="mr-scope">${scope}</span></div>
-        <div class="mr-filter">${years.length ? `<label class="mr-year${f.year !== 'all' ? ' is-on' : ''}"><select data-input="year" aria-label="연도 선택">
-          <option value="all"${f.year === 'all' ? ' selected' : ''}>연도</option>${years.map(y => `<option value="${y}"${String(y) === String(f.year) ? ' selected' : ''}>${y}년</option>`).join('')}
+      <div class="mr-row"><div class="mr-h2">${icon('analytics', 'mr-accent')}<h2>${L('누적 통계')}</h2><span class="mr-scope">${esc(scope)}</span></div>
+        <div class="mr-filter">${years.length ? `<label class="mr-year${f.year !== 'all' ? ' is-on' : ''}"><select data-input="year" aria-label="${L('연도 선택')}">
+          <option value="all"${f.year === 'all' ? ' selected' : ''}>${L('연도')}</option>${years.map(y => `<option value="${y}"${String(y) === String(f.year) ? ' selected' : ''}>${esc(F('{0}년', y))}</option>`).join('')}
         </select>${icon('expand_more')}</label>` : ''}
-        <button type="button" class="mr-chip ${isAll ? 'is-on' : ''}" aria-pressed="${isAll}" data-action="all">전체</button></div></div>
+        <button type="button" class="mr-chip ${isAll ? 'is-on' : ''}" aria-pressed="${isAll}" data-action="all">${L('전체')}</button></div></div>
       <div class="mr-stat-row">
-        <div><span>라이딩 일수</span><b>${val(stats.days, '일')}</b></div>
-        <div><span>활주 거리</span><b class="mr-accent">${val(V.km(stats.runDistanceM), 'km')}</b></div>
-        <div><span>하강 고도</span><b>${val(V.whole(stats.descentM), 'm')}</b></div>
-        <div><span>라이딩 횟수</span><b>${val(stats.rideCount, '회')}</b></div>
+        <div><span>${LS('라이딩 일수')}</span><b>${val(stats.days, '일')}</b></div>
+        <div><span>${LS('활주 거리')}</span><b class="mr-accent">${val(V.km(stats.runDistanceM), 'km')}</b></div>
+        <div><span>${LS('하강 고도')}</span><b>${val(V.whole(stats.descentM), 'm')}</b></div>
+        <div><span>${LS('라이딩 횟수')}</span><b>${val(stats.rideCount, '회')}</b></div>
       </div>
     </section>
     <section class="mr-card mr-pad mr-import-banner">
       <div class="mr-banner-text"><div class="mr-icon-box">${icon('upload_file')}</div>
-        <div><h3>외부 GPS 기록 가져오기</h3><p>FIT · TCX · GPX 파일을 불러와 RIDE ON 기록과 동일하게 분석합니다.</p></div></div>
-      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon('add')}<span>파일 가져오기</span></button>
+        <div><h3>${L('외부 GPS 기록 가져오기')}</h3><p>${L('FIT · TCX · GPX 파일을 불러와 RIDE ON 기록과 동일하게 분석합니다.')}</p></div></div>
+      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon('add')}<span>${L('파일 가져오기')}</span></button>
     </section>
     ${!all.length ? `<section class="mr-card mr-empty">
       <div class="mr-empty-icon">${icon('route')}</div>
-      <h3>아직 저장된 라이딩 기록이 없습니다</h3>
-      <p>슬로프에서 RIDE ON으로 직접 기록하거나, GPS 워치·타 앱의 FIT, TCX, GPX 파일을 가져와 상세 분석을 시작하세요.</p>
-      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon('upload_file')}<span>외부 GPS 기록 가져오기</span></button>
+      <h3>${L('아직 저장된 라이딩 기록이 없습니다')}</h3>
+      <p>${L('슬로프에서 RIDE ON으로 직접 기록하거나, GPS 워치·타 앱의 FIT, TCX, GPX 파일을 가져와 상세 분석을 시작하세요.')}</p>
+      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon('upload_file')}<span>${L('외부 GPS 기록 가져오기')}</span></button>
     </section>` : `<section class="mr-controls">
       <div class="mr-search-row">
-        <label class="mr-search">${icon('search')}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="시즌(25/26), 날짜, 스키장명, 제목 검색" aria-label="라이딩 기록 검색"></label>
-        <button type="button" class="mr-tool" data-action="sort">${icon('swap_vert', 'mr-accent')}<span>${f.order === 'desc' ? '최신순' : '오래된 순'}</span></button>
+        <label class="mr-search">${icon('search')}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="${L('시즌(25/26), 날짜, 스키장명, 제목 검색')}" aria-label="${L('라이딩 기록 검색')}"></label>
+        <button type="button" class="mr-tool" data-action="sort">${icon('swap_vert', 'mr-accent')}<span>${L(f.order === 'desc' ? '최신순' : '오래된 순')}</span></button>
       </div>
     </section>
-    <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join('') : '<p class="mr-none">조건에 맞는 기록이 없습니다.</p>'}</section>`}
+    <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join('') : `<p class="mr-none">${L('조건에 맞는 기록이 없습니다.')}</p>`}</section>`}
   </main>`;
 }
 
@@ -218,25 +228,25 @@ function listView(all) {
 function importView() {
   const p = state.pending;
   let preview = '';
-  if (p?.error) preview = `<section class="mr-card mr-pad mr-alert" role="alert">${icon('error', 'mr-err')}<div><b>${esc(p.fileName)}</b><p>${esc(p.error)}</p></div></section>`;
-  else if (p?.busy) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon('progress_activity', 'mr-spin mr-accent')}<div><b>${esc(p.fileName)}</b><p>${esc(p.busy)}</p></div></section>`;
-  else if (p?.duplicate) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon('info', 'mr-accent')}<div><b>${esc(p.fileName)}</b><p>이미 가져온 파일입니다. (${esc(p.duplicate.name)})</p>
-      <button type="button" class="mr-link" data-action="open-detail" data-id="${esc(p.duplicate.id)}">기존 기록 열기</button></div></section>`;
+  if (p?.error) preview = `<section class="mr-card mr-pad mr-alert" role="alert">${icon('error', 'mr-err')}<div><b>${esc(p.fileName)}</b><p>${esc(L(p.error))}</p></div></section>`;
+  else if (p?.busy) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon('progress_activity', 'mr-spin mr-accent')}<div><b>${esc(p.fileName)}</b><p>${esc(L(p.busy))}</p></div></section>`;
+  else if (p?.duplicate) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon('info', 'mr-accent')}<div><b>${esc(p.fileName)}</b><p>${esc(F('이미 가져온 파일입니다. ({0})', shownTitle(p.duplicate)))}</p>
+      <button type="button" class="mr-link" data-action="open-detail" data-id="${esc(p.duplicate.id)}">${L('기존 기록 열기')}</button></div></section>`;
   else if (p?.activity) {
     const a = p.activity, s = a.summary || {}, resort = V.resortOf(a);
     preview = `<section class="mr-card mr-pad mr-stack mr-preview">
       <div class="mr-row"><div class="mr-file">${icon('check_circle', 'mr-ok')}<span>${esc(p.fileName)}</span></div><span class="mr-mono">${V.formatBytes(p.fileBytes)}</span></div>
       <div class="mr-sub mr-pad-sm mr-stack-sm">
-        <div class="mr-row"><span class="mr-label mr-accent">${resort ? `${esc(resort.name)} · 날짜 자동 인식됨` : '스키장 미인식 · 날짜 자동 인식됨'}</span><span class="mr-mono mr-warn">외부 GPS</span></div>
-        <label class="mr-field"><span>자동 생성된 라이딩 제목 (수정 가능)</span><input type="text" data-input="title" maxlength="80" value="${esc(p.title)}"></label>
-        <span class="mr-small">${V.dateLabel(a, {weekday: true})} · GPS ${V.pointCount(a).toLocaleString('ko-KR')}점</span>
+        <div class="mr-row"><span class="mr-label mr-accent">${esc(resort ? F('{0} · 날짜 자동 인식됨', L(resort.name)) : L('스키장 미인식 · 날짜 자동 인식됨'))}</span><span class="mr-mono mr-warn">${L('외부 GPS')}</span></div>
+        <label class="mr-field"><span>${L('자동 생성된 라이딩 제목 (수정 가능)')}</span><input type="text" data-input="title" maxlength="80" value="${esc(p.titleEdited ? p.title : L(p.title))}"></label>
+        <span class="mr-small">${esc(F('{0} · GPS {1}점', L(V.dateLabel(a, {weekday: true})), V.pointCount(a).toLocaleString('ko-KR')))}</span>
       </div>
-      ${a.analysisState !== 'READY' ? `<p class="mr-note">${icon('schedule')}시각 정보가 없는 기록입니다. 전체 경로 표시만 지원하며 통계·구간 분석은 제공되지 않습니다.</p>` : ''}
+      ${a.analysisState !== 'READY' ? `<p class="mr-note">${icon('schedule')}${L('시각 정보가 없는 기록입니다. 전체 경로 표시만 지원하며 통계·구간 분석은 제공되지 않습니다.')}</p>` : ''}
       <div class="mr-stat-grid">
-        <div class="mr-stat"><span>활주 거리</span><b class="mr-accent">${val(V.km(s.runDistanceM), 'km')}</b></div>
-        <div class="mr-stat"><span>최고 속도</span><b>${val(V.kmh(s.maxSpeedMps), 'km/h')}</b></div>
-        <div class="mr-stat"><span>하강 고도</span><b>${val(V.whole(s.descentM), 'm')}</b></div>
-        <div class="mr-stat"><span>라이딩 횟수</span><b>${val(s.rideCount, '회')}</b></div>
+        <div class="mr-stat"><span>${L('활주 거리')}</span><b class="mr-accent">${val(V.km(s.runDistanceM), 'km')}</b></div>
+        <div class="mr-stat"><span>${L('최고 속도')}</span><b>${val(V.kmh(s.maxSpeedMps), 'km/h')}</b></div>
+        <div class="mr-stat"><span>${L('하강 고도')}</span><b>${val(V.whole(s.descentM), 'm')}</b></div>
+        <div class="mr-stat"><span>${L('라이딩 횟수')}</span><b>${val(s.rideCount, '회')}</b></div>
       </div>
       <div class="mr-sub mr-preview-route">${routeSvg(a, {w: 320, h: 150})}${legend(a)}</div>
     </section>`;
@@ -245,29 +255,31 @@ function importView() {
   return `${header({kicker: 'IMPORT GPS RIDE', title: '외부 GPS 기록 가져오기'})}
   <main class="mr-main mr-main-dock">
     <section class="mr-card mr-pad mr-stack">
-      <div class="mr-row"><h2 class="mr-h2-text">표준 GPS 파일 선택</h2><span class="mr-mono mr-accent">FIT · TCX · GPX</span></div>
+      <div class="mr-row"><h2 class="mr-h2-text">${L('표준 GPS 파일 선택')}</h2><span class="mr-mono mr-accent">FIT · TCX · GPX</span></div>
       <label class="mr-drop${state.importing ? ' is-disabled' : ''}">
         <input type="file" accept=".fit,.tcx,.gpx" class="mr-sr" data-input="file" ${state.importing || p?.busy ? 'disabled' : ''}>
         <span class="mr-drop-icon">${icon('upload_file')}</span>
-        <b>기기에서 GPS 파일 선택하기</b>
-        <span>특정 워치 제조사나 앱에 종속되지 않으며, 모든 표준 FIT, TCX, GPX 파일을 지원합니다. (최대 100 MB)</span>
+        <b>${L('기기에서 GPS 파일 선택하기')}</b>
+        <span>${L('특정 워치 제조사나 앱에 종속되지 않으며, 모든 표준 FIT, TCX, GPX 파일을 지원합니다. (최대 100 MB)')}</span>
       </label>
     </section>
     ${preview}
     <section class="mr-card-low mr-pad mr-info">${icon('layers', 'mr-accent')}
-      <div><b>RIDE ON 기록과 동일한 통합 관리</b>
-      <p>가져온 외부 GPS 기록은 이 기기 내부(IndexedDB)에만 저장되며, RIDE ON 직접 기록과 동일하게 구간 분석과 상세 통계를 제공합니다. 3D 리플레이, 사진 앨범, SNS 공유 카드는 다음 단계에서 제공됩니다.</p></div>
+      <div><b>${L('RIDE ON 기록과 동일한 통합 관리')}</b>
+      <p>${L('가져온 외부 GPS 기록은 이 기기 내부(IndexedDB)에만 저장되며, RIDE ON 직접 기록과 동일하게 구간 분석과 상세 통계를 제공합니다. 3D 리플레이, 사진 앨범, SNS 공유 카드는 다음 단계에서 제공됩니다.')}</p></div>
     </section>
   </main>
   <footer class="mr-dock mr-dock-2">
-    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${state.importing ? 'disabled' : ''}>취소</button>
-    <button type="button" class="mr-btn mr-btn-primary" data-action="save-import" ${canSave ? '' : 'disabled'}>${state.importing ? '저장 중…' : 'MY RIDE에 저장'}</button>
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${state.importing ? 'disabled' : ''}>${L('취소')}</button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="save-import" ${canSave ? '' : 'disabled'}>${L(state.importing ? '저장 중…' : 'MY RIDE에 저장')}</button>
   </footer>`;
 }
 
 // ---- 3. details ----
 // Derived per-ride data (per-run statistics, chart series) is computed once per ride + analysis version: re-renders,
 // the run modal and the map reuse it instead of re-reading every GPS point.
+// Run heading: "09:12 출발" / "활주 3" (the time and number stay values; only the wording is translated).
+const runTitle = r => (r.startedAt ? F('{0} 출발', new Date(r.startedAt).toTimeString().slice(0, 5)) : F('활주 {0}', r.index));
 const derivedCache = new Map();
 function derived(a) {
   const key = `${a.id}:${a.summary?.analysisVersion ?? 0}:${a.segments.length}`;
@@ -295,73 +307,73 @@ function detailView(a) {
   const photo = photoUrl(a, 'blob'), memo = editOf(a)?.memo;
   const stat = (label, value, cls = '', hl = false) => `<div class="mr-stat${hl ? ' mr-stat-hl' : ''}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
   const time = ms => esc(V.formatDuration(ms));
-  const notice = untimed ? `<p class="mr-note">${icon('schedule')}시각 정보가 없는 기록입니다. 전체 경로 표시만 지원하며 통계·구간 분석·리플레이는 제공되지 않습니다.</p>`
-    : needsAnalysis(a) ? `<p class="mr-note">${icon('progress_activity', 'mr-spin')}구간 분석 중입니다…</p>`
-    : s.liftReferenceStatus && s.liftReferenceStatus !== 'available' ? `<p class="mr-note">${icon('info')}리프트 데이터가 없는 지역이라 리프트는 이동 패턴으로만 구분했습니다.</p>` : '';
+  const notice = untimed ? `<p class="mr-note">${icon('schedule')}${L('시각 정보가 없는 기록입니다. 전체 경로 표시만 지원하며 통계·구간 분석·리플레이는 제공되지 않습니다.')}</p>`
+    : needsAnalysis(a) ? `<p class="mr-note">${icon('progress_activity', 'mr-spin')}${L('구간 분석 중입니다…')}</p>`
+    : s.liftReferenceStatus && s.liftReferenceStatus !== 'available' ? `<p class="mr-note">${icon('info')}${L('리프트 데이터가 없는 지역이라 리프트는 이동 패턴으로만 구분했습니다.')}</p>` : '';
   return `${header({kicker: 'RIDE DETAILS', title: '라이딩 상세 분석',
-    actions: `${editable ? `<button type="button" class="mr-pill" data-action="edit">${icon('edit')}<span>편집</span></button>`
-      : `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="다른 계정의 기록은 편집할 수 없습니다">${icon('edit')}<span>편집</span></button>`}${editable
-      ? `<button type="button" class="mr-round" data-action="share" title="SNS 공유 카드" aria-label="SNS 공유 카드">${icon('share')}</button><button type="button" class="mr-round" data-action="delete" title="라이딩 기록 삭제" aria-label="라이딩 기록 삭제">${icon('delete')}</button>` : ''}`})}
+    actions: `${editable ? `<button type="button" class="mr-pill" data-action="edit">${icon('edit')}<span>${L('편집')}</span></button>`
+      : `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="${L('다른 계정의 기록은 편집할 수 없습니다')}">${icon('edit')}<span>${L('편집')}</span></button>`}${editable
+      ? `<button type="button" class="mr-round" data-action="share" title="${L('SNS 공유 카드')}" aria-label="${L('SNS 공유 카드')}">${icon('share')}</button><button type="button" class="mr-round" data-action="delete" title="${L('라이딩 기록 삭제')}" aria-label="${L('라이딩 기록 삭제')}">${icon('delete')}</button>` : ''}`})}
   <main class="mr-main">
     <section class="mr-card mr-hero-lite">
-      <div class="mr-row"><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || '위치 미확인')}</span><span class="mr-date">${V.dateLabel(a, {weekday: true})}</span></div>
-        <span class="mr-source ${V.isExternal(a) ? 'mr-source-ext' : ''}">${a.source.format === 'RIDE_ON' ? 'RIDE ON' : esc(V.sourceLabel(a))}</span></div>
-      ${photo ? `<img class="mr-hero-photo" src="${photo}" alt="라이딩 사진" decoding="async">` : ''}
-      <h2>${esc(titleOf(a))}</h2>
+      <div class="mr-row"><div class="mr-ride-meta"><span class="mr-resort">${esc(L(resort?.name || '위치 미확인'))}</span><span class="mr-date">${esc(L(V.dateLabel(a, {weekday: true})))}</span></div>
+        <span class="mr-source ${V.isExternal(a) ? 'mr-source-ext' : ''}">${a.source.format === 'RIDE_ON' ? 'RIDE ON' : esc(L(V.sourceLabel(a)))}</span></div>
+      ${photo ? `<img class="mr-hero-photo" src="${photo}" alt="${L('라이딩 사진')}" decoding="async">` : ''}
+      <h2>${esc(shownTitle(a))}</h2>
       ${untimed ? '' : `<div class="mr-key-stats">
-        <div><span>활주 거리</span><b class="mr-accent">${val(V.km(s.runDistanceM), 'km')}</b></div>
-        <div><span>최고 고도</span><b>${val(V.whole(s.highestElevationM), 'm')}</b></div>
-        <div><span>최고 속도</span><b>${val(V.kmh(s.maxSpeedMps), 'km/h')}</b></div>
-        <div><span>라이딩</span><b>${val(s.rideCount, '회')}</b></div>
-        <div><span>하이크업</span><b class="mr-ok">${esc(V.formatShortDuration(s.ascentDurationMs))}</b></div>
+        <div><span>${LS('활주 거리')}</span><b class="mr-accent">${val(V.km(s.runDistanceM), 'km')}</b></div>
+        <div><span>${LS('최고 고도')}</span><b>${val(V.whole(s.highestElevationM), 'm')}</b></div>
+        <div><span>${LS('최고 속도')}</span><b>${val(V.kmh(s.maxSpeedMps), 'km/h')}</b></div>
+        <div><span>${LS('라이딩')}</span><b>${val(s.rideCount, '회')}</b></div>
+        <div><span>${LS('하이크업')}</span><b class="mr-ok">${esc(V.formatShortDuration(s.ascentDurationMs))}</b></div>
       </div>`}
     </section>
     ${notice}
-    <section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon('terrain', 'mr-accent')}<h3>GPS 경로</h3></div>
-      <button type="button" class="mr-fold-btn" data-action="open-gps" aria-haspopup="dialog">상세보기${icon('open_in_full')}</button></div></section>
-    ${untimed ? '' : `${fold('runs', '개별 라이딩 구간', `총 ${runs.length}회`, `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
-        <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} 출발` : `활주 ${r.index}`}</b>
-          <span class="mr-small">거리 ${V.km(r.distanceM) ?? '—'}km · 하강 ${V.whole(r.dropM) ?? '—'}m · ${V.formatDuration(r.durationMs)}</span></div></div>
-        <div class="mr-right"><b class="mr-accent mr-block">${V.kmh(r.maxSpeedMps) ?? '—'} km/h</b><span class="mr-small">최고 속도</span></div></button>`).join('')
-        : '<p class="mr-small">분석된 활주 구간이 없습니다.</p>'}</div>`)}
-    ${fold('stats', '라이딩 통계', hr ? '심박 데이터 기록됨' : '', `<div class="mr-stat-grid mr-stat-4">
-        ${stat('총 이동 거리', val(V.km(s.totalDistanceM), 'km'), 'mr-mid')}
-        ${stat('실제 활주 거리', val(V.km(s.runDistanceM), 'km'), 'mr-mid mr-accent', true)}
-        ${stat('최고 속도', val(V.kmh(s.maxSpeedMps), 'km/h'), 'mr-mid')}
-        ${stat('평균 활주 속도', val(V.kmh(s.averageRunSpeedMps), 'km/h'), 'mr-mid')}
-        ${stat('누적 하강 고도', val(V.whole(s.descentM), 'm'), 'mr-mid mr-accent')}
-        ${stat('최고 고도', val(V.whole(s.highestElevationM), 'm'), 'mr-mid')}
-        ${stat('라이딩 횟수', val(s.rideCount, '회'), 'mr-mid')}
-        ${stat('리프트 탑승 횟수', `${val(s.liftCount, '회')}${s.liftCountEstimated ? `<small class="mr-est" title="GPS 기록이 끊긴 구간을 리프트 승강장 위치로 추정한 탑승">추정 ${esc(s.liftCountEstimated)}</small>` : ''}`, 'mr-mid mr-warn')}
-        ${stat('전체 이용 시간', time(s.totalElapsedMs), 'mr-time')}
-        ${stat('실제 활주 시간', time(s.runDurationMs), 'mr-time mr-accent')}
-        ${stat(`리프트 탑승 시간${s.liftEstimatedDurationMs ? `<small class="mr-est" title="GPS 기록이 끊긴 구간을 리프트 승강장 위치로 추정한 탑승 시간 ${esc(V.formatDuration(s.liftEstimatedDurationMs))}">${s.liftEstimatedDurationMs >= s.liftDurationMs ? '추정' : '일부 추정'}</small>` : ''}`, time(s.liftDurationMs), 'mr-time mr-warn')}
-        ${stat('하이크업 시간', time(s.ascentDurationMs), 'mr-time mr-ok')}
-        ${stat('휴식 시간', time(s.stopDurationMs), 'mr-time mr-rest')}
-        ${stat('미확인 시간', time(s.unknownDurationMs), 'mr-time mr-unknown')}
-        ${stat('일시정지 시간', time(s.pauseDurationMs), 'mr-time mr-muted')}
-        ${stat('기록 공백 시간', time(s.gpsGapDurationMs), 'mr-time mr-gap')}
+    <section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon('terrain', 'mr-accent')}<h3>${L('GPS 경로')}</h3></div>
+      <button type="button" class="mr-fold-btn" data-action="open-gps" aria-haspopup="dialog">${L('상세보기')}${icon('open_in_full')}</button></div></section>
+    ${untimed ? '' : `${fold('runs', '개별 라이딩 구간', F('총 {0}회', runs.length), `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
+        <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${esc(runTitle(r))}</b>
+          <span class="mr-small">${esc(F('거리 {0}km · 하강 {1}m · {2}', V.km(r.distanceM) ?? '—', V.whole(r.dropM) ?? '—', V.formatDuration(r.durationMs)))}</span></div></div>
+        <div class="mr-right"><b class="mr-accent mr-block">${V.kmh(r.maxSpeedMps) ?? '—'} km/h</b><span class="mr-small">${L('최고 속도')}</span></div></button>`).join('')
+        : `<p class="mr-small">${L('분석된 활주 구간이 없습니다.')}</p>`}</div>`)}
+    ${fold('stats', '라이딩 통계', hr ? L('심박 데이터 기록됨') : '', `<div class="mr-stat-grid mr-stat-4">
+        ${stat(L('총 이동 거리'), val(V.km(s.totalDistanceM), 'km'), 'mr-mid')}
+        ${stat(L('실제 활주 거리'), val(V.km(s.runDistanceM), 'km'), 'mr-mid mr-accent', true)}
+        ${stat(L('최고 속도'), val(V.kmh(s.maxSpeedMps), 'km/h'), 'mr-mid')}
+        ${stat(L('평균 활주 속도'), val(V.kmh(s.averageRunSpeedMps), 'km/h'), 'mr-mid')}
+        ${stat(L('누적 하강 고도'), val(V.whole(s.descentM), 'm'), 'mr-mid mr-accent')}
+        ${stat(L('최고 고도'), val(V.whole(s.highestElevationM), 'm'), 'mr-mid')}
+        ${stat(L('라이딩 횟수'), val(s.rideCount, '회'), 'mr-mid')}
+        ${stat(L('리프트 탑승 횟수'), `${val(s.liftCount, '회')}${s.liftCountEstimated ? `<small class="mr-est" title="${L('GPS 기록이 끊긴 구간을 리프트 승강장 위치로 추정한 탑승')}">${esc(F('추정 {0}', s.liftCountEstimated))}</small>` : ''}`, 'mr-mid mr-warn')}
+        ${stat(L('전체 이용 시간'), time(s.totalElapsedMs), 'mr-time')}
+        ${stat(L('실제 활주 시간'), time(s.runDurationMs), 'mr-time mr-accent')}
+        ${stat(`${L('리프트 탑승 시간')}${s.liftEstimatedDurationMs ? `<small class="mr-est" title="${esc(F('GPS 기록이 끊긴 구간을 리프트 승강장 위치로 추정한 탑승 시간 {0}', V.formatDuration(s.liftEstimatedDurationMs)))}">${L(s.liftEstimatedDurationMs >= s.liftDurationMs ? '추정' : '일부 추정')}</small>` : ''}`, time(s.liftDurationMs), 'mr-time mr-warn')}
+        ${stat(L('하이크업 시간'), time(s.ascentDurationMs), 'mr-time mr-ok')}
+        ${stat(L('휴식 시간'), time(s.stopDurationMs), 'mr-time mr-rest')}
+        ${stat(L('미확인 시간'), time(s.unknownDurationMs), 'mr-time mr-unknown')}
+        ${stat(L('일시정지 시간'), time(s.pauseDurationMs), 'mr-time mr-muted')}
+        ${stat(L('기록 공백 시간'), time(s.gpsGapDurationMs), 'mr-time mr-gap')}
       </div>
-      ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon('favorite', 'mr-err mr-fill')}<div><b class="mr-block">심박수 (HEART RATE)</b><span class="mr-small">기록 파일의 심박 데이터</span></div></div>
-        <div class="mr-right"><b class="mr-block">평균 ${hr.avg} bpm</b><span class="mr-small">최대 ${hr.max} bpm</span></div></div>` : ''}
-      <div class="mr-sub mr-pad-sm"><div class="mr-row"><b class="mr-h3-sm">시간 비율 분석</b><span class="mr-mono">${shares ? `TOTAL ${V.formatShortDuration(shares.total)}` : ''}</span></div>
-        ${shares ? `<div class="mr-ratio">${shares.items.filter(i => i.ms > 0).map(i => `<div style="width:${i.pct}%;background:${V.SEGMENT_STYLE[i.type].color}" title="${V.SEGMENT_STYLE[i.type].label} ${i.pct}%"></div>`).join('')}</div>
-        <div class="mr-ratio-legend">${shares.items.filter(i => i.ms > 0).map(i => `<span><i style="background:${V.SEGMENT_STYLE[i.type].color}"></i>${V.SEGMENT_STYLE[i.type].label}${i.type === 'LIFT' && s.liftEstimatedDurationMs ? (s.liftEstimatedDurationMs >= s.liftDurationMs ? '(추정)' : '(추정 포함)') : ''} ${i.pct}%</span>`).join('')}</div>
-        ${s.gpsGapDurationMs ? `<p class="mr-small mr-gap-note">기록 공백은 GPS 위치가 저장되지 않은 시간으로, 휴식·대기·기록 중단 등이 포함될 수 있습니다.</p>` : ''}`
-        : '<p class="mr-small">구간 분석 결과가 없습니다.</p>'}</div>`)}`}
+      ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon('favorite', 'mr-err mr-fill')}<div><b class="mr-block">${L('심박수 (HEART RATE)')}</b><span class="mr-small">${L('기록 파일의 심박 데이터')}</span></div></div>
+        <div class="mr-right"><b class="mr-block">${esc(F('평균 {0} bpm', hr.avg))}</b><span class="mr-small">${esc(F('최대 {0} bpm', hr.max))}</span></div></div>` : ''}
+      <div class="mr-sub mr-pad-sm"><div class="mr-row"><b class="mr-h3-sm">${L('시간 비율 분석')}</b><span class="mr-mono">${shares ? `TOTAL ${V.formatShortDuration(shares.total)}` : ''}</span></div>
+        ${shares ? `<div class="mr-ratio">${shares.items.filter(i => i.ms > 0).map(i => `<div style="width:${i.pct}%;background:${V.SEGMENT_STYLE[i.type].color}" title="${L(V.SEGMENT_STYLE[i.type].label)} ${i.pct}%"></div>`).join('')}</div>
+        <div class="mr-ratio-legend">${shares.items.filter(i => i.ms > 0).map(i => `<span><i style="background:${V.SEGMENT_STYLE[i.type].color}"></i>${L(V.SEGMENT_STYLE[i.type].label)}${i.type === 'LIFT' && s.liftEstimatedDurationMs ? L(s.liftEstimatedDurationMs >= s.liftDurationMs ? '(추정)' : '(추정 포함)') : ''} ${i.pct}%</span>`).join('')}</div>
+        ${s.gpsGapDurationMs ? `<p class="mr-small mr-gap-note">${L('기록 공백은 GPS 위치가 저장되지 않은 시간으로, 휴식·대기·기록 중단 등이 포함될 수 있습니다.')}</p>` : ''}`
+        : `<p class="mr-small">${L('구간 분석 결과가 없습니다.')}</p>`}</div>`)}`}
     <section class="mr-card mr-pad mr-stack-sm">
-      <div class="mr-row"><h3 class="mr-h2-text">라이딩 메모</h3>${editable ? `<button type="button" class="mr-link" data-action="edit" data-focus-field="memo">${memo ? '메모 수정' : '메모 추가'}</button>` : ''}</div>
-      ${memo ? `<p class="mr-memo">${esc(memo)}</p>` : '<p class="mr-small">등록된 메모가 없습니다.</p>'}
+      <div class="mr-row"><h3 class="mr-h2-text">${L('라이딩 메모')}</h3>${editable ? `<button type="button" class="mr-link" data-action="edit" data-focus-field="memo">${L(memo ? '메모 수정' : '메모 추가')}</button>` : ''}</div>
+      ${memo ? `<p class="mr-memo">${esc(memo)}</p>` : `<p class="mr-small">${L('등록된 메모가 없습니다.')}</p>`}
     </section>
   </main>
   ${openRun ? runModal(openRun) : state.gpsModal ? gpsModal(a, resort, range) : ''}
   ${state.deleteConfirm ? `<div class="mr-modal mr-delete-overlay" data-modal="delete" data-backdrop role="presentation">
     <section class="mr-dialog mr-delete-dialog" role="alertdialog" aria-modal="true" aria-labelledby="mrDeleteTitle" aria-describedby="mrDeleteMessage">
-      <h2 id="mrDeleteTitle">이 라이딩 기록을 삭제할까요?</h2>
-      <p id="mrDeleteMessage">삭제한 기록은 되돌릴 수 없습니다.</p>
-      ${state.deleteError ? `<p class="mr-err" role="alert">${esc(state.deleteError)}</p>` : ''}
-      <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="delete-cancel" ${state.deleting ? 'disabled' : ''}>취소</button>
-      <button type="button" class="mr-btn mr-btn-danger" data-action="delete-confirm" ${state.deleting ? 'disabled' : ''}>${state.deleting ? '삭제 중…' : '삭제'}</button></div>
+      <h2 id="mrDeleteTitle">${L('이 라이딩 기록을 삭제할까요?')}</h2>
+      <p id="mrDeleteMessage">${L('삭제한 기록은 되돌릴 수 없습니다.')}</p>
+      ${state.deleteError ? `<p class="mr-err" role="alert">${esc(L(state.deleteError))}</p>` : ''}
+      <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="delete-cancel" ${state.deleting ? 'disabled' : ''}>${L('취소')}</button>
+      <button type="button" class="mr-btn mr-btn-danger" data-action="delete-confirm" ${state.deleting ? 'disabled' : ''}>${L(state.deleting ? '삭제 중…' : '삭제')}</button></div>
     </section></div>` : ''}`;
 }
 
@@ -371,30 +383,30 @@ function editView(a) {
   const preview = d.photo ? (d.photoUrl ||= URL.createObjectURL(d.photo.blob)) : null;
   return `${header({kicker: 'EDIT RIDE', title: '라이딩 편집'})}
   <main class="mr-main mr-main-dock mr-edit">
-    ${d.error ? `<section class="mr-card mr-pad mr-alert" role="alert">${icon('error', 'mr-err')}<div><b>저장하지 못했습니다</b><p>${esc(d.error)}</p></div></section>` : ''}
+    ${d.error ? `<section class="mr-card mr-pad mr-alert" role="alert">${icon('error', 'mr-err')}<div><b>${L('저장하지 못했습니다')}</b><p>${esc(L(d.error))}</p></div></section>` : ''}
     <section class="mr-card mr-pad mr-stack-sm">
-      <label class="mr-field"><span>라이딩 제목</span><input type="text" id="mrEditTitle" data-input="edit-title" maxlength="${RIDE_EDIT_LIMITS.title}" value="${esc(d.title)}" placeholder="${esc(a.name)}" autocomplete="off"></label>
-      <p class="mr-small">비워 두면 원래 제목(${esc(a.name)})을 사용합니다.</p>
+      <label class="mr-field"><span>${L('라이딩 제목')}</span><input type="text" id="mrEditTitle" data-input="edit-title" maxlength="${RIDE_EDIT_LIMITS.title}" value="${esc(d.title)}" placeholder="${esc(L(a.name))}" autocomplete="off"></label>
+      <p class="mr-small">${esc(F('비워 두면 원래 제목({0})을 사용합니다.', L(a.name)))}</p>
     </section>
     <section class="mr-card mr-pad mr-stack-sm">
-      <div class="mr-row"><span class="mr-label mr-muted-label">사진</span><span class="mr-mono">${d.photo ? `${d.photo.width}×${d.photo.height} · ${esc(V.formatBytes(d.photo.bytes))}` : '1장'}</span></div>
-      <div class="mr-edit-photo">${preview ? `<img src="${preview}" alt="라이딩 사진 미리보기">`
-        : `<div class="mr-edit-photo-empty">${icon(d.photoBusy ? 'progress_activity' : 'add_photo_alternate', d.photoBusy ? 'mr-spin' : '')}<span>${d.photoBusy ? '사진 압축 중…' : '등록된 사진이 없습니다'}</span></div>`}</div>
+      <div class="mr-row"><span class="mr-label mr-muted-label">${L('사진')}</span><span class="mr-mono">${d.photo ? `${d.photo.width}×${d.photo.height} · ${esc(V.formatBytes(d.photo.bytes))}` : L('1장')}</span></div>
+      <div class="mr-edit-photo">${preview ? `<img src="${preview}" alt="${L('라이딩 사진 미리보기')}">`
+        : `<div class="mr-edit-photo-empty">${icon(d.photoBusy ? 'progress_activity' : 'add_photo_alternate', d.photoBusy ? 'mr-spin' : '')}<span>${L(d.photoBusy ? '사진 압축 중…' : '등록된 사진이 없습니다')}</span></div>`}</div>
       <div class="mr-edit-actions">
-        <label class="mr-btn mr-btn-ghost${d.photoBusy ? ' is-disabled' : ''}">${icon(d.photo ? 'swap_horiz' : 'add_photo_alternate')}<span>${d.photo ? '사진 교체' : '사진 추가'}</span>
+        <label class="mr-btn mr-btn-ghost${d.photoBusy ? ' is-disabled' : ''}">${icon(d.photo ? 'swap_horiz' : 'add_photo_alternate')}<span>${L(d.photo ? '사진 교체' : '사진 추가')}</span>
           <input type="file" accept="image/*" class="mr-sr" data-input="edit-photo" ${d.photoBusy ? 'disabled' : ''}></label>
-        ${d.photo ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="photo-remove" ${d.photoBusy ? 'disabled' : ''}>${icon('delete')}<span>사진 삭제</span></button>` : ''}
+        ${d.photo ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="photo-remove" ${d.photoBusy ? 'disabled' : ''}>${icon('delete')}<span>${L('사진 삭제')}</span></button>` : ''}
       </div>
-      <p class="mr-small">긴 변 1920px · 500KB 이하로 압축해 이 기기에만 저장합니다.</p>
+      <p class="mr-small">${L('긴 변 1920px · 500KB 이하로 압축해 이 기기에만 저장합니다.')}</p>
     </section>
     <section class="mr-card mr-pad mr-stack-sm">
-      <label class="mr-field"><span class="mr-row">라이딩 메모<span class="mr-mono" data-memo-count>${d.memo.length}/${RIDE_EDIT_LIMITS.memo}</span></span>
-      <textarea id="mrEditMemo" data-input="edit-memo" maxlength="${RIDE_EDIT_LIMITS.memo}" rows="6" placeholder="설질, 함께 탄 사람, 기억할 내용을 적어 두세요.">${esc(d.memo)}</textarea></label>
+      <label class="mr-field"><span class="mr-row">${L('라이딩 메모')}<span class="mr-mono" data-memo-count>${d.memo.length}/${RIDE_EDIT_LIMITS.memo}</span></span>
+      <textarea id="mrEditMemo" data-input="edit-memo" maxlength="${RIDE_EDIT_LIMITS.memo}" rows="6" placeholder="${L('설질, 함께 탄 사람, 기억할 내용을 적어 두세요.')}">${esc(d.memo)}</textarea></label>
     </section>
   </main>
   <footer class="mr-dock mr-dock-2">
-    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${d.saving ? 'disabled' : ''}>취소</button>
-    <button type="button" class="mr-btn mr-btn-primary" data-action="save-edit" ${d.saving || d.photoBusy ? 'disabled' : ''}>${d.saving ? '저장 중…' : '저장'}</button>
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${d.saving ? 'disabled' : ''}>${L('취소')}</button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="save-edit" ${d.saving || d.photoBusy ? 'disabled' : ''}>${L(d.saving ? '저장 중…' : '저장')}</button>
   </footer>`;
 }
 
@@ -453,7 +465,7 @@ async function saveEdit() {
 function leaveEdit() {
   const d = state.edit;
   if (d?.saving || d?.photoBusy) return true;
-  if (d?.dirty && !window.confirm('저장하지 않은 변경 사항이 있습니다. 편집을 종료할까요?')) return true;
+  if (d?.dirty && !window.confirm(L('저장하지 않은 변경 사항이 있습니다. 편집을 종료할까요?'))) return true;
   dropEdit();
   state.view = 'detail';
   void render({focus: false}).then(() => {
@@ -468,13 +480,13 @@ function shareView() {
   const c = state.share;
   return `${header({kicker: 'SHARE CARD', title: 'SNS 공유 카드'})}
   <main class="mr-main mr-main-dock mr-share">
-    <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="공유 카드 미리보기 (1080×1920)">`
-      : `<div class="mr-share-wait">${icon(c.error ? 'error' : 'progress_activity', c.error ? 'mr-err' : 'mr-spin')}<span>${esc(c.error || '공유 카드를 만드는 중…')}</span></div>`}</figure>
-    <p class="mr-small mr-share-note" role="status">${esc(c.status || '카드는 이 기기에서만 만들어지며 서버에 올라가지 않습니다.')}</p>
+    <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="${L('공유 카드 미리보기 (1080×1920)')}">`
+      : `<div class="mr-share-wait">${icon(c.error ? 'error' : 'progress_activity', c.error ? 'mr-err' : 'mr-spin')}<span>${esc(L(c.error || '공유 카드를 만드는 중…'))}</span></div>`}</figure>
+    <p class="mr-small mr-share-note" role="status">${esc(L(c.status || '카드는 이 기기에서만 만들어지며 서버에 올라가지 않습니다.'))}</p>
   </main>
   <footer class="mr-dock mr-dock-2">
-    <button type="button" class="mr-btn mr-btn-ghost" data-action="card-save" ${c.url && !c.busy ? '' : 'disabled'}>${icon('download')}<span>이미지 저장</span></button>
-    <button type="button" class="mr-btn mr-btn-primary" data-action="card-share" ${c.url && !c.busy ? '' : 'disabled'}>${icon('share')}<span>공유</span></button>
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="card-save" ${c.url && !c.busy ? '' : 'disabled'}>${icon('download')}<span>${L('이미지 저장')}</span></button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="card-share" ${c.url && !c.busy ? '' : 'disabled'}>${icon('share')}<span>${L('공유')}</span></button>
   </footer>`;
 }
 
@@ -510,7 +522,7 @@ async function openShare() {
     const extras = await loadEstimatedLifts(a).catch(() => []);
     const points = a.tracks.flatMap(track => track.points);
     const edit = editOf(a);
-    const canvas = await renderShareCard({activity: a, title: titleOf(a), memo: edit?.memo || null, photo: edit?.photo?.blob || null,
+    const canvas = await renderShareCard({activity: a, title: shownTitle(a), memo: edit?.memo || null, photo: edit?.photo?.blob || null,
       resort: V.resortOf(a), series: d.series, timeline: d.timeline, extras,
       bearing: window.PowderlineAutoBearing?.elevationBearing(points)?.bearing ?? 0});
     const blob = await shareCardBlob(canvas);
@@ -576,7 +588,7 @@ async function sendCard() {
     if (share && fs) {
       c.busy = true;
       const written = await fs.writeFile({path: c.fileName, data: await blobBase64(c.blob), directory: 'CACHE'});
-      await share.share({title, dialogTitle: '공유 카드 보내기', files: [written.uri]});
+      await share.share({title, dialogTitle: L('공유 카드 보내기'), files: [written.uri]});
       return;
     }
     const file = new File([c.blob], c.fileName, {type: 'image/png'});
@@ -597,8 +609,8 @@ async function sendCard() {
 function fold(key, title, meta, body) {
   const open = state.folds[key];
   return `<section class="mr-card mr-pad mr-stack-sm mr-fold" data-fold="${key}">
-    <div class="mr-row"><div class="mr-h2"><h3 class="mr-h2-text">${esc(title)}</h3>${meta ? `<span class="mr-mono">${esc(meta)}</span>` : ''}</div>
-      <button type="button" class="mr-fold-btn" data-action="fold" data-fold-key="${key}" aria-expanded="${open}" aria-controls="mrFold-${key}">${open ? '접기' : '상세보기'}${icon(open ? 'expand_less' : 'expand_more')}</button></div>
+    <div class="mr-row"><div class="mr-h2"><h3 class="mr-h2-text">${esc(L(title))}</h3>${meta ? `<span class="mr-mono">${esc(meta)}</span>` : ''}</div>
+      <button type="button" class="mr-fold-btn" data-action="fold" data-fold-key="${key}" aria-expanded="${open}" aria-controls="mrFold-${key}">${L(open ? '접기' : '상세보기')}${icon(open ? 'expand_less' : 'expand_more')}</button></div>
     <div class="mr-fold-body mr-stack" id="mrFold-${key}"${open ? '' : ' hidden'}>${body}</div>
   </section>`;
 }
@@ -607,16 +619,16 @@ function toggleFold(button) {
   state.folds[key] = open;
   screen.querySelector(`#mrFold-${key}`).hidden = !open;
   button.setAttribute('aria-expanded', String(open));
-  button.innerHTML = `${open ? '접기' : '상세보기'}${icon(open ? 'expand_less' : 'expand_more')}`;
+  button.innerHTML = `${L(open ? '접기' : '상세보기')}${icon(open ? 'expand_less' : 'expand_more')}`;
 }
 
 // Readout + elevation / speed charts of one chart context (the whole ride, or one run in the modal).
 function chartsBlock(c, s, range) {
   return `<div class="mr-charts" data-charts>
-    <div class="mr-readout" data-readout aria-live="polite">시각 · 고도 · 속도</div>
+    <div class="mr-readout" data-readout aria-live="polite">${L('시각 · 고도 · 속도')}</div>
     <div class="mr-chart-grid">
-      <div class="mr-chart-row"><div class="mr-row"><b>고도</b><span class="mr-mono mr-accent">${range ? `${V.whole(range.min)}m – ${V.whole(range.max)}m` : '—'}</span></div>${chart(c.series, 'elevation', c.x0, c.x1, c.timeline, c.activity, {fill: true})}</div>
-      <div class="mr-chart-row"><div class="mr-row"><b>속도</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${V.kmh(s.maxSpeedMps)} km/h` : '—'}</span></div>${chart(c.series, 'speed', c.x0, c.x1, c.timeline, c.activity)}</div>
+      <div class="mr-chart-row"><div class="mr-row"><b>${L('고도')}</b><span class="mr-mono mr-accent">${range ? `${V.whole(range.min)}m – ${V.whole(range.max)}m` : '—'}</span></div>${chart(c.series, 'elevation', c.x0, c.x1, c.timeline, c.activity, {fill: true})}</div>
+      <div class="mr-chart-row"><div class="mr-row"><b>${L('속도')}</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${V.kmh(s.maxSpeedMps)} km/h` : '—'}</span></div>${chart(c.series, 'speed', c.x0, c.x1, c.timeline, c.activity)}</div>
     </div></div>`;
 }
 
@@ -624,8 +636,8 @@ function chartsBlock(c, s, range) {
 function gpsArea(activity, {slot, chartContext, summary, range, place}) {
   return `<div class="mr-gps-area">
     <div class="mr-map-slot" data-map-slot="${slot}">${routeSvg(activity, {w: 400, h: 220})}</div>
-    <div class="mr-gps-location"><span>${esc(place || '위치 미확인')}${range ? ` · PEAK ${V.whole(range.max)}m → BASE ${V.whole(range.min)}m` : ''}</span>
-      <button type="button" class="mr-dialog-close" data-action="map-fit" aria-label="경로 전체 보기" title="경로 전체 보기">${icon('fit_screen')}</button></div>
+    <div class="mr-gps-location"><span>${esc(L(place || '위치 미확인'))}${range ? ` · PEAK ${V.whole(range.max)}m → BASE ${V.whole(range.min)}m` : ''}</span>
+      <button type="button" class="mr-dialog-close" data-action="map-fit" aria-label="${L('경로 전체 보기')}" title="${L('경로 전체 보기')}">${icon('fit_screen')}</button></div>
     ${chartContext ? chartsBlock(chartContext, summary, range) : ''}
   </div>`;
 }
@@ -633,7 +645,7 @@ function gpsArea(activity, {slot, chartContext, summary, range, place}) {
 function gpsModal(activity, resort, range) {
   return `<div class="mr-modal mr-gps-overlay" data-backdrop data-modal="gps" role="presentation">
     <section class="mr-dialog mr-gps-dialog" role="dialog" aria-modal="true" aria-labelledby="mrGpsTitle">
-      <header class="mr-dialog-head"><h2 id="mrGpsTitle" tabindex="-1">GPS 경로</h2></header>
+      <header class="mr-dialog-head"><h2 id="mrGpsTitle" tabindex="-1">${L('GPS 경로')}</h2></header>
       ${legend(activity)}
       ${gpsArea(activity, {slot: 'ride', chartContext: state.chart, summary: activity.summary || {}, range, place: resort?.name})}
     </section></div>`;
@@ -665,15 +677,15 @@ function runModal(r) {
   const z = slice.tracks[0].points.map(q => q.elevationM).filter(v => v != null && Number.isFinite(v));
   return `<div class="mr-modal mr-gps-overlay" data-backdrop data-modal="run" role="presentation">
     <section class="mr-dialog mr-gps-dialog mr-run-dialog" role="dialog" aria-modal="true" aria-labelledby="mrRunTitle">
-      <header class="mr-dialog-head"><h2 id="mrRunTitle" tabindex="-1"><span class="mr-run-no">R${r.index}</span>${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} 출발` : `활주 ${r.index}`}</h2></header>
+      <header class="mr-dialog-head"><h2 id="mrRunTitle" tabindex="-1"><span class="mr-run-no">R${r.index}</span>${esc(runTitle(r))}</h2></header>
       ${gpsArea(slice, {slot: 'run', chartContext: state.runChart, summary: {maxSpeedMps: r.maxSpeedMps},
         range: z.length ? {min: Math.min(...z), max: Math.max(...z)} : null, place: V.resortOf(state.mapActivity)?.name})}
       <div class="mr-key-stats mr-run-stats">
-        ${tile('거리', val(V.km(r.distanceM), 'km'), 'mr-accent')}
-        ${tile('소요 시간', esc(compactDuration(r.durationMs)))}
-        ${tile('최고 속도', val(V.kmh(r.maxSpeedMps), 'km/h'))}
-        ${tile('평균 속도', val(V.kmh(r.averageSpeedMps), 'km/h'))}
-        ${tile('하강 고도', val(V.whole(r.descentM), 'm'))}
+        ${tile(LS('거리'), val(V.km(r.distanceM), 'km'), 'mr-accent')}
+        ${tile(LS('소요 시간'), esc(compactDuration(r.durationMs)))}
+        ${tile(LS('최고 속도'), val(V.kmh(r.maxSpeedMps), 'km/h'))}
+        ${tile(LS('평균 속도'), val(V.kmh(r.averageSpeedMps), 'km/h'))}
+        ${tile(LS('하강 고도'), val(V.whole(r.descentM), 'm'))}
       </div>
     </section></div>`;
 }
@@ -704,7 +716,7 @@ async function render({focus = true} = {}) {
     }
   } catch (error) {
     console.warn('MY RIDE render failed:', error);
-    html = `${header({kicker: 'MY RIDE', title: '내 라이딩 기록'})}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon('error', 'mr-err')}<div><b>기기 저장소를 열 수 없습니다.</b><p>브라우저 저장 공간 설정을 확인해 주세요.</p></div></section></main>`;
+    html = `${header({kicker: 'MY RIDE', title: '내 라이딩 기록'})}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon('error', 'mr-err')}<div><b>${L('기기 저장소를 열 수 없습니다.')}</b><p>${L('브라우저 저장 공간 설정을 확인해 주세요.')}</p></div></section></main>`;
   }
   if (screen.hidden) return;
   const searching = document.activeElement?.dataset?.input === 'query';
@@ -757,10 +769,10 @@ function showAt(t, {exact = false, c = activeChart()} = {}) {
   if (out && entry) {
     const style = V.SEGMENT_STYLE[entry.type];
     const inferred = !measured;
-    const kind = inferred ? '<em class="mr-kind is-est">추정 위치·값</em>' : '<em class="mr-kind">실제 기록</em>';
+    const kind = inferred ? `<em class="mr-kind is-est">${L('추정 위치·값')}</em>` : `<em class="mr-kind">${L('실제 기록')}</em>`;
     const z = inferred ? V.displayValueAt(c.series, 'elevation', t, {interpolate: true}) : hit.sample.elevation;
     const speed = inferred ? V.displayValueAt(c.series, 'speed', t, {interpolate: true}) : hit.sample.speed;
-    const values = `<span>${esc(hm(t))}</span><span>고도 <b>${z == null ? '—' : `${esc(V.whole(z))} m`}</b></span><span>속도 <b>${speed == null ? '—' : `${esc(V.kmh(speed))} km/h`}</b></span>`;
+    const values = `<span>${esc(hm(t))}</span><span>${L('고도')} <b>${z == null ? '—' : `${esc(V.whole(z))} m`}</b></span><span>${L('속도')} <b>${speed == null ? '—' : `${esc(V.kmh(speed))} km/h`}</b></span>`;
     out.innerHTML = `<b class="mr-seg"><i style="background:${style.color}"></i>${esc(style.label)}</b>${kind}
       <span class="mr-seg-time">${esc(hm(entry.t0))}–${esc(hm(entry.t1))} · ${esc(V.formatDuration(entry.t1 - entry.t0))}</span>${values}`;
   }
@@ -1066,7 +1078,7 @@ function bind() {
     if (input.dataset.input === 'query') {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => { state.filters.query = input.value; void render({focus: false}); }, 200);
-    } else if (input.dataset.input === 'title' && state.pending) state.pending.title = input.value;
+    } else if (input.dataset.input === 'title' && state.pending) { state.pending.title = input.value; state.pending.titleEdited = true; } // untouched = the file's own name is saved (shown translated only)
     else if (state.edit && (input.dataset.input === 'edit-title' || input.dataset.input === 'edit-memo')) {
       state.edit[input.dataset.input === 'edit-title' ? 'title' : 'memo'] = input.value;
       state.edit.dirty = true;
@@ -1117,6 +1129,8 @@ function initialize() {
   if (!screen) return;
   bind();
   void refreshEntry();
+  // Language switch (i18n.js): draw the open screen / the account entry again in the new language (data unchanged).
+  window.addEventListener('powderline:languagechange', () => { if (screen && !screen.hidden) void render({focus: false}); else void refreshEntry(); });
   // The app switched to another screen (tab, deep link, notification): leave MY RIDE.
   new MutationObserver(() => { if (document.body.dataset.mobileView !== state.openedView) close(); })
     .observe(document.body, {attributes: true, attributeFilter: ['data-mobile-view']});

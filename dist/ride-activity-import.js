@@ -29,9 +29,9 @@
     mod
   ));
 
-  // node_modules/base64-js/index.js
+  // ../powderline-integration/node_modules/base64-js/index.js
   var require_base64_js = __commonJS({
-    "node_modules/base64-js/index.js"(exports) {
+    "../powderline-integration/node_modules/base64-js/index.js"(exports) {
       "use strict";
       exports.byteLength = byteLength;
       exports.toByteArray = toByteArray;
@@ -130,9 +130,9 @@
     }
   });
 
-  // node_modules/ieee754/index.js
+  // ../powderline-integration/node_modules/ieee754/index.js
   var require_ieee754 = __commonJS({
-    "node_modules/ieee754/index.js"(exports) {
+    "../powderline-integration/node_modules/ieee754/index.js"(exports) {
       exports.read = function(buffer, offset, isLE, mLen, nBytes) {
         var e, m;
         var eLen = nBytes * 8 - mLen - 1;
@@ -213,9 +213,9 @@
     }
   });
 
-  // node_modules/buffer/index.js
+  // ../powderline-integration/node_modules/buffer/index.js
   var require_buffer = __commonJS({
-    "node_modules/buffer/index.js"(exports) {
+    "../powderline-integration/node_modules/buffer/index.js"(exports) {
       "use strict";
       var base64 = require_base64_js();
       var ieee754 = require_ieee754();
@@ -1805,10 +1805,10 @@
     }
   });
 
-  // node_modules/fit-file-parser/dist/binary.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/binary.js
   var import_buffer = __toESM(require_buffer(), 1);
 
-  // node_modules/fit-file-parser/dist/profile-lookup-data.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/profile-lookup-data.js
   var FIT_PROFILE_COURSE_POINTS = {
     0: "generic",
     1: "summit",
@@ -2811,7 +2811,7 @@
     254: "all"
   };
 
-  // node_modules/fit-file-parser/dist/profile.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/profile.js
   var PROFILE_MESSAGES = {
     0: {
       0: {
@@ -20108,7 +20108,7 @@
     }
   };
 
-  // node_modules/fit-file-parser/dist/fit.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/fit.js
   var metersInOneKilometer = 1e3;
   var secondsInOneHour = 3600;
   var metersInOneMile = 1609.344;
@@ -20144,7 +20144,7 @@
     types: PROFILE_TYPES
   };
 
-  // node_modules/fit-file-parser/dist/messages.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/messages.js
   function getFieldObject(fieldNum, messageNum) {
     const message = FIT.messages[messageNum];
     if (!message) {
@@ -20166,7 +20166,7 @@
     return inp;
   }
 
-  // node_modules/fit-file-parser/dist/raw-message-reader.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/raw-message-reader.js
   var FIT_BASE_TYPE_WIDTHS = /* @__PURE__ */ new Map([
     [0, 1],
     [1, 1],
@@ -20197,7 +20197,7 @@
     return FIT_BASE_TYPE_WIDTHS.has(id) ? id : null;
   }
 
-  // node_modules/fit-file-parser/dist/binary.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/binary.js
   var CompressedLocalMsgNumMask = 96;
   var CompressedHeaderMask = 128;
   var CompressedTimestampMask = 31;
@@ -20905,7 +20905,7 @@
     return crc;
   }
 
-  // node_modules/fit-file-parser/dist/helper.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/helper.js
   function timestampValue(value) {
     if (value === void 0 || value === null) {
       return void 0;
@@ -20973,7 +20973,7 @@
     return sessions;
   }
 
-  // node_modules/fit-file-parser/dist/fit-encoder.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/fit-encoder.js
   var BIGINT_ZERO = BigInt(0);
   var BIGINT_EIGHT = BigInt(8);
   var BIGINT_BYTE_MASK = BigInt(255);
@@ -21002,7 +21002,7 @@
     FitBaseType2[FitBaseType2["Uint64z"] = 144] = "Uint64z";
   })(FitBaseType || (FitBaseType = {}));
 
-  // node_modules/fit-file-parser/dist/profile-lookup.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/profile-lookup.js
   function normalizeProfileName(value) {
     return value.trim().toLowerCase().replace(/[\s_-]/g, "");
   }
@@ -21013,7 +21013,7 @@
   var FIT_PROFILE_SUB_SPORT_IDS = createProfileIdMap(FIT_PROFILE_SUB_SPORTS);
   var FIT_PROFILE_COURSE_POINT_IDS = createProfileIdMap(FIT_PROFILE_COURSE_POINTS);
 
-  // node_modules/fit-file-parser/dist/fit-parser.js
+  // ../powderline-integration/node_modules/fit-file-parser/dist/fit-parser.js
   var __awaiter = function(thisArg, _arguments, P, generator) {
     function adopt(value) {
       return value instanceof P ? value : new P(function(resolve) {
@@ -23407,6 +23407,8 @@
   var LINE = "rgba(148, 163, 184, 0.28)";
   var LOGO_URL = "./assets/powderline-logo.png";
   var font = (size, weight = 400, style = "") => `${style ? `${style} ` : ""}${weight} ${size}px ${FONT}`;
+  var tr = (text) => globalThis.PowderlineI18n?.tr ? globalThis.PowderlineI18n.tr(text) : text;
+  var trIn = (context, text) => globalThis.PowderlineI18n?.trIn ? globalThis.PowderlineI18n.trIn(context, text) : text;
   async function loadFonts() {
     if (typeof document === "undefined" || !document.fonts?.load) return;
     const wanted2 = [font(40, 400), font(40, 600), font(40, 700), font(120, 700, "italic"), `48px ${ICON}`];
@@ -23696,7 +23698,7 @@
     ctx.shadowBlur = 12;
     titleLines.forEach((line, i) => ctx.fillText(line, PAD, 184 + i * 62));
     ctx.shadowBlur = 0;
-    const date = dateLabel(a, { weekday: true });
+    const date = tr(dateLabel(a, { weekday: true }));
     const dateY = 184 + (titleLines.length - 1) * 62 + 40;
     ctx.font = font(26, 500);
     ctx.fillStyle = INK;
@@ -23706,7 +23708,7 @@
       icon(ctx, "location_on", pinX, dateY - 9, 27, CYAN);
       ctx.font = font(26, 500);
       ctx.fillStyle = INK;
-      ctx.fillText(ellipsize(ctx, resort.name, CARD_W - PAD - pinX - 38), pinX + 35, dateY);
+      ctx.fillText(ellipsize(ctx, tr(resort.name), CARD_W - PAD - pinX - 38), pinX + 35, dateY);
     }
     if (data.memo?.trim()) {
       ctx.font = font(26, 400);
@@ -23717,6 +23719,9 @@
     const panelY = footerTop - 18 - panelH;
     const row2Y = panelY - 16 - 92, row1Y = row2Y - 20 - 108;
     const stat = (x, w, top, iconName, label, value, unit, opts = {}) => {
+      label = trIn("card", label);
+      unit = unit ? trIn("unit", unit) : unit;
+      if (opts.note) opts = { ...opts, note: tr(opts.note) };
       const iconSize = opts.small ? 32 : 38;
       icon(ctx, iconName, x, top + (opts.small ? 46 : 52), iconSize, INK);
       const tx = x + iconSize + 8;
@@ -23796,23 +23801,35 @@
       ctx.lineWidth = 1;
       ctx.stroke();
     }
-    const drewTrack = drawTrack(ctx, { x: px0 + 30, y: panelY + 22, w: pw - 60, h: panelH - 44 }, a, data.bearing);
+    const TITLE_BAND = 60;
+    const panelTitle = (text, x) => {
+      ctx.save();
+      ctx.font = font(24, 600);
+      ctx.fillStyle = "#CBD5E1";
+      ctx.textBaseline = "alphabetic";
+      if ("letterSpacing" in ctx) ctx.letterSpacing = "3px";
+      ctx.fillText(text, x + 24, panelY + 42);
+      ctx.restore();
+    };
+    panelTitle("GPS ROUTE", px0);
+    panelTitle("ELEVATION PROFILE", px0 + pw + gap);
+    const drewTrack = drawTrack(ctx, { x: px0 + 30, y: panelY + TITLE_BAND, w: pw - 60, h: panelH - TITLE_BAND - 22 }, a, data.bearing);
     if (!drewTrack) {
       ctx.font = font(19, 400);
       ctx.fillStyle = MUTED;
-      ctx.fillText("\uD45C\uC2DC\uD560 GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4", px0 + 24, panelY + 110);
+      ctx.fillText(tr("\uD45C\uC2DC\uD560 GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4"), px0 + 24, panelY + 110);
     }
     const qx = px0 + pw + gap;
-    const drewProfile = drawProfile(ctx, { x: qx + 24, y: panelY + 26, w: pw - 48, h: panelH - 76 }, data.series, data.timeline);
+    const drewProfile = drawProfile(ctx, { x: qx + 24, y: panelY + TITLE_BAND, w: pw - 48, h: panelH - TITLE_BAND - 50 }, data.series, data.timeline);
     if (!drewProfile) {
       ctx.font = font(19, 400);
       ctx.fillStyle = MUTED;
-      ctx.fillText("\uACE0\uB3C4 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4", qx + 24, panelY + 110);
+      ctx.fillText(tr("\uACE0\uB3C4 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4"), qx + 24, panelY + 110);
     }
     if (n0(s.totalAscentM) != null) {
       ctx.font = font(18, 500);
       ctx.fillStyle = MUTED;
-      ctx.fillText("\u2197 \uC0C1\uC2B9\uACE0\uB3C4", qx + 24, panelY + panelH - 20);
+      ctx.fillText(tr("\u2197 \uC0C1\uC2B9\uACE0\uB3C4"), qx + 24, panelY + panelH - 20);
       ctx.font = font(23, 700);
       ctx.fillStyle = CYAN;
       ctx.fillText(`${whole(s.totalAscentM)} m`, qx + 130, panelY + panelH - 20);
@@ -24159,7 +24176,14 @@
   var $ = (id) => document.getElementById(id);
   var esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   var icon2 = (name, extra = "") => `<span class="material-symbols-outlined${extra ? ` ${extra}` : ""}" aria-hidden="true">${name}</span>`;
-  var val = (value, unit) => value == null ? '<span class="mr-na">\u2014</span>' : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
+  var I18N = () => globalThis.PowderlineI18n;
+  var L = (text) => I18N()?.tr ? I18N().tr(text) : text;
+  var LS = (text) => I18N()?.trIn ? I18N().trIn("short", text) : text;
+  var F = (ko, ...args) => I18N()?.format ? I18N().format(ko, ...args) : ko.replace(/\{(\d)\}/g, (_, i) => args[i] ?? "");
+  var val = (value, unit) => {
+    const u = unit ? I18N()?.trIn ? I18N().trIn("unit", unit) : unit : "";
+    return value == null ? '<span class="mr-na">\u2014</span>' : `${esc(value)}${u ? `<small>${esc(u)}</small>` : ""}`;
+  };
   var MAX_FILE_BYTES2 = 100 * 1024 * 1024;
   var ALL_FILTERS = () => ({ query: "", order: "desc", year: "all" });
   var state = {
@@ -24216,6 +24240,7 @@
   }
   var editOf = (activity) => state.edits.get(activity?.id) || null;
   var titleOf = (activity) => editOf(activity)?.title || activity.name;
+  var shownTitle = (activity) => editOf(activity)?.title || L(activity.name);
   var photoUrls = /* @__PURE__ */ new Map();
   function photoUrl(activity, kind = "thumb") {
     const edit = editOf(activity), blob = edit?.photo?.[kind];
@@ -24239,7 +24264,7 @@
     let count = "\u2014", bytes = "\u2014";
     try {
       const list = await loadActivities();
-      count = `${list.length}\uAC1C`;
+      count = F("{0}\uAC1C", list.length);
       bytes = formatBytes(list.reduce((sum, a) => sum + sizeOf(a), 0));
     } catch {
     }
@@ -24250,25 +24275,25 @@
   }
   function header({ kicker, title, actions = "" }) {
     return `<header class="mr-header"><div class="mr-header-in">
-    <div class="mr-header-left"><div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title" tabindex="-1">${esc(title)}</h1></div></div>
+    <div class="mr-header-left"><div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title" tabindex="-1">${esc(L(title))}</h1></div></div>
     <div class="mr-header-right">${actions}</div></div></header>`;
   }
   function routeSvg(activity, { w = 320, h = 180, cls = "mr-route", label = "GPS \uACBD\uB85C" } = {}) {
     const g = routeGeometry(activity, { w, h });
-    if (!g) return `<div class="${cls} mr-route-empty">${icon2("location_off")}<span>\uD45C\uC2DC\uD560 GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4</span></div>`;
+    if (!g) return `<div class="${cls} mr-route-empty">${icon2("location_off")}<span>${L("\uD45C\uC2DC\uD560 GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4")}</span></div>`;
     const lines = g.lines.map((line) => {
       const style = SEGMENT_STYLE[line.type] || { color: "#38BDF8", dash: null };
       const width = line.type === "RUN" || line.type == null ? 3 : 2.2;
       return `<polyline points="${line.coords.map((c) => c.join(",")).join(" ")}" stroke="${style.color}" stroke-width="${width}"${style.dash ? ` stroke-dasharray="${style.dash}"` : ""} fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
     }).join("");
     const dot = (p, color) => p ? `<circle cx="${p[0]}" cy="${p[1]}" r="4.5" fill="${color}" stroke="#0F1418" stroke-width="2"/>` : "";
-    return `<svg class="${cls}" viewBox="0 0 ${g.w} ${g.h}" role="img" aria-label="${esc(activity.name)} ${esc(label)}">${lines}${dot(g.end, "#38BDF8")}${dot(g.start, "#10B981")}</svg>`;
+    return `<svg class="${cls}" viewBox="0 0 ${g.w} ${g.h}" role="img" aria-label="${esc(shownTitle(activity))} ${esc(L(label))}">${lines}${dot(g.end, "#38BDF8")}${dot(g.start, "#10B981")}</svg>`;
   }
   function legend(activity) {
     if (!activity.segments.length || !hasTime(activity)) return "";
     const counts = segmentCounts(activity);
     const types = SEGMENT_ORDER.filter((t) => counts[t] || t === "RUN" || t === "LIFT");
-    return `<div class="mr-legend">${types.map((t) => `<span><i style="background:${SEGMENT_STYLE[t].color}"></i>${SEGMENT_STYLE[t].label}</span>`).join("")}</div>`;
+    return `<div class="mr-legend">${types.map((t) => `<span><i style="background:${SEGMENT_STYLE[t].color}"></i>${L(SEGMENT_STYLE[t].label)}</span>`).join("")}</div>`;
   }
   function chart(series, key, x0, x1, timeline, activity, { fill = false } = {}) {
     const span = Math.max(x1 - x0, 1);
@@ -24286,7 +24311,7 @@
     });
     const values = series.filter((p) => Number.isFinite(p[key])).map((p) => p[key]).concat(pieces.flatMap((p) => p.points.map((q) => q.y)));
     const strip = `<g class="mr-strip">${timeline.map((e) => `<rect x="${X(e.t0)}" y="86" width="${Math.max(0.4, (e.t1 - e.t0) / span * 300).toFixed(1)}" height="4" fill="${SEGMENT_STYLE[e.type].color}"${e.measured ? "" : ' fill-opacity="0.75"'}/>`).join("")}</g>`;
-    if (values.length < 2) return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${strip}</svg><div class="mr-chart-empty-in">\uCE21\uC815 \uB370\uC774\uD130 \uC5C6\uC74C</div><i class="mr-cursor" hidden></i></div>`;
+    if (values.length < 2) return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${strip}</svg><div class="mr-chart-empty-in">${L("\uCE21\uC815 \uB370\uC774\uD130 \uC5C6\uC74C")}</div><i class="mr-cursor" hidden></i></div>`;
     let y0 = Math.min(...values), y1 = Math.max(...values);
     if (y1 - y0 < 1) {
       y0 -= 1;
@@ -24302,20 +24327,20 @@
   function rideCard(activity) {
     const s = activity.summary || {};
     const resort = resortOf(activity);
-    const status = activity.analysisState === "MISSING_TIME" ? '<span class="mr-badge">\uC2DC\uAC01 \uC815\uBCF4 \uC5C6\uC74C</span>' : needsAnalysis(activity) ? '<span class="mr-badge">\uBD84\uC11D \uB300\uAE30</span>' : "";
+    const status = activity.analysisState === "MISSING_TIME" ? `<span class="mr-badge">${L("\uC2DC\uAC01 \uC815\uBCF4 \uC5C6\uC74C")}</span>` : needsAnalysis(activity) ? `<span class="mr-badge">${L("\uBD84\uC11D \uB300\uAE30")}</span>` : "";
     const thumb = photoUrl(activity, "thumb");
     return `<button type="button" class="mr-card mr-ride-card" data-action="open-detail" data-id="${esc(activity.id)}">
     <div class="mr-ride-thumb">${thumb ? `<img class="mr-thumb-photo" src="${thumb}" alt="" loading="lazy" decoding="async">` : routeSvg(activity, { w: 320, h: 160, cls: "mr-thumb-svg" })}
-      <div class="mr-thumb-tags"><span class="mr-source ${isExternal(activity) ? "mr-source-ext" : ""}">${esc(sourceLabel(activity))}</span>${status}</div>
-      <span class="mr-thumb-note">${thumb ? "\uB77C\uC774\uB529 \uC0AC\uC9C4" : "GPS \uACBD\uB85C \uC378\uB124\uC77C"}</span></div>
+      <div class="mr-thumb-tags"><span class="mr-source ${isExternal(activity) ? "mr-source-ext" : ""}">${esc(L(sourceLabel(activity)))}</span>${status}</div>
+      <span class="mr-thumb-note">${L(thumb ? "\uB77C\uC774\uB529 \uC0AC\uC9C4" : "GPS \uACBD\uB85C \uC378\uB124\uC77C")}</span></div>
     <div class="mr-ride-body">
-      <div><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778")}</span><span class="mr-date">${dateLabel(activity)}</span></div>
-      <h3 class="mr-ride-name">${esc(activity.name)}</h3></div>
+      <div><div class="mr-ride-meta"><span class="mr-resort">${esc(L(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778"))}</span><span class="mr-date">${esc(L(dateLabel(activity)))}</span></div>
+      <h3 class="mr-ride-name">${esc(shownTitle(activity))}</h3></div>
       <div class="mr-ride-stats">
-        <div><span>\uD65C\uC8FC \uAC70\uB9AC</span><b>${val(km(s.runDistanceM), "km")}</b></div>
-        <div><span>\uCD5C\uACE0 \uC18D\uB3C4</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
-        <div><span>\uD558\uAC15 \uACE0\uB3C4</span><b class="mr-accent">${val(whole(s.descentM), "m")}</b></div>
-        <div><span>\uB77C\uC774\uB529</span><b>${val(s.rideCount, "\uD68C")}</b></div>
+        <div><span>${LS("\uD65C\uC8FC \uAC70\uB9AC")}</span><b>${val(km(s.runDistanceM), "km")}</b></div>
+        <div><span>${LS("\uCD5C\uACE0 \uC18D\uB3C4")}</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
+        <div><span>${LS("\uD558\uAC15 \uACE0\uB3C4")}</span><b class="mr-accent">${val(whole(s.descentM), "m")}</b></div>
+        <div><span>${LS("\uB77C\uC774\uB529")}</span><b>${val(s.rideCount, "\uD68C")}</b></div>
       </div></div></button>`;
   }
   function listView(all) {
@@ -24325,63 +24350,63 @@
     const shown = filterActivities(all.map((a) => editOf(a)?.title ? { ...a, name: titleOf(a) } : a), f);
     const stats2 = seasonStats(shown);
     const isAll = !f.query.trim() && f.order === "desc" && f.year === "all";
-    const scope = f.query.trim() ? `\uAC80\uC0C9 \uACB0\uACFC ${shown.length}\uAC74` : f.year !== "all" ? `${f.year}\uB144 ${shown.length}\uAC74` : `\uC804\uCCB4 ${all.length}\uAC74`;
+    const scope = f.query.trim() ? F("\uAC80\uC0C9 \uACB0\uACFC {0}\uAC74", shown.length) : f.year !== "all" ? F("{0}\uB144 {1}\uAC74", f.year, shown.length) : F("\uC804\uCCB4 {0}\uAC74", all.length);
     return `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D" })}
   <main class="mr-main">
     <section class="mr-card mr-stats-compact">
-      <div class="mr-row"><div class="mr-h2">${icon2("analytics", "mr-accent")}<h2>\uB204\uC801 \uD1B5\uACC4</h2><span class="mr-scope">${scope}</span></div>
-        <div class="mr-filter">${years.length ? `<label class="mr-year${f.year !== "all" ? " is-on" : ""}"><select data-input="year" aria-label="\uC5F0\uB3C4 \uC120\uD0DD">
-          <option value="all"${f.year === "all" ? " selected" : ""}>\uC5F0\uB3C4</option>${years.map((y) => `<option value="${y}"${String(y) === String(f.year) ? " selected" : ""}>${y}\uB144</option>`).join("")}
+      <div class="mr-row"><div class="mr-h2">${icon2("analytics", "mr-accent")}<h2>${L("\uB204\uC801 \uD1B5\uACC4")}</h2><span class="mr-scope">${esc(scope)}</span></div>
+        <div class="mr-filter">${years.length ? `<label class="mr-year${f.year !== "all" ? " is-on" : ""}"><select data-input="year" aria-label="${L("\uC5F0\uB3C4 \uC120\uD0DD")}">
+          <option value="all"${f.year === "all" ? " selected" : ""}>${L("\uC5F0\uB3C4")}</option>${years.map((y) => `<option value="${y}"${String(y) === String(f.year) ? " selected" : ""}>${esc(F("{0}\uB144", y))}</option>`).join("")}
         </select>${icon2("expand_more")}</label>` : ""}
-        <button type="button" class="mr-chip ${isAll ? "is-on" : ""}" aria-pressed="${isAll}" data-action="all">\uC804\uCCB4</button></div></div>
+        <button type="button" class="mr-chip ${isAll ? "is-on" : ""}" aria-pressed="${isAll}" data-action="all">${L("\uC804\uCCB4")}</button></div></div>
       <div class="mr-stat-row">
-        <div><span>\uB77C\uC774\uB529 \uC77C\uC218</span><b>${val(stats2.days, "\uC77C")}</b></div>
-        <div><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(stats2.runDistanceM), "km")}</b></div>
-        <div><span>\uD558\uAC15 \uACE0\uB3C4</span><b>${val(whole(stats2.descentM), "m")}</b></div>
-        <div><span>\uB77C\uC774\uB529 \uD69F\uC218</span><b>${val(stats2.rideCount, "\uD68C")}</b></div>
+        <div><span>${LS("\uB77C\uC774\uB529 \uC77C\uC218")}</span><b>${val(stats2.days, "\uC77C")}</b></div>
+        <div><span>${LS("\uD65C\uC8FC \uAC70\uB9AC")}</span><b class="mr-accent">${val(km(stats2.runDistanceM), "km")}</b></div>
+        <div><span>${LS("\uD558\uAC15 \uACE0\uB3C4")}</span><b>${val(whole(stats2.descentM), "m")}</b></div>
+        <div><span>${LS("\uB77C\uC774\uB529 \uD69F\uC218")}</span><b>${val(stats2.rideCount, "\uD68C")}</b></div>
       </div>
     </section>
     <section class="mr-card mr-pad mr-import-banner">
       <div class="mr-banner-text"><div class="mr-icon-box">${icon2("upload_file")}</div>
-        <div><h3>\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30</h3><p>FIT \xB7 TCX \xB7 GPX \uD30C\uC77C\uC744 \uBD88\uB7EC\uC640 RIDE ON \uAE30\uB85D\uACFC \uB3D9\uC77C\uD558\uAC8C \uBD84\uC11D\uD569\uB2C8\uB2E4.</p></div></div>
-      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon2("add")}<span>\uD30C\uC77C \uAC00\uC838\uC624\uAE30</span></button>
+        <div><h3>${L("\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30")}</h3><p>${L("FIT \xB7 TCX \xB7 GPX \uD30C\uC77C\uC744 \uBD88\uB7EC\uC640 RIDE ON \uAE30\uB85D\uACFC \uB3D9\uC77C\uD558\uAC8C \uBD84\uC11D\uD569\uB2C8\uB2E4.")}</p></div></div>
+      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon2("add")}<span>${L("\uD30C\uC77C \uAC00\uC838\uC624\uAE30")}</span></button>
     </section>
     ${!all.length ? `<section class="mr-card mr-empty">
       <div class="mr-empty-icon">${icon2("route")}</div>
-      <h3>\uC544\uC9C1 \uC800\uC7A5\uB41C \uB77C\uC774\uB529 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4</h3>
-      <p>\uC2AC\uB85C\uD504\uC5D0\uC11C RIDE ON\uC73C\uB85C \uC9C1\uC811 \uAE30\uB85D\uD558\uAC70\uB098, GPS \uC6CC\uCE58\xB7\uD0C0 \uC571\uC758 FIT, TCX, GPX \uD30C\uC77C\uC744 \uAC00\uC838\uC640 \uC0C1\uC138 \uBD84\uC11D\uC744 \uC2DC\uC791\uD558\uC138\uC694.</p>
-      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon2("upload_file")}<span>\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30</span></button>
+      <h3>${L("\uC544\uC9C1 \uC800\uC7A5\uB41C \uB77C\uC774\uB529 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4")}</h3>
+      <p>${L("\uC2AC\uB85C\uD504\uC5D0\uC11C RIDE ON\uC73C\uB85C \uC9C1\uC811 \uAE30\uB85D\uD558\uAC70\uB098, GPS \uC6CC\uCE58\xB7\uD0C0 \uC571\uC758 FIT, TCX, GPX \uD30C\uC77C\uC744 \uAC00\uC838\uC640 \uC0C1\uC138 \uBD84\uC11D\uC744 \uC2DC\uC791\uD558\uC138\uC694.")}</p>
+      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon2("upload_file")}<span>${L("\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30")}</span></button>
     </section>` : `<section class="mr-controls">
       <div class="mr-search-row">
-        <label class="mr-search">${icon2("search")}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="\uC2DC\uC98C(25/26), \uB0A0\uC9DC, \uC2A4\uD0A4\uC7A5\uBA85, \uC81C\uBAA9 \uAC80\uC0C9" aria-label="\uB77C\uC774\uB529 \uAE30\uB85D \uAC80\uC0C9"></label>
-        <button type="button" class="mr-tool" data-action="sort">${icon2("swap_vert", "mr-accent")}<span>${f.order === "desc" ? "\uCD5C\uC2E0\uC21C" : "\uC624\uB798\uB41C \uC21C"}</span></button>
+        <label class="mr-search">${icon2("search")}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="${L("\uC2DC\uC98C(25/26), \uB0A0\uC9DC, \uC2A4\uD0A4\uC7A5\uBA85, \uC81C\uBAA9 \uAC80\uC0C9")}" aria-label="${L("\uB77C\uC774\uB529 \uAE30\uB85D \uAC80\uC0C9")}"></label>
+        <button type="button" class="mr-tool" data-action="sort">${icon2("swap_vert", "mr-accent")}<span>${L(f.order === "desc" ? "\uCD5C\uC2E0\uC21C" : "\uC624\uB798\uB41C \uC21C")}</span></button>
       </div>
     </section>
-    <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join("") : '<p class="mr-none">\uC870\uAC74\uC5D0 \uB9DE\uB294 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</section>`}
+    <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join("") : `<p class="mr-none">${L("\uC870\uAC74\uC5D0 \uB9DE\uB294 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.")}</p>`}</section>`}
   </main>`;
   }
   function importView() {
     const p = state.pending;
     let preview = "";
-    if (p?.error) preview = `<section class="mr-card mr-pad mr-alert" role="alert">${icon2("error", "mr-err")}<div><b>${esc(p.fileName)}</b><p>${esc(p.error)}</p></div></section>`;
-    else if (p?.busy) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon2("progress_activity", "mr-spin mr-accent")}<div><b>${esc(p.fileName)}</b><p>${esc(p.busy)}</p></div></section>`;
-    else if (p?.duplicate) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon2("info", "mr-accent")}<div><b>${esc(p.fileName)}</b><p>\uC774\uBBF8 \uAC00\uC838\uC628 \uD30C\uC77C\uC785\uB2C8\uB2E4. (${esc(p.duplicate.name)})</p>
-      <button type="button" class="mr-link" data-action="open-detail" data-id="${esc(p.duplicate.id)}">\uAE30\uC874 \uAE30\uB85D \uC5F4\uAE30</button></div></section>`;
+    if (p?.error) preview = `<section class="mr-card mr-pad mr-alert" role="alert">${icon2("error", "mr-err")}<div><b>${esc(p.fileName)}</b><p>${esc(L(p.error))}</p></div></section>`;
+    else if (p?.busy) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon2("progress_activity", "mr-spin mr-accent")}<div><b>${esc(p.fileName)}</b><p>${esc(L(p.busy))}</p></div></section>`;
+    else if (p?.duplicate) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon2("info", "mr-accent")}<div><b>${esc(p.fileName)}</b><p>${esc(F("\uC774\uBBF8 \uAC00\uC838\uC628 \uD30C\uC77C\uC785\uB2C8\uB2E4. ({0})", shownTitle(p.duplicate)))}</p>
+      <button type="button" class="mr-link" data-action="open-detail" data-id="${esc(p.duplicate.id)}">${L("\uAE30\uC874 \uAE30\uB85D \uC5F4\uAE30")}</button></div></section>`;
     else if (p?.activity) {
       const a = p.activity, s = a.summary || {}, resort = resortOf(a);
       preview = `<section class="mr-card mr-pad mr-stack mr-preview">
       <div class="mr-row"><div class="mr-file">${icon2("check_circle", "mr-ok")}<span>${esc(p.fileName)}</span></div><span class="mr-mono">${formatBytes(p.fileBytes)}</span></div>
       <div class="mr-sub mr-pad-sm mr-stack-sm">
-        <div class="mr-row"><span class="mr-label mr-accent">${resort ? `${esc(resort.name)} \xB7 \uB0A0\uC9DC \uC790\uB3D9 \uC778\uC2DD\uB428` : "\uC2A4\uD0A4\uC7A5 \uBBF8\uC778\uC2DD \xB7 \uB0A0\uC9DC \uC790\uB3D9 \uC778\uC2DD\uB428"}</span><span class="mr-mono mr-warn">\uC678\uBD80 GPS</span></div>
-        <label class="mr-field"><span>\uC790\uB3D9 \uC0DD\uC131\uB41C \uB77C\uC774\uB529 \uC81C\uBAA9 (\uC218\uC815 \uAC00\uB2A5)</span><input type="text" data-input="title" maxlength="80" value="${esc(p.title)}"></label>
-        <span class="mr-small">${dateLabel(a, { weekday: true })} \xB7 GPS ${pointCount(a).toLocaleString("ko-KR")}\uC810</span>
+        <div class="mr-row"><span class="mr-label mr-accent">${esc(resort ? F("{0} \xB7 \uB0A0\uC9DC \uC790\uB3D9 \uC778\uC2DD\uB428", L(resort.name)) : L("\uC2A4\uD0A4\uC7A5 \uBBF8\uC778\uC2DD \xB7 \uB0A0\uC9DC \uC790\uB3D9 \uC778\uC2DD\uB428"))}</span><span class="mr-mono mr-warn">${L("\uC678\uBD80 GPS")}</span></div>
+        <label class="mr-field"><span>${L("\uC790\uB3D9 \uC0DD\uC131\uB41C \uB77C\uC774\uB529 \uC81C\uBAA9 (\uC218\uC815 \uAC00\uB2A5)")}</span><input type="text" data-input="title" maxlength="80" value="${esc(p.titleEdited ? p.title : L(p.title))}"></label>
+        <span class="mr-small">${esc(F("{0} \xB7 GPS {1}\uC810", L(dateLabel(a, { weekday: true })), pointCount(a).toLocaleString("ko-KR")))}</span>
       </div>
-      ${a.analysisState !== "READY" ? `<p class="mr-note">${icon2("schedule")}\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\uC740 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>` : ""}
+      ${a.analysisState !== "READY" ? `<p class="mr-note">${icon2("schedule")}${L("\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\uC740 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.")}</p>` : ""}
       <div class="mr-stat-grid">
-        <div class="mr-stat"><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(s.runDistanceM), "km")}</b></div>
-        <div class="mr-stat"><span>\uCD5C\uACE0 \uC18D\uB3C4</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
-        <div class="mr-stat"><span>\uD558\uAC15 \uACE0\uB3C4</span><b>${val(whole(s.descentM), "m")}</b></div>
-        <div class="mr-stat"><span>\uB77C\uC774\uB529 \uD69F\uC218</span><b>${val(s.rideCount, "\uD68C")}</b></div>
+        <div class="mr-stat"><span>${L("\uD65C\uC8FC \uAC70\uB9AC")}</span><b class="mr-accent">${val(km(s.runDistanceM), "km")}</b></div>
+        <div class="mr-stat"><span>${L("\uCD5C\uACE0 \uC18D\uB3C4")}</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
+        <div class="mr-stat"><span>${L("\uD558\uAC15 \uACE0\uB3C4")}</span><b>${val(whole(s.descentM), "m")}</b></div>
+        <div class="mr-stat"><span>${L("\uB77C\uC774\uB529 \uD69F\uC218")}</span><b>${val(s.rideCount, "\uD68C")}</b></div>
       </div>
       <div class="mr-sub mr-preview-route">${routeSvg(a, { w: 320, h: 150 })}${legend(a)}</div>
     </section>`;
@@ -24390,25 +24415,26 @@
     return `${header({ kicker: "IMPORT GPS RIDE", title: "\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30" })}
   <main class="mr-main mr-main-dock">
     <section class="mr-card mr-pad mr-stack">
-      <div class="mr-row"><h2 class="mr-h2-text">\uD45C\uC900 GPS \uD30C\uC77C \uC120\uD0DD</h2><span class="mr-mono mr-accent">FIT \xB7 TCX \xB7 GPX</span></div>
+      <div class="mr-row"><h2 class="mr-h2-text">${L("\uD45C\uC900 GPS \uD30C\uC77C \uC120\uD0DD")}</h2><span class="mr-mono mr-accent">FIT \xB7 TCX \xB7 GPX</span></div>
       <label class="mr-drop${state.importing ? " is-disabled" : ""}">
         <input type="file" accept=".fit,.tcx,.gpx" class="mr-sr" data-input="file" ${state.importing || p?.busy ? "disabled" : ""}>
         <span class="mr-drop-icon">${icon2("upload_file")}</span>
-        <b>\uAE30\uAE30\uC5D0\uC11C GPS \uD30C\uC77C \uC120\uD0DD\uD558\uAE30</b>
-        <span>\uD2B9\uC815 \uC6CC\uCE58 \uC81C\uC870\uC0AC\uB098 \uC571\uC5D0 \uC885\uC18D\uB418\uC9C0 \uC54A\uC73C\uBA70, \uBAA8\uB4E0 \uD45C\uC900 FIT, TCX, GPX \uD30C\uC77C\uC744 \uC9C0\uC6D0\uD569\uB2C8\uB2E4. (\uCD5C\uB300 100 MB)</span>
+        <b>${L("\uAE30\uAE30\uC5D0\uC11C GPS \uD30C\uC77C \uC120\uD0DD\uD558\uAE30")}</b>
+        <span>${L("\uD2B9\uC815 \uC6CC\uCE58 \uC81C\uC870\uC0AC\uB098 \uC571\uC5D0 \uC885\uC18D\uB418\uC9C0 \uC54A\uC73C\uBA70, \uBAA8\uB4E0 \uD45C\uC900 FIT, TCX, GPX \uD30C\uC77C\uC744 \uC9C0\uC6D0\uD569\uB2C8\uB2E4. (\uCD5C\uB300 100 MB)")}</span>
       </label>
     </section>
     ${preview}
     <section class="mr-card-low mr-pad mr-info">${icon2("layers", "mr-accent")}
-      <div><b>RIDE ON \uAE30\uB85D\uACFC \uB3D9\uC77C\uD55C \uD1B5\uD569 \uAD00\uB9AC</b>
-      <p>\uAC00\uC838\uC628 \uC678\uBD80 GPS \uAE30\uB85D\uC740 \uC774 \uAE30\uAE30 \uB0B4\uBD80(IndexedDB)\uC5D0\uB9CC \uC800\uC7A5\uB418\uBA70, RIDE ON \uC9C1\uC811 \uAE30\uB85D\uACFC \uB3D9\uC77C\uD558\uAC8C \uAD6C\uAC04 \uBD84\uC11D\uACFC \uC0C1\uC138 \uD1B5\uACC4\uB97C \uC81C\uACF5\uD569\uB2C8\uB2E4. 3D \uB9AC\uD50C\uB808\uC774, \uC0AC\uC9C4 \uC568\uBC94, SNS \uACF5\uC720 \uCE74\uB4DC\uB294 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5\uB429\uB2C8\uB2E4.</p></div>
+      <div><b>${L("RIDE ON \uAE30\uB85D\uACFC \uB3D9\uC77C\uD55C \uD1B5\uD569 \uAD00\uB9AC")}</b>
+      <p>${L("\uAC00\uC838\uC628 \uC678\uBD80 GPS \uAE30\uB85D\uC740 \uC774 \uAE30\uAE30 \uB0B4\uBD80(IndexedDB)\uC5D0\uB9CC \uC800\uC7A5\uB418\uBA70, RIDE ON \uC9C1\uC811 \uAE30\uB85D\uACFC \uB3D9\uC77C\uD558\uAC8C \uAD6C\uAC04 \uBD84\uC11D\uACFC \uC0C1\uC138 \uD1B5\uACC4\uB97C \uC81C\uACF5\uD569\uB2C8\uB2E4. 3D \uB9AC\uD50C\uB808\uC774, \uC0AC\uC9C4 \uC568\uBC94, SNS \uACF5\uC720 \uCE74\uB4DC\uB294 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5\uB429\uB2C8\uB2E4.")}</p></div>
     </section>
   </main>
   <footer class="mr-dock mr-dock-2">
-    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${state.importing ? "disabled" : ""}>\uCDE8\uC18C</button>
-    <button type="button" class="mr-btn mr-btn-primary" data-action="save-import" ${canSave ? "" : "disabled"}>${state.importing ? "\uC800\uC7A5 \uC911\u2026" : "MY RIDE\uC5D0 \uC800\uC7A5"}</button>
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${state.importing ? "disabled" : ""}>${L("\uCDE8\uC18C")}</button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="save-import" ${canSave ? "" : "disabled"}>${L(state.importing ? "\uC800\uC7A5 \uC911\u2026" : "MY RIDE\uC5D0 \uC800\uC7A5")}</button>
   </footer>`;
   }
+  var runTitle = (r) => r.startedAt ? F("{0} \uCD9C\uBC1C", new Date(r.startedAt).toTimeString().slice(0, 5)) : F("\uD65C\uC8FC {0}", r.index);
   var derivedCache = /* @__PURE__ */ new Map();
   function derived(a) {
     const key = `${a.id}:${a.summary?.analysisVersion ?? 0}:${a.segments.length}`;
@@ -24435,70 +24461,70 @@
     const photo = photoUrl(a, "blob"), memo = editOf(a)?.memo;
     const stat = (label, value, cls = "", hl = false) => `<div class="mr-stat${hl ? " mr-stat-hl" : ""}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
     const time = (ms) => esc(formatDuration(ms));
-    const notice = untimed ? `<p class="mr-note">${icon2("schedule")}\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\xB7\uB9AC\uD50C\uB808\uC774\uB294 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>` : needsAnalysis(a) ? `<p class="mr-note">${icon2("progress_activity", "mr-spin")}\uAD6C\uAC04 \uBD84\uC11D \uC911\uC785\uB2C8\uB2E4\u2026</p>` : s.liftReferenceStatus && s.liftReferenceStatus !== "available" ? `<p class="mr-note">${icon2("info")}\uB9AC\uD504\uD2B8 \uB370\uC774\uD130\uAC00 \uC5C6\uB294 \uC9C0\uC5ED\uC774\uB77C \uB9AC\uD504\uD2B8\uB294 \uC774\uB3D9 \uD328\uD134\uC73C\uB85C\uB9CC \uAD6C\uBD84\uD588\uC2B5\uB2C8\uB2E4.</p>` : "";
+    const notice = untimed ? `<p class="mr-note">${icon2("schedule")}${L("\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\xB7\uB9AC\uD50C\uB808\uC774\uB294 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.")}</p>` : needsAnalysis(a) ? `<p class="mr-note">${icon2("progress_activity", "mr-spin")}${L("\uAD6C\uAC04 \uBD84\uC11D \uC911\uC785\uB2C8\uB2E4\u2026")}</p>` : s.liftReferenceStatus && s.liftReferenceStatus !== "available" ? `<p class="mr-note">${icon2("info")}${L("\uB9AC\uD504\uD2B8 \uB370\uC774\uD130\uAC00 \uC5C6\uB294 \uC9C0\uC5ED\uC774\uB77C \uB9AC\uD504\uD2B8\uB294 \uC774\uB3D9 \uD328\uD134\uC73C\uB85C\uB9CC \uAD6C\uBD84\uD588\uC2B5\uB2C8\uB2E4.")}</p>` : "";
     return `${header({
       kicker: "RIDE DETAILS",
       title: "\uB77C\uC774\uB529 \uC0C1\uC138 \uBD84\uC11D",
-      actions: `${editable ? `<button type="button" class="mr-pill" data-action="edit">${icon2("edit")}<span>\uD3B8\uC9D1</span></button>` : `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="\uB2E4\uB978 \uACC4\uC815\uC758 \uAE30\uB85D\uC740 \uD3B8\uC9D1\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4">${icon2("edit")}<span>\uD3B8\uC9D1</span></button>`}${editable ? `<button type="button" class="mr-round" data-action="share" title="SNS \uACF5\uC720 \uCE74\uB4DC" aria-label="SNS \uACF5\uC720 \uCE74\uB4DC">${icon2("share")}</button><button type="button" class="mr-round" data-action="delete" title="\uB77C\uC774\uB529 \uAE30\uB85D \uC0AD\uC81C" aria-label="\uB77C\uC774\uB529 \uAE30\uB85D \uC0AD\uC81C">${icon2("delete")}</button>` : ""}`
+      actions: `${editable ? `<button type="button" class="mr-pill" data-action="edit">${icon2("edit")}<span>${L("\uD3B8\uC9D1")}</span></button>` : `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="${L("\uB2E4\uB978 \uACC4\uC815\uC758 \uAE30\uB85D\uC740 \uD3B8\uC9D1\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4")}">${icon2("edit")}<span>${L("\uD3B8\uC9D1")}</span></button>`}${editable ? `<button type="button" class="mr-round" data-action="share" title="${L("SNS \uACF5\uC720 \uCE74\uB4DC")}" aria-label="${L("SNS \uACF5\uC720 \uCE74\uB4DC")}">${icon2("share")}</button><button type="button" class="mr-round" data-action="delete" title="${L("\uB77C\uC774\uB529 \uAE30\uB85D \uC0AD\uC81C")}" aria-label="${L("\uB77C\uC774\uB529 \uAE30\uB85D \uC0AD\uC81C")}">${icon2("delete")}</button>` : ""}`
     })}
   <main class="mr-main">
     <section class="mr-card mr-hero-lite">
-      <div class="mr-row"><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778")}</span><span class="mr-date">${dateLabel(a, { weekday: true })}</span></div>
-        <span class="mr-source ${isExternal(a) ? "mr-source-ext" : ""}">${a.source.format === "RIDE_ON" ? "RIDE ON" : esc(sourceLabel(a))}</span></div>
-      ${photo ? `<img class="mr-hero-photo" src="${photo}" alt="\uB77C\uC774\uB529 \uC0AC\uC9C4" decoding="async">` : ""}
-      <h2>${esc(titleOf(a))}</h2>
+      <div class="mr-row"><div class="mr-ride-meta"><span class="mr-resort">${esc(L(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778"))}</span><span class="mr-date">${esc(L(dateLabel(a, { weekday: true })))}</span></div>
+        <span class="mr-source ${isExternal(a) ? "mr-source-ext" : ""}">${a.source.format === "RIDE_ON" ? "RIDE ON" : esc(L(sourceLabel(a)))}</span></div>
+      ${photo ? `<img class="mr-hero-photo" src="${photo}" alt="${L("\uB77C\uC774\uB529 \uC0AC\uC9C4")}" decoding="async">` : ""}
+      <h2>${esc(shownTitle(a))}</h2>
       ${untimed ? "" : `<div class="mr-key-stats">
-        <div><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(s.runDistanceM), "km")}</b></div>
-        <div><span>\uCD5C\uACE0 \uACE0\uB3C4</span><b>${val(whole(s.highestElevationM), "m")}</b></div>
-        <div><span>\uCD5C\uACE0 \uC18D\uB3C4</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
-        <div><span>\uB77C\uC774\uB529</span><b>${val(s.rideCount, "\uD68C")}</b></div>
-        <div><span>\uD558\uC774\uD06C\uC5C5</span><b class="mr-ok">${esc(formatShortDuration(s.ascentDurationMs))}</b></div>
+        <div><span>${LS("\uD65C\uC8FC \uAC70\uB9AC")}</span><b class="mr-accent">${val(km(s.runDistanceM), "km")}</b></div>
+        <div><span>${LS("\uCD5C\uACE0 \uACE0\uB3C4")}</span><b>${val(whole(s.highestElevationM), "m")}</b></div>
+        <div><span>${LS("\uCD5C\uACE0 \uC18D\uB3C4")}</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
+        <div><span>${LS("\uB77C\uC774\uB529")}</span><b>${val(s.rideCount, "\uD68C")}</b></div>
+        <div><span>${LS("\uD558\uC774\uD06C\uC5C5")}</span><b class="mr-ok">${esc(formatShortDuration(s.ascentDurationMs))}</b></div>
       </div>`}
     </section>
     ${notice}
-    <section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon2("terrain", "mr-accent")}<h3>GPS \uACBD\uB85C</h3></div>
-      <button type="button" class="mr-fold-btn" data-action="open-gps" aria-haspopup="dialog">\uC0C1\uC138\uBCF4\uAE30${icon2("open_in_full")}</button></div></section>
-    ${untimed ? "" : `${fold("runs", "\uAC1C\uBCC4 \uB77C\uC774\uB529 \uAD6C\uAC04", `\uCD1D ${runs.length}\uD68C`, `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
-        <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} \uCD9C\uBC1C` : `\uD65C\uC8FC ${r.index}`}</b>
-          <span class="mr-small">\uAC70\uB9AC ${km(r.distanceM) ?? "\u2014"}km \xB7 \uD558\uAC15 ${whole(r.dropM) ?? "\u2014"}m \xB7 ${formatDuration(r.durationMs)}</span></div></div>
-        <div class="mr-right"><b class="mr-accent mr-block">${kmh(r.maxSpeedMps) ?? "\u2014"} km/h</b><span class="mr-small">\uCD5C\uACE0 \uC18D\uB3C4</span></div></button>`).join("") : '<p class="mr-small">\uBD84\uC11D\uB41C \uD65C\uC8FC \uAD6C\uAC04\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>`)}
-    ${fold("stats", "\uB77C\uC774\uB529 \uD1B5\uACC4", hr ? "\uC2EC\uBC15 \uB370\uC774\uD130 \uAE30\uB85D\uB428" : "", `<div class="mr-stat-grid mr-stat-4">
-        ${stat("\uCD1D \uC774\uB3D9 \uAC70\uB9AC", val(km(s.totalDistanceM), "km"), "mr-mid")}
-        ${stat("\uC2E4\uC81C \uD65C\uC8FC \uAC70\uB9AC", val(km(s.runDistanceM), "km"), "mr-mid mr-accent", true)}
-        ${stat("\uCD5C\uACE0 \uC18D\uB3C4", val(kmh(s.maxSpeedMps), "km/h"), "mr-mid")}
-        ${stat("\uD3C9\uADE0 \uD65C\uC8FC \uC18D\uB3C4", val(kmh(s.averageRunSpeedMps), "km/h"), "mr-mid")}
-        ${stat("\uB204\uC801 \uD558\uAC15 \uACE0\uB3C4", val(whole(s.descentM), "m"), "mr-mid mr-accent")}
-        ${stat("\uCD5C\uACE0 \uACE0\uB3C4", val(whole(s.highestElevationM), "m"), "mr-mid")}
-        ${stat("\uB77C\uC774\uB529 \uD69F\uC218", val(s.rideCount, "\uD68C"), "mr-mid")}
-        ${stat("\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uD69F\uC218", `${val(s.liftCount, "\uD68C")}${s.liftCountEstimated ? `<small class="mr-est" title="GPS \uAE30\uB85D\uC774 \uB04A\uAE34 \uAD6C\uAC04\uC744 \uB9AC\uD504\uD2B8 \uC2B9\uAC15\uC7A5 \uC704\uCE58\uB85C \uCD94\uC815\uD55C \uD0D1\uC2B9">\uCD94\uC815 ${esc(s.liftCountEstimated)}</small>` : ""}`, "mr-mid mr-warn")}
-        ${stat("\uC804\uCCB4 \uC774\uC6A9 \uC2DC\uAC04", time(s.totalElapsedMs), "mr-time")}
-        ${stat("\uC2E4\uC81C \uD65C\uC8FC \uC2DC\uAC04", time(s.runDurationMs), "mr-time mr-accent")}
-        ${stat(`\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uC2DC\uAC04${s.liftEstimatedDurationMs ? `<small class="mr-est" title="GPS \uAE30\uB85D\uC774 \uB04A\uAE34 \uAD6C\uAC04\uC744 \uB9AC\uD504\uD2B8 \uC2B9\uAC15\uC7A5 \uC704\uCE58\uB85C \uCD94\uC815\uD55C \uD0D1\uC2B9 \uC2DC\uAC04 ${esc(formatDuration(s.liftEstimatedDurationMs))}">${s.liftEstimatedDurationMs >= s.liftDurationMs ? "\uCD94\uC815" : "\uC77C\uBD80 \uCD94\uC815"}</small>` : ""}`, time(s.liftDurationMs), "mr-time mr-warn")}
-        ${stat("\uD558\uC774\uD06C\uC5C5 \uC2DC\uAC04", time(s.ascentDurationMs), "mr-time mr-ok")}
-        ${stat("\uD734\uC2DD \uC2DC\uAC04", time(s.stopDurationMs), "mr-time mr-rest")}
-        ${stat("\uBBF8\uD655\uC778 \uC2DC\uAC04", time(s.unknownDurationMs), "mr-time mr-unknown")}
-        ${stat("\uC77C\uC2DC\uC815\uC9C0 \uC2DC\uAC04", time(s.pauseDurationMs), "mr-time mr-muted")}
-        ${stat("\uAE30\uB85D \uACF5\uBC31 \uC2DC\uAC04", time(s.gpsGapDurationMs), "mr-time mr-gap")}
+    <section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon2("terrain", "mr-accent")}<h3>${L("GPS \uACBD\uB85C")}</h3></div>
+      <button type="button" class="mr-fold-btn" data-action="open-gps" aria-haspopup="dialog">${L("\uC0C1\uC138\uBCF4\uAE30")}${icon2("open_in_full")}</button></div></section>
+    ${untimed ? "" : `${fold("runs", "\uAC1C\uBCC4 \uB77C\uC774\uB529 \uAD6C\uAC04", F("\uCD1D {0}\uD68C", runs.length), `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
+        <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${esc(runTitle(r))}</b>
+          <span class="mr-small">${esc(F("\uAC70\uB9AC {0}km \xB7 \uD558\uAC15 {1}m \xB7 {2}", km(r.distanceM) ?? "\u2014", whole(r.dropM) ?? "\u2014", formatDuration(r.durationMs)))}</span></div></div>
+        <div class="mr-right"><b class="mr-accent mr-block">${kmh(r.maxSpeedMps) ?? "\u2014"} km/h</b><span class="mr-small">${L("\uCD5C\uACE0 \uC18D\uB3C4")}</span></div></button>`).join("") : `<p class="mr-small">${L("\uBD84\uC11D\uB41C \uD65C\uC8FC \uAD6C\uAC04\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.")}</p>`}</div>`)}
+    ${fold("stats", "\uB77C\uC774\uB529 \uD1B5\uACC4", hr ? L("\uC2EC\uBC15 \uB370\uC774\uD130 \uAE30\uB85D\uB428") : "", `<div class="mr-stat-grid mr-stat-4">
+        ${stat(L("\uCD1D \uC774\uB3D9 \uAC70\uB9AC"), val(km(s.totalDistanceM), "km"), "mr-mid")}
+        ${stat(L("\uC2E4\uC81C \uD65C\uC8FC \uAC70\uB9AC"), val(km(s.runDistanceM), "km"), "mr-mid mr-accent", true)}
+        ${stat(L("\uCD5C\uACE0 \uC18D\uB3C4"), val(kmh(s.maxSpeedMps), "km/h"), "mr-mid")}
+        ${stat(L("\uD3C9\uADE0 \uD65C\uC8FC \uC18D\uB3C4"), val(kmh(s.averageRunSpeedMps), "km/h"), "mr-mid")}
+        ${stat(L("\uB204\uC801 \uD558\uAC15 \uACE0\uB3C4"), val(whole(s.descentM), "m"), "mr-mid mr-accent")}
+        ${stat(L("\uCD5C\uACE0 \uACE0\uB3C4"), val(whole(s.highestElevationM), "m"), "mr-mid")}
+        ${stat(L("\uB77C\uC774\uB529 \uD69F\uC218"), val(s.rideCount, "\uD68C"), "mr-mid")}
+        ${stat(L("\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uD69F\uC218"), `${val(s.liftCount, "\uD68C")}${s.liftCountEstimated ? `<small class="mr-est" title="${L("GPS \uAE30\uB85D\uC774 \uB04A\uAE34 \uAD6C\uAC04\uC744 \uB9AC\uD504\uD2B8 \uC2B9\uAC15\uC7A5 \uC704\uCE58\uB85C \uCD94\uC815\uD55C \uD0D1\uC2B9")}">${esc(F("\uCD94\uC815 {0}", s.liftCountEstimated))}</small>` : ""}`, "mr-mid mr-warn")}
+        ${stat(L("\uC804\uCCB4 \uC774\uC6A9 \uC2DC\uAC04"), time(s.totalElapsedMs), "mr-time")}
+        ${stat(L("\uC2E4\uC81C \uD65C\uC8FC \uC2DC\uAC04"), time(s.runDurationMs), "mr-time mr-accent")}
+        ${stat(`${L("\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uC2DC\uAC04")}${s.liftEstimatedDurationMs ? `<small class="mr-est" title="${esc(F("GPS \uAE30\uB85D\uC774 \uB04A\uAE34 \uAD6C\uAC04\uC744 \uB9AC\uD504\uD2B8 \uC2B9\uAC15\uC7A5 \uC704\uCE58\uB85C \uCD94\uC815\uD55C \uD0D1\uC2B9 \uC2DC\uAC04 {0}", formatDuration(s.liftEstimatedDurationMs)))}">${L(s.liftEstimatedDurationMs >= s.liftDurationMs ? "\uCD94\uC815" : "\uC77C\uBD80 \uCD94\uC815")}</small>` : ""}`, time(s.liftDurationMs), "mr-time mr-warn")}
+        ${stat(L("\uD558\uC774\uD06C\uC5C5 \uC2DC\uAC04"), time(s.ascentDurationMs), "mr-time mr-ok")}
+        ${stat(L("\uD734\uC2DD \uC2DC\uAC04"), time(s.stopDurationMs), "mr-time mr-rest")}
+        ${stat(L("\uBBF8\uD655\uC778 \uC2DC\uAC04"), time(s.unknownDurationMs), "mr-time mr-unknown")}
+        ${stat(L("\uC77C\uC2DC\uC815\uC9C0 \uC2DC\uAC04"), time(s.pauseDurationMs), "mr-time mr-muted")}
+        ${stat(L("\uAE30\uB85D \uACF5\uBC31 \uC2DC\uAC04"), time(s.gpsGapDurationMs), "mr-time mr-gap")}
       </div>
-      ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon2("favorite", "mr-err mr-fill")}<div><b class="mr-block">\uC2EC\uBC15\uC218 (HEART RATE)</b><span class="mr-small">\uAE30\uB85D \uD30C\uC77C\uC758 \uC2EC\uBC15 \uB370\uC774\uD130</span></div></div>
-        <div class="mr-right"><b class="mr-block">\uD3C9\uADE0 ${hr.avg} bpm</b><span class="mr-small">\uCD5C\uB300 ${hr.max} bpm</span></div></div>` : ""}
-      <div class="mr-sub mr-pad-sm"><div class="mr-row"><b class="mr-h3-sm">\uC2DC\uAC04 \uBE44\uC728 \uBD84\uC11D</b><span class="mr-mono">${shares ? `TOTAL ${formatShortDuration(shares.total)}` : ""}</span></div>
-        ${shares ? `<div class="mr-ratio">${shares.items.filter((i) => i.ms > 0).map((i) => `<div style="width:${i.pct}%;background:${SEGMENT_STYLE[i.type].color}" title="${SEGMENT_STYLE[i.type].label} ${i.pct}%"></div>`).join("")}</div>
-        <div class="mr-ratio-legend">${shares.items.filter((i) => i.ms > 0).map((i) => `<span><i style="background:${SEGMENT_STYLE[i.type].color}"></i>${SEGMENT_STYLE[i.type].label}${i.type === "LIFT" && s.liftEstimatedDurationMs ? s.liftEstimatedDurationMs >= s.liftDurationMs ? "(\uCD94\uC815)" : "(\uCD94\uC815 \uD3EC\uD568)" : ""} ${i.pct}%</span>`).join("")}</div>
-        ${s.gpsGapDurationMs ? `<p class="mr-small mr-gap-note">\uAE30\uB85D \uACF5\uBC31\uC740 GPS \uC704\uCE58\uAC00 \uC800\uC7A5\uB418\uC9C0 \uC54A\uC740 \uC2DC\uAC04\uC73C\uB85C, \uD734\uC2DD\xB7\uB300\uAE30\xB7\uAE30\uB85D \uC911\uB2E8 \uB4F1\uC774 \uD3EC\uD568\uB420 \uC218 \uC788\uC2B5\uB2C8\uB2E4.</p>` : ""}` : '<p class="mr-small">\uAD6C\uAC04 \uBD84\uC11D \uACB0\uACFC\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>`)}`}
+      ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon2("favorite", "mr-err mr-fill")}<div><b class="mr-block">${L("\uC2EC\uBC15\uC218 (HEART RATE)")}</b><span class="mr-small">${L("\uAE30\uB85D \uD30C\uC77C\uC758 \uC2EC\uBC15 \uB370\uC774\uD130")}</span></div></div>
+        <div class="mr-right"><b class="mr-block">${esc(F("\uD3C9\uADE0 {0} bpm", hr.avg))}</b><span class="mr-small">${esc(F("\uCD5C\uB300 {0} bpm", hr.max))}</span></div></div>` : ""}
+      <div class="mr-sub mr-pad-sm"><div class="mr-row"><b class="mr-h3-sm">${L("\uC2DC\uAC04 \uBE44\uC728 \uBD84\uC11D")}</b><span class="mr-mono">${shares ? `TOTAL ${formatShortDuration(shares.total)}` : ""}</span></div>
+        ${shares ? `<div class="mr-ratio">${shares.items.filter((i) => i.ms > 0).map((i) => `<div style="width:${i.pct}%;background:${SEGMENT_STYLE[i.type].color}" title="${L(SEGMENT_STYLE[i.type].label)} ${i.pct}%"></div>`).join("")}</div>
+        <div class="mr-ratio-legend">${shares.items.filter((i) => i.ms > 0).map((i) => `<span><i style="background:${SEGMENT_STYLE[i.type].color}"></i>${L(SEGMENT_STYLE[i.type].label)}${i.type === "LIFT" && s.liftEstimatedDurationMs ? L(s.liftEstimatedDurationMs >= s.liftDurationMs ? "(\uCD94\uC815)" : "(\uCD94\uC815 \uD3EC\uD568)") : ""} ${i.pct}%</span>`).join("")}</div>
+        ${s.gpsGapDurationMs ? `<p class="mr-small mr-gap-note">${L("\uAE30\uB85D \uACF5\uBC31\uC740 GPS \uC704\uCE58\uAC00 \uC800\uC7A5\uB418\uC9C0 \uC54A\uC740 \uC2DC\uAC04\uC73C\uB85C, \uD734\uC2DD\xB7\uB300\uAE30\xB7\uAE30\uB85D \uC911\uB2E8 \uB4F1\uC774 \uD3EC\uD568\uB420 \uC218 \uC788\uC2B5\uB2C8\uB2E4.")}</p>` : ""}` : `<p class="mr-small">${L("\uAD6C\uAC04 \uBD84\uC11D \uACB0\uACFC\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.")}</p>`}</div>`)}`}
     <section class="mr-card mr-pad mr-stack-sm">
-      <div class="mr-row"><h3 class="mr-h2-text">\uB77C\uC774\uB529 \uBA54\uBAA8</h3>${editable ? `<button type="button" class="mr-link" data-action="edit" data-focus-field="memo">${memo ? "\uBA54\uBAA8 \uC218\uC815" : "\uBA54\uBAA8 \uCD94\uAC00"}</button>` : ""}</div>
-      ${memo ? `<p class="mr-memo">${esc(memo)}</p>` : '<p class="mr-small">\uB4F1\uB85D\uB41C \uBA54\uBAA8\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}
+      <div class="mr-row"><h3 class="mr-h2-text">${L("\uB77C\uC774\uB529 \uBA54\uBAA8")}</h3>${editable ? `<button type="button" class="mr-link" data-action="edit" data-focus-field="memo">${L(memo ? "\uBA54\uBAA8 \uC218\uC815" : "\uBA54\uBAA8 \uCD94\uAC00")}</button>` : ""}</div>
+      ${memo ? `<p class="mr-memo">${esc(memo)}</p>` : `<p class="mr-small">${L("\uB4F1\uB85D\uB41C \uBA54\uBAA8\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.")}</p>`}
     </section>
   </main>
   ${openRun2 ? runModal(openRun2) : state.gpsModal ? gpsModal(a, resort, range) : ""}
   ${state.deleteConfirm ? `<div class="mr-modal mr-delete-overlay" data-modal="delete" data-backdrop role="presentation">
     <section class="mr-dialog mr-delete-dialog" role="alertdialog" aria-modal="true" aria-labelledby="mrDeleteTitle" aria-describedby="mrDeleteMessage">
-      <h2 id="mrDeleteTitle">\uC774 \uB77C\uC774\uB529 \uAE30\uB85D\uC744 \uC0AD\uC81C\uD560\uAE4C\uC694?</h2>
-      <p id="mrDeleteMessage">\uC0AD\uC81C\uD55C \uAE30\uB85D\uC740 \uB418\uB3CC\uB9B4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.</p>
-      ${state.deleteError ? `<p class="mr-err" role="alert">${esc(state.deleteError)}</p>` : ""}
-      <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="delete-cancel" ${state.deleting ? "disabled" : ""}>\uCDE8\uC18C</button>
-      <button type="button" class="mr-btn mr-btn-danger" data-action="delete-confirm" ${state.deleting ? "disabled" : ""}>${state.deleting ? "\uC0AD\uC81C \uC911\u2026" : "\uC0AD\uC81C"}</button></div>
+      <h2 id="mrDeleteTitle">${L("\uC774 \uB77C\uC774\uB529 \uAE30\uB85D\uC744 \uC0AD\uC81C\uD560\uAE4C\uC694?")}</h2>
+      <p id="mrDeleteMessage">${L("\uC0AD\uC81C\uD55C \uAE30\uB85D\uC740 \uB418\uB3CC\uB9B4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.")}</p>
+      ${state.deleteError ? `<p class="mr-err" role="alert">${esc(L(state.deleteError))}</p>` : ""}
+      <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="delete-cancel" ${state.deleting ? "disabled" : ""}>${L("\uCDE8\uC18C")}</button>
+      <button type="button" class="mr-btn mr-btn-danger" data-action="delete-confirm" ${state.deleting ? "disabled" : ""}>${L(state.deleting ? "\uC0AD\uC81C \uC911\u2026" : "\uC0AD\uC81C")}</button></div>
     </section></div>` : ""}`;
   }
   function editView(a) {
@@ -24506,29 +24532,29 @@
     const preview = d.photo ? d.photoUrl ||= URL.createObjectURL(d.photo.blob) : null;
     return `${header({ kicker: "EDIT RIDE", title: "\uB77C\uC774\uB529 \uD3B8\uC9D1" })}
   <main class="mr-main mr-main-dock mr-edit">
-    ${d.error ? `<section class="mr-card mr-pad mr-alert" role="alert">${icon2("error", "mr-err")}<div><b>\uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4</b><p>${esc(d.error)}</p></div></section>` : ""}
+    ${d.error ? `<section class="mr-card mr-pad mr-alert" role="alert">${icon2("error", "mr-err")}<div><b>${L("\uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4")}</b><p>${esc(L(d.error))}</p></div></section>` : ""}
     <section class="mr-card mr-pad mr-stack-sm">
-      <label class="mr-field"><span>\uB77C\uC774\uB529 \uC81C\uBAA9</span><input type="text" id="mrEditTitle" data-input="edit-title" maxlength="${RIDE_EDIT_LIMITS.title}" value="${esc(d.title)}" placeholder="${esc(a.name)}" autocomplete="off"></label>
-      <p class="mr-small">\uBE44\uC6CC \uB450\uBA74 \uC6D0\uB798 \uC81C\uBAA9(${esc(a.name)})\uC744 \uC0AC\uC6A9\uD569\uB2C8\uB2E4.</p>
+      <label class="mr-field"><span>${L("\uB77C\uC774\uB529 \uC81C\uBAA9")}</span><input type="text" id="mrEditTitle" data-input="edit-title" maxlength="${RIDE_EDIT_LIMITS.title}" value="${esc(d.title)}" placeholder="${esc(L(a.name))}" autocomplete="off"></label>
+      <p class="mr-small">${esc(F("\uBE44\uC6CC \uB450\uBA74 \uC6D0\uB798 \uC81C\uBAA9({0})\uC744 \uC0AC\uC6A9\uD569\uB2C8\uB2E4.", L(a.name)))}</p>
     </section>
     <section class="mr-card mr-pad mr-stack-sm">
-      <div class="mr-row"><span class="mr-label mr-muted-label">\uC0AC\uC9C4</span><span class="mr-mono">${d.photo ? `${d.photo.width}\xD7${d.photo.height} \xB7 ${esc(formatBytes(d.photo.bytes))}` : "1\uC7A5"}</span></div>
-      <div class="mr-edit-photo">${preview ? `<img src="${preview}" alt="\uB77C\uC774\uB529 \uC0AC\uC9C4 \uBBF8\uB9AC\uBCF4\uAE30">` : `<div class="mr-edit-photo-empty">${icon2(d.photoBusy ? "progress_activity" : "add_photo_alternate", d.photoBusy ? "mr-spin" : "")}<span>${d.photoBusy ? "\uC0AC\uC9C4 \uC555\uCD95 \uC911\u2026" : "\uB4F1\uB85D\uB41C \uC0AC\uC9C4\uC774 \uC5C6\uC2B5\uB2C8\uB2E4"}</span></div>`}</div>
+      <div class="mr-row"><span class="mr-label mr-muted-label">${L("\uC0AC\uC9C4")}</span><span class="mr-mono">${d.photo ? `${d.photo.width}\xD7${d.photo.height} \xB7 ${esc(formatBytes(d.photo.bytes))}` : L("1\uC7A5")}</span></div>
+      <div class="mr-edit-photo">${preview ? `<img src="${preview}" alt="${L("\uB77C\uC774\uB529 \uC0AC\uC9C4 \uBBF8\uB9AC\uBCF4\uAE30")}">` : `<div class="mr-edit-photo-empty">${icon2(d.photoBusy ? "progress_activity" : "add_photo_alternate", d.photoBusy ? "mr-spin" : "")}<span>${L(d.photoBusy ? "\uC0AC\uC9C4 \uC555\uCD95 \uC911\u2026" : "\uB4F1\uB85D\uB41C \uC0AC\uC9C4\uC774 \uC5C6\uC2B5\uB2C8\uB2E4")}</span></div>`}</div>
       <div class="mr-edit-actions">
-        <label class="mr-btn mr-btn-ghost${d.photoBusy ? " is-disabled" : ""}">${icon2(d.photo ? "swap_horiz" : "add_photo_alternate")}<span>${d.photo ? "\uC0AC\uC9C4 \uAD50\uCCB4" : "\uC0AC\uC9C4 \uCD94\uAC00"}</span>
+        <label class="mr-btn mr-btn-ghost${d.photoBusy ? " is-disabled" : ""}">${icon2(d.photo ? "swap_horiz" : "add_photo_alternate")}<span>${L(d.photo ? "\uC0AC\uC9C4 \uAD50\uCCB4" : "\uC0AC\uC9C4 \uCD94\uAC00")}</span>
           <input type="file" accept="image/*" class="mr-sr" data-input="edit-photo" ${d.photoBusy ? "disabled" : ""}></label>
-        ${d.photo ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="photo-remove" ${d.photoBusy ? "disabled" : ""}>${icon2("delete")}<span>\uC0AC\uC9C4 \uC0AD\uC81C</span></button>` : ""}
+        ${d.photo ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="photo-remove" ${d.photoBusy ? "disabled" : ""}>${icon2("delete")}<span>${L("\uC0AC\uC9C4 \uC0AD\uC81C")}</span></button>` : ""}
       </div>
-      <p class="mr-small">\uAE34 \uBCC0 1920px \xB7 500KB \uC774\uD558\uB85C \uC555\uCD95\uD574 \uC774 \uAE30\uAE30\uC5D0\uB9CC \uC800\uC7A5\uD569\uB2C8\uB2E4.</p>
+      <p class="mr-small">${L("\uAE34 \uBCC0 1920px \xB7 500KB \uC774\uD558\uB85C \uC555\uCD95\uD574 \uC774 \uAE30\uAE30\uC5D0\uB9CC \uC800\uC7A5\uD569\uB2C8\uB2E4.")}</p>
     </section>
     <section class="mr-card mr-pad mr-stack-sm">
-      <label class="mr-field"><span class="mr-row">\uB77C\uC774\uB529 \uBA54\uBAA8<span class="mr-mono" data-memo-count>${d.memo.length}/${RIDE_EDIT_LIMITS.memo}</span></span>
-      <textarea id="mrEditMemo" data-input="edit-memo" maxlength="${RIDE_EDIT_LIMITS.memo}" rows="6" placeholder="\uC124\uC9C8, \uD568\uAED8 \uD0C4 \uC0AC\uB78C, \uAE30\uC5B5\uD560 \uB0B4\uC6A9\uC744 \uC801\uC5B4 \uB450\uC138\uC694.">${esc(d.memo)}</textarea></label>
+      <label class="mr-field"><span class="mr-row">${L("\uB77C\uC774\uB529 \uBA54\uBAA8")}<span class="mr-mono" data-memo-count>${d.memo.length}/${RIDE_EDIT_LIMITS.memo}</span></span>
+      <textarea id="mrEditMemo" data-input="edit-memo" maxlength="${RIDE_EDIT_LIMITS.memo}" rows="6" placeholder="${L("\uC124\uC9C8, \uD568\uAED8 \uD0C4 \uC0AC\uB78C, \uAE30\uC5B5\uD560 \uB0B4\uC6A9\uC744 \uC801\uC5B4 \uB450\uC138\uC694.")}">${esc(d.memo)}</textarea></label>
     </section>
   </main>
   <footer class="mr-dock mr-dock-2">
-    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${d.saving ? "disabled" : ""}>\uCDE8\uC18C</button>
-    <button type="button" class="mr-btn mr-btn-primary" data-action="save-edit" ${d.saving || d.photoBusy ? "disabled" : ""}>${d.saving ? "\uC800\uC7A5 \uC911\u2026" : "\uC800\uC7A5"}</button>
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${d.saving ? "disabled" : ""}>${L("\uCDE8\uC18C")}</button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="save-edit" ${d.saving || d.photoBusy ? "disabled" : ""}>${L(d.saving ? "\uC800\uC7A5 \uC911\u2026" : "\uC800\uC7A5")}</button>
   </footer>`;
   }
   function openEdit(field) {
@@ -24601,7 +24627,7 @@
   function leaveEdit() {
     const d = state.edit;
     if (d?.saving || d?.photoBusy) return true;
-    if (d?.dirty && !window.confirm("\uC800\uC7A5\uD558\uC9C0 \uC54A\uC740 \uBCC0\uACBD \uC0AC\uD56D\uC774 \uC788\uC2B5\uB2C8\uB2E4. \uD3B8\uC9D1\uC744 \uC885\uB8CC\uD560\uAE4C\uC694?")) return true;
+    if (d?.dirty && !window.confirm(L("\uC800\uC7A5\uD558\uC9C0 \uC54A\uC740 \uBCC0\uACBD \uC0AC\uD56D\uC774 \uC788\uC2B5\uB2C8\uB2E4. \uD3B8\uC9D1\uC744 \uC885\uB8CC\uD560\uAE4C\uC694?"))) return true;
     dropEdit();
     state.view = "detail";
     void render({ focus: false }).then(() => {
@@ -24614,12 +24640,12 @@
     const c = state.share;
     return `${header({ kicker: "SHARE CARD", title: "SNS \uACF5\uC720 \uCE74\uB4DC" })}
   <main class="mr-main mr-main-dock mr-share">
-    <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="\uACF5\uC720 \uCE74\uB4DC \uBBF8\uB9AC\uBCF4\uAE30 (1080\xD71920)">` : `<div class="mr-share-wait">${icon2(c.error ? "error" : "progress_activity", c.error ? "mr-err" : "mr-spin")}<span>${esc(c.error || "\uACF5\uC720 \uCE74\uB4DC\uB97C \uB9CC\uB4DC\uB294 \uC911\u2026")}</span></div>`}</figure>
-    <p class="mr-small mr-share-note" role="status">${esc(c.status || "\uCE74\uB4DC\uB294 \uC774 \uAE30\uAE30\uC5D0\uC11C\uB9CC \uB9CC\uB4E4\uC5B4\uC9C0\uBA70 \uC11C\uBC84\uC5D0 \uC62C\uB77C\uAC00\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.")}</p>
+    <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="${L("\uACF5\uC720 \uCE74\uB4DC \uBBF8\uB9AC\uBCF4\uAE30 (1080\xD71920)")}">` : `<div class="mr-share-wait">${icon2(c.error ? "error" : "progress_activity", c.error ? "mr-err" : "mr-spin")}<span>${esc(L(c.error || "\uACF5\uC720 \uCE74\uB4DC\uB97C \uB9CC\uB4DC\uB294 \uC911\u2026"))}</span></div>`}</figure>
+    <p class="mr-small mr-share-note" role="status">${esc(L(c.status || "\uCE74\uB4DC\uB294 \uC774 \uAE30\uAE30\uC5D0\uC11C\uB9CC \uB9CC\uB4E4\uC5B4\uC9C0\uBA70 \uC11C\uBC84\uC5D0 \uC62C\uB77C\uAC00\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4."))}</p>
   </main>
   <footer class="mr-dock mr-dock-2">
-    <button type="button" class="mr-btn mr-btn-ghost" data-action="card-save" ${c.url && !c.busy ? "" : "disabled"}>${icon2("download")}<span>\uC774\uBBF8\uC9C0 \uC800\uC7A5</span></button>
-    <button type="button" class="mr-btn mr-btn-primary" data-action="card-share" ${c.url && !c.busy ? "" : "disabled"}>${icon2("share")}<span>\uACF5\uC720</span></button>
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="card-save" ${c.url && !c.busy ? "" : "disabled"}>${icon2("download")}<span>${L("\uC774\uBBF8\uC9C0 \uC800\uC7A5")}</span></button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="card-share" ${c.url && !c.busy ? "" : "disabled"}>${icon2("share")}<span>${L("\uACF5\uC720")}</span></button>
   </footer>`;
   }
   var nativePlugins = {};
@@ -24654,7 +24680,7 @@
       const edit = editOf(a);
       const canvas = await renderShareCard({
         activity: a,
-        title: titleOf(a),
+        title: shownTitle(a),
         memo: edit?.memo || null,
         photo: edit?.photo?.blob || null,
         resort: resortOf(a),
@@ -24727,7 +24753,7 @@
       if (share && fs) {
         c.busy = true;
         const written = await fs.writeFile({ path: c.fileName, data: await blobBase64(c.blob), directory: "CACHE" });
-        await share.share({ title, dialogTitle: "\uACF5\uC720 \uCE74\uB4DC \uBCF4\uB0B4\uAE30", files: [written.uri] });
+        await share.share({ title, dialogTitle: L("\uACF5\uC720 \uCE74\uB4DC \uBCF4\uB0B4\uAE30"), files: [written.uri] });
         return;
       }
       const file = new File([c.blob], c.fileName, { type: "image/png" });
@@ -24748,8 +24774,8 @@
   function fold(key, title, meta, body) {
     const open2 = state.folds[key];
     return `<section class="mr-card mr-pad mr-stack-sm mr-fold" data-fold="${key}">
-    <div class="mr-row"><div class="mr-h2"><h3 class="mr-h2-text">${esc(title)}</h3>${meta ? `<span class="mr-mono">${esc(meta)}</span>` : ""}</div>
-      <button type="button" class="mr-fold-btn" data-action="fold" data-fold-key="${key}" aria-expanded="${open2}" aria-controls="mrFold-${key}">${open2 ? "\uC811\uAE30" : "\uC0C1\uC138\uBCF4\uAE30"}${icon2(open2 ? "expand_less" : "expand_more")}</button></div>
+    <div class="mr-row"><div class="mr-h2"><h3 class="mr-h2-text">${esc(L(title))}</h3>${meta ? `<span class="mr-mono">${esc(meta)}</span>` : ""}</div>
+      <button type="button" class="mr-fold-btn" data-action="fold" data-fold-key="${key}" aria-expanded="${open2}" aria-controls="mrFold-${key}">${L(open2 ? "\uC811\uAE30" : "\uC0C1\uC138\uBCF4\uAE30")}${icon2(open2 ? "expand_less" : "expand_more")}</button></div>
     <div class="mr-fold-body mr-stack" id="mrFold-${key}"${open2 ? "" : " hidden"}>${body}</div>
   </section>`;
   }
@@ -24758,28 +24784,28 @@
     state.folds[key] = open2;
     screen.querySelector(`#mrFold-${key}`).hidden = !open2;
     button.setAttribute("aria-expanded", String(open2));
-    button.innerHTML = `${open2 ? "\uC811\uAE30" : "\uC0C1\uC138\uBCF4\uAE30"}${icon2(open2 ? "expand_less" : "expand_more")}`;
+    button.innerHTML = `${L(open2 ? "\uC811\uAE30" : "\uC0C1\uC138\uBCF4\uAE30")}${icon2(open2 ? "expand_less" : "expand_more")}`;
   }
   function chartsBlock(c, s, range) {
     return `<div class="mr-charts" data-charts>
-    <div class="mr-readout" data-readout aria-live="polite">\uC2DC\uAC01 \xB7 \uACE0\uB3C4 \xB7 \uC18D\uB3C4</div>
+    <div class="mr-readout" data-readout aria-live="polite">${L("\uC2DC\uAC01 \xB7 \uACE0\uB3C4 \xB7 \uC18D\uB3C4")}</div>
     <div class="mr-chart-grid">
-      <div class="mr-chart-row"><div class="mr-row"><b>\uACE0\uB3C4</b><span class="mr-mono mr-accent">${range ? `${whole(range.min)}m \u2013 ${whole(range.max)}m` : "\u2014"}</span></div>${chart(c.series, "elevation", c.x0, c.x1, c.timeline, c.activity, { fill: true })}</div>
-      <div class="mr-chart-row"><div class="mr-row"><b>\uC18D\uB3C4</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${kmh(s.maxSpeedMps)} km/h` : "\u2014"}</span></div>${chart(c.series, "speed", c.x0, c.x1, c.timeline, c.activity)}</div>
+      <div class="mr-chart-row"><div class="mr-row"><b>${L("\uACE0\uB3C4")}</b><span class="mr-mono mr-accent">${range ? `${whole(range.min)}m \u2013 ${whole(range.max)}m` : "\u2014"}</span></div>${chart(c.series, "elevation", c.x0, c.x1, c.timeline, c.activity, { fill: true })}</div>
+      <div class="mr-chart-row"><div class="mr-row"><b>${L("\uC18D\uB3C4")}</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${kmh(s.maxSpeedMps)} km/h` : "\u2014"}</span></div>${chart(c.series, "speed", c.x0, c.x1, c.timeline, c.activity)}</div>
     </div></div>`;
   }
   function gpsArea(activity, { slot, chartContext, summary, range, place }) {
     return `<div class="mr-gps-area">
     <div class="mr-map-slot" data-map-slot="${slot}">${routeSvg(activity, { w: 400, h: 220 })}</div>
-    <div class="mr-gps-location"><span>${esc(place || "\uC704\uCE58 \uBBF8\uD655\uC778")}${range ? ` \xB7 PEAK ${whole(range.max)}m \u2192 BASE ${whole(range.min)}m` : ""}</span>
-      <button type="button" class="mr-dialog-close" data-action="map-fit" aria-label="\uACBD\uB85C \uC804\uCCB4 \uBCF4\uAE30" title="\uACBD\uB85C \uC804\uCCB4 \uBCF4\uAE30">${icon2("fit_screen")}</button></div>
+    <div class="mr-gps-location"><span>${esc(L(place || "\uC704\uCE58 \uBBF8\uD655\uC778"))}${range ? ` \xB7 PEAK ${whole(range.max)}m \u2192 BASE ${whole(range.min)}m` : ""}</span>
+      <button type="button" class="mr-dialog-close" data-action="map-fit" aria-label="${L("\uACBD\uB85C \uC804\uCCB4 \uBCF4\uAE30")}" title="${L("\uACBD\uB85C \uC804\uCCB4 \uBCF4\uAE30")}">${icon2("fit_screen")}</button></div>
     ${chartContext ? chartsBlock(chartContext, summary, range) : ""}
   </div>`;
   }
   function gpsModal(activity, resort, range) {
     return `<div class="mr-modal mr-gps-overlay" data-backdrop data-modal="gps" role="presentation">
     <section class="mr-dialog mr-gps-dialog" role="dialog" aria-modal="true" aria-labelledby="mrGpsTitle">
-      <header class="mr-dialog-head"><h2 id="mrGpsTitle" tabindex="-1">GPS \uACBD\uB85C</h2></header>
+      <header class="mr-dialog-head"><h2 id="mrGpsTitle" tabindex="-1">${L("GPS \uACBD\uB85C")}</h2></header>
       ${legend(activity)}
       ${gpsArea(activity, { slot: "ride", chartContext: state.chart, summary: activity.summary || {}, range, place: resort?.name })}
     </section></div>`;
@@ -24809,7 +24835,7 @@
     const z = slice.tracks[0].points.map((q) => q.elevationM).filter((v) => v != null && Number.isFinite(v));
     return `<div class="mr-modal mr-gps-overlay" data-backdrop data-modal="run" role="presentation">
     <section class="mr-dialog mr-gps-dialog mr-run-dialog" role="dialog" aria-modal="true" aria-labelledby="mrRunTitle">
-      <header class="mr-dialog-head"><h2 id="mrRunTitle" tabindex="-1"><span class="mr-run-no">R${r.index}</span>${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} \uCD9C\uBC1C` : `\uD65C\uC8FC ${r.index}`}</h2></header>
+      <header class="mr-dialog-head"><h2 id="mrRunTitle" tabindex="-1"><span class="mr-run-no">R${r.index}</span>${esc(runTitle(r))}</h2></header>
       ${gpsArea(slice, {
       slot: "run",
       chartContext: state.runChart,
@@ -24818,11 +24844,11 @@
       place: resortOf(state.mapActivity)?.name
     })}
       <div class="mr-key-stats mr-run-stats">
-        ${tile("\uAC70\uB9AC", val(km(r.distanceM), "km"), "mr-accent")}
-        ${tile("\uC18C\uC694 \uC2DC\uAC04", esc(compactDuration(r.durationMs)))}
-        ${tile("\uCD5C\uACE0 \uC18D\uB3C4", val(kmh(r.maxSpeedMps), "km/h"))}
-        ${tile("\uD3C9\uADE0 \uC18D\uB3C4", val(kmh(r.averageSpeedMps), "km/h"))}
-        ${tile("\uD558\uAC15 \uACE0\uB3C4", val(whole(r.descentM), "m"))}
+        ${tile(LS("\uAC70\uB9AC"), val(km(r.distanceM), "km"), "mr-accent")}
+        ${tile(LS("\uC18C\uC694 \uC2DC\uAC04"), esc(compactDuration(r.durationMs)))}
+        ${tile(LS("\uCD5C\uACE0 \uC18D\uB3C4"), val(kmh(r.maxSpeedMps), "km/h"))}
+        ${tile(LS("\uD3C9\uADE0 \uC18D\uB3C4"), val(kmh(r.averageSpeedMps), "km/h"))}
+        ${tile(LS("\uD558\uAC15 \uACE0\uB3C4"), val(whole(r.descentM), "m"))}
       </div>
     </section></div>`;
   }
@@ -24861,7 +24887,7 @@
       }
     } catch (error) {
       console.warn("MY RIDE render failed:", error);
-      html = `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D" })}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon2("error", "mr-err")}<div><b>\uAE30\uAE30 \uC800\uC7A5\uC18C\uB97C \uC5F4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.</b><p>\uBE0C\uB77C\uC6B0\uC800 \uC800\uC7A5 \uACF5\uAC04 \uC124\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694.</p></div></section></main>`;
+      html = `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D" })}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon2("error", "mr-err")}<div><b>${L("\uAE30\uAE30 \uC800\uC7A5\uC18C\uB97C \uC5F4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.")}</b><p>${L("\uBE0C\uB77C\uC6B0\uC800 \uC800\uC7A5 \uACF5\uAC04 \uC124\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694.")}</p></div></section></main>`;
     }
     if (screen.hidden) return;
     const searching = document.activeElement?.dataset?.input === "query";
@@ -24918,10 +24944,10 @@
     if (out && entry) {
       const style = SEGMENT_STYLE[entry.type];
       const inferred = !measured;
-      const kind = inferred ? '<em class="mr-kind is-est">\uCD94\uC815 \uC704\uCE58\xB7\uAC12</em>' : '<em class="mr-kind">\uC2E4\uC81C \uAE30\uB85D</em>';
+      const kind = inferred ? `<em class="mr-kind is-est">${L("\uCD94\uC815 \uC704\uCE58\xB7\uAC12")}</em>` : `<em class="mr-kind">${L("\uC2E4\uC81C \uAE30\uB85D")}</em>`;
       const z = inferred ? displayValueAt(c.series, "elevation", t, { interpolate: true }) : hit.sample.elevation;
       const speed = inferred ? displayValueAt(c.series, "speed", t, { interpolate: true }) : hit.sample.speed;
-      const values = `<span>${esc(hm2(t))}</span><span>\uACE0\uB3C4 <b>${z == null ? "\u2014" : `${esc(whole(z))} m`}</b></span><span>\uC18D\uB3C4 <b>${speed == null ? "\u2014" : `${esc(kmh(speed))} km/h`}</b></span>`;
+      const values = `<span>${esc(hm2(t))}</span><span>${L("\uACE0\uB3C4")} <b>${z == null ? "\u2014" : `${esc(whole(z))} m`}</b></span><span>${L("\uC18D\uB3C4")} <b>${speed == null ? "\u2014" : `${esc(kmh(speed))} km/h`}</b></span>`;
       out.innerHTML = `<b class="mr-seg"><i style="background:${style.color}"></i>${esc(style.label)}</b>${kind}
       <span class="mr-seg-time">${esc(hm2(entry.t0))}\u2013${esc(hm2(entry.t1))} \xB7 ${esc(formatDuration(entry.t1 - entry.t0))}</span>${values}`;
     }
@@ -25254,8 +25280,10 @@
           state.filters.query = input.value;
           void render({ focus: false });
         }, 200);
-      } else if (input.dataset.input === "title" && state.pending) state.pending.title = input.value;
-      else if (state.edit && (input.dataset.input === "edit-title" || input.dataset.input === "edit-memo")) {
+      } else if (input.dataset.input === "title" && state.pending) {
+        state.pending.title = input.value;
+        state.pending.titleEdited = true;
+      } else if (state.edit && (input.dataset.input === "edit-title" || input.dataset.input === "edit-memo")) {
         state.edit[input.dataset.input === "edit-title" ? "title" : "memo"] = input.value;
         state.edit.dirty = true;
         const count = screen.querySelector("[data-memo-count]");
@@ -25322,6 +25350,10 @@
     if (!screen) return;
     bind();
     void refreshEntry();
+    window.addEventListener("powderline:languagechange", () => {
+      if (screen && !screen.hidden) void render({ focus: false });
+      else void refreshEntry();
+    });
     new MutationObserver(() => {
       if (document.body.dataset.mobileView !== state.openedView) close();
     }).observe(document.body, { attributes: true, attributeFilter: ["data-mobile-view"] });

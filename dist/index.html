@@ -17,6 +17,9 @@
     <link rel="stylesheet" href="./ride-activity.css" />
     <link rel="stylesheet" href="./web-weather.css" />
     <link rel="icon" type="image/png" href="./assets/favicon.png" />
+    <!-- Language (KO / EN): loaded before the body so an English session never shows Korean first. -->
+    <script src="./i18n.js"></script>
+    <script src="./i18n/en.js"></script>
   </head>
   <body data-mobile-auth="checking">
     <script>
@@ -298,7 +301,7 @@
     </nav>
     <div id="mobileHomeScreen" class="mobile-standalone-screen mobile-home-screen" hidden>
       <div class='home-bg-graphic' aria-hidden='true'><svg fill="none" preserveAspectRatio="xMidYMid slice" viewBox="0 0 400 800" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="homeDarkSky" x1="0%" x2="0%" y1="0%" y2="100%"><stop offset="0%" stop-color="#080d14"></stop><stop offset="50%" stop-color="#0f1722"></stop><stop offset="100%" stop-color="#0a0e13"></stop></linearGradient><linearGradient id="homeDarkPeak" x1="0%" x2="100%" y1="0%" y2="100%"><stop offset="0%" stop-color="#1e2d3d" stop-opacity="0.7"></stop><stop offset="50%" stop-color="#111e2e" stop-opacity="0.6"></stop><stop offset="100%" stop-color="#09131d" stop-opacity="0.9"></stop></linearGradient></defs><rect fill="url(#homeDarkSky)" height="800" width="400"></rect><polygon fill="url(#homeDarkPeak)" points="-50,260 120,90 280,240 460,110 480,450 -50,450"></polygon><polygon fill="#07101a" opacity="0.6" points="120,90 190,160 280,240 330,300 210,380 70,300"></polygon><rect fill="#0a0e13" height="420" opacity="0.95" width="400" y="380"></rect></svg></div>
-      <header class='home-header'><div class="home-brand-pill"><span>POWDERLINE</span></div></header>
+      <header class='home-header'><div class="home-brand-pill"><span>POWDERLINE</span></div><button type="button" class="home-lang-toggle" data-lang-toggle data-i18n-skip aria-label="Language: EN">EN</button></header>
       <main class="home-main">
         <section class="home-filter-grid">
           <div class="home-field"><label for="homeCountrySelect" class="home-field-label">국가 선택</label><div class="home-select-wrap"><select id="homeCountrySelect" class="home-select"><option value="-">국가를 선택하세요</option></select><span class="material-symbols-outlined home-select-icon">expand_more</span></div></div>
@@ -503,44 +506,8 @@
 </div>
 <!-- 4. Admin Dedicated Console Banner Card -->
 <div id="stitchAdminConsoleSection" class="stitch-admin-console-section" hidden>
-<div class="rounded-xl bg-surface-container p-space-md shadow-md space-y-space-sm">
-<div class="flex items-center justify-between">
-<div class="flex items-center gap-space-xs">
-<span class="material-symbols-outlined text-[18px] text-primary-container">shield_person</span>
-<h2 class="font-label-md text-label-md uppercase tracking-wider text-primary-container">관리자 콘솔 (Admin Console)</h2>
-</div>
-<span class="font-label-sm text-label-sm px-2 py-0.5 rounded bg-surface-container-highest text-outline">AUTHORITY ACTIVE</span>
-</div>
-<!-- Interactive Navigation Banner to Admin Management -->
-<button id="stitchOpenAdminManageBtn" class="group relative flex flex-col p-space-md rounded-xl bg-gradient-to-br from-surface-container-high via-surface-container-high to-surface-bright shadow-sm hover:shadow-lg transition-all active:scale-[0.99] overflow-hidden text-left border-0 w-full cursor-pointer" type="button">
-<!-- Glow Accent Line -->
-<div class="absolute top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-primary-container via-tertiary-container to-secondary"></div>
-<div class="flex items-center justify-between">
-<div class="flex items-center gap-space-sm min-w-0">
-<div class="w-10 h-10 rounded-xl bg-primary-container/20 flex items-center justify-center shrink-0">
-<span class="material-symbols-outlined text-primary-container text-[22px]">admin_panel_settings</span>
-</div>
-<div class="min-w-0">
-<div class="flex items-center gap-space-xs">
-<span class="font-headline-md text-headline-md text-on-surface truncate">관리자 관리</span>
-<!-- Orange/Cyan Alert Badge -->
-<span class="inline-flex items-center px-2 py-0.5 rounded-full bg-tertiary-container/30 text-tertiary text-label-sm font-label-sm animate-pulse">
-                <span id="stitchAdminPendingCountBadge">대기 0명</span>
-              </span>
-</div>
-<p class="font-body-sm text-body-sm text-on-surface-variant truncate mt-0.5">
-              회원 관리 · 전체 코스 관리 · 지역 관리 · 시스템 관리
-            </p>
-</div>
-</div>
-<div class="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center shrink-0 group-hover:translate-x-1 transition-transform">
-<span class="material-symbols-outlined text-primary-container text-[20px]">arrow_forward</span>
-</div>
-</div>
-<!-- Quick status indicator bar inside banner -->
-
-</button>
-</div>
+<!-- Admin menu: one card in the MY RIDE entry card style (same ids for app.js) -->
+<button id="stitchOpenAdminManageBtn" type="button" class="mr-entry admin-entry" aria-label="관리자 메뉴 열기"><span class="mr-entry-top"><span class="mr-entry-left"><span class="mr-entry-icon material-symbols-outlined" aria-hidden="true">admin_panel_settings</span><span class="mr-entry-text"><span class="admin-entry-title"><b>관리자 메뉴</b><span class="admin-entry-badge animate-pulse"><span id="stitchAdminPendingCountBadge">대기 0명</span></span></span><small>회원 관리 · 전체 코스 관리 · 지역 관리 · 시스템 관리</small></span></span><span class="material-symbols-outlined mr-entry-chevron" aria-hidden="true">chevron_right</span></span></button>
 </div>
 <!-- MY RIDE entry (Stitch 1): below the profile for members, below the admin console for admins -->
 <button type="button" class="mr-entry" data-mr-entry data-mr-open aria-label="내 라이딩 기록 (MY RIDE) 열기"><span class="mr-entry-top"><span class="mr-entry-left"><span class="mr-entry-icon material-symbols-outlined" aria-hidden="true">downhill_skiing</span><span class="mr-entry-text"><b>내 라이딩 기록 (MY RIDE)</b><small>라이딩 분석 · 3D 리플레이 · 사진 · 공유</small></span></span><span class="material-symbols-outlined mr-entry-chevron" aria-hidden="true">chevron_right</span></span><span class="mr-entry-stats"><span><small>전체 기록</small><b data-mr-count>—</b></span><span><small>기기 저장 용량</small><b class="mr-entry-accent" data-mr-bytes>—</b></span></span></button>
@@ -621,6 +588,7 @@
   </button>
   <p class="font-label-sm text-[10px] text-outline text-center mt-1">탈퇴 시 등록된 GPS 트랙 로그 및 오프라인 백업이 영구 파기됩니다.</p>
 </div>
+<footer class="account-privacy-footer"><a href="./privacy.html" data-privacy-link>개인정보처리방침 / Privacy Policy</a></footer>
 <!-- Mandatory Sub-Footer Brand & Attribution Mark -->
 
 </div>
@@ -1202,7 +1170,7 @@
           </form>
           <div class="mobile-auth-switch-prompt"><span>계정이 없으신가요?</span><button id="mobileQuickSignupBtn" type="button" class="mobile-auth-link-btn">회원가입</button></div>
           <div id="appInstallCards" class="app-install-cards" role="group" aria-label="POWDERLINE 앱 설치" hidden><a id="appInstallAndroidCard" class="app-install-card" href="https://github.com/ygbsss-collab/powderline-hokkaido/releases/latest/download/POWDERLINE.apk" rel="noopener"><span class="material-symbols-outlined app-install-card-icon" aria-hidden="true">android</span><span class="app-install-card-text"><strong>Android 앱</strong><small>앱 다운로드</small></span></a><button id="appInstallIosCard" type="button" class="app-install-card" aria-haspopup="dialog" aria-controls="pwaInstallModal"><span class="material-symbols-outlined app-install-card-icon" aria-hidden="true">phone_iphone</span><span class="app-install-card-text"><strong>iPhone PWA</strong><small>설치 방법 보기</small></span></button></div><p id="appInstallInAppHint" class="app-install-inapp-hint" hidden><span>앱 다운로드가 되지 않으면 <b>Chrome</b>에서 이 페이지를 열어 주세요.</span><button type="button" class="app-install-external-btn" data-open-external hidden>외부 브라우저로 열기</button></p>
-          <div class="mobile-auth-footer"><p>DESIGNED &amp; DEVELOPED BY YK LAB - GYOHYEOK YUN</p></div>
+          <div class="mobile-auth-footer"><p class="auth-privacy-link"><a href="./privacy.html" data-privacy-link>개인정보처리방침 / Privacy Policy</a></p><p>DESIGNED &amp; DEVELOPED BY YK LAB - GYOHYEOK YUN</p></div>
         </div></main>
       </section>
       <section id="mobileSignupView" class="mobile-auth-view" hidden>
@@ -1219,6 +1187,7 @@
           </form>
           <div id="mobileSignupSuccessCard" class="mobile-signup-success-card" hidden><div class="mobile-success-top"><div class="mobile-success-icon-box"><span class="material-symbols-outlined">check_circle</span></div><div class="mobile-success-body"><div class="mobile-success-title-row"><strong class="mobile-success-heading">회원가입 신청 완료</strong><span class="mobile-success-tag">접수 완료</span></div><p class="mobile-success-text">관리자 승인 후 로그인할 수 있습니다.</p></div></div><div class="mobile-success-actions"><button id="mobileGoToLoginBtn" type="button" class="mobile-success-link-btn">로그인으로 이동 <span class="material-symbols-outlined">arrow_forward</span></button></div></div>
           <div class="mobile-auth-switch-prompt"><span>이미 계정이 있으신가요?</span><button id="mobileReturnLoginBtn" type="button" class="mobile-auth-link-btn">로그인</button></div>
+          <div class="mobile-auth-footer auth-privacy-footer"><p class="auth-privacy-link"><a href="./privacy.html" data-privacy-link>개인정보처리방침 / Privacy Policy</a></p></div>
         </div></main>
       </section>
     </div>
@@ -1366,6 +1335,7 @@
           <span class="pc-withdraw-label">위험 작업</span>
           <button id="pcWithdrawOpenBtn" type="button" class="pc-withdraw-link">회원탈퇴</button>
         </div>
+        <footer class="account-privacy-footer"><a href="./privacy.html" data-privacy-link>개인정보처리방침 / Privacy Policy</a></footer>
       </div>
     </div>
     <div id="pcWithdrawModal" class="pc-modal-backdrop" hidden>

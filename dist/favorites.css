@@ -49,15 +49,22 @@
 .fav-empty h2 { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; letter-spacing: -.1px; }
 .fav-empty p { max-width: 320px; margin: 0; color: #8a9bb0; font-size: 12px; line-height: 16px; }
 
-/* Map mode card: tighter padding / gaps (font and icon sizes unchanged) = the height of the list button row. */
+/* Map mode card: outer card height = the pre-change card (font and icon sizes unchanged). Height budget: the offline
+   panel's top/bottom padding (12px -> 6px, -12px) pays for the mode cards (+4px), the selected-resort row (+4px) and
+   the 전체보기 button (+4px). */
 @media (max-width: 768px) {
   #mobileHomeScreen .home-map-mode-selector { gap: 1px; padding: 4px 8px; }
-  #mobileHomeScreen .home-map-mode-option { min-height: 36px; padding: 2px 8px; }
+  #mobileHomeScreen .home-map-mode-option { min-height: 40px; padding: 4px 8px; align-items: center; }
+  #mobileHomeScreen .home-map-mode-option > span:last-child { justify-content: center; }
+  #mobileHomeScreen .home-offline-regions-panel { padding-top: 6px; padding-bottom: 4px; }
   #mobileHomeScreen .home-offline-regions-heading { margin-bottom: 4px; }
   #mobileHomeScreen .home-offline-region-list { gap: 4px; }
   #mobileHomeScreen .home-offline-region-empty { margin: 2px 0; }
-  #mobileHomeScreen .home-offline-region-item { min-height: 44px; padding: 5px 10px; }
-  #mobileHomeScreen .home-offline-all-btn { min-height: 28px; margin-top: 3px; padding-top: 2px; padding-bottom: 2px; }
+  #mobileHomeScreen .home-offline-region-item { min-height: 44px; padding: 6px 10px; }
+  #mobileHomeScreen .home-offline-region-item button { min-height: 38px; }
+  /* 전체보기 button 32 -> 36px, paid inside the card (panel bottom padding 6 -> 4px, gap above 3 -> 1px):
+     the card height and the RIDE ON position stay as they were. */
+  #mobileHomeScreen .home-offline-all-btn { min-height: 36px; margin-top: 1px; padding-top: 6px; padding-bottom: 6px; }
 }
 
 /* Weather tab: the detail page's day cards (weather.css) with its colour tokens. */

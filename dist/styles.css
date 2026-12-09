@@ -5906,6 +5906,9 @@ body.admin-region-picking #mobileHud, body.admin-region-picking .mobile-hud-bott
 .stitch-account-screen .account-inline-actions button { padding: 8px 12px; border: 0; border-radius: 8px; background: #38bdf8; color: #00354a; cursor: pointer; }
 .stitch-account-screen .account-inline-actions button + button { background: #36393f; color: #e0e2ea; }
 .stitch-account-screen .account-inline-form small { color: #ffb4ab; }
+.account-privacy-footer { padding: 14px 16px 20px; text-align: center; font-size: 12px; }
+.account-privacy-footer a { color: #8ed5ff; text-decoration: underline; text-underline-offset: 3px; }
+.account-privacy-footer a:focus-visible { outline: 2px solid #38bdf8; outline-offset: 4px; }
 .stitch-account-screen .stitch-account-title {
   position: absolute;
   left: 0;
@@ -7942,3 +7945,19 @@ body:not([data-auth-scope="pc"]) #mobileLoginView .mobile-auth-footer { margin-t
 .admin-powder-sim.is-bad { border-color: rgba(248, 113, 113, .6); }
 /* Foreground powder alert banner: tapping the text opens the alert's screen. */
 .pl-push-banner-main.is-link { cursor: pointer; }
+/* Account screen admin menu: one card in the MY RIDE entry card style (.mr-entry), no stats row below. */
+.admin-entry .mr-entry-top { margin-bottom: 0; }
+.admin-entry-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.admin-entry-title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-entry-badge { flex-shrink: 0; padding: 1px 8px; border-radius: 999px; background: rgba(245, 158, 11, .18); color: #FBBF24; font-size: 11px; line-height: 16px; font-weight: 600; white-space: nowrap; }
+.admin-entry .mr-entry-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Mobile home language toggle (i18n.js): top right of the home header, same bottom line and height as the centred
+   POWDERLINE pill. Absolute, so the header keeps its height and the pill stays centred. Shows the language it switches to. */
+.home-lang-toggle { position: absolute; bottom: 0; right: 16px; box-sizing: border-box; height: 28px; min-width: 40px; padding: 0 9px; border: 1px solid rgba(6, 182, 212, 0.4); border-radius: 6px; background: rgba(11, 23, 36, 0.9); box-shadow: 0 4px 6px rgba(8, 51, 68, 0.4); color: #38bdf8; font-family: 'Chakra Petch', sans-serif; font-size: 12px; font-weight: 800; letter-spacing: 0.08em; line-height: 1; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.home-lang-toggle:active { transform: scale(.96); }
+.home-lang-toggle:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+/* Privacy policy link at the bottom of the login / sign-up screens (same look as the account screen link). */
+.mobile-auth-footer .auth-privacy-link { margin: 0 0 8px; font-family: Manrope, system-ui, sans-serif; font-size: 12px; letter-spacing: 0; }
+.mobile-auth-footer .auth-privacy-link a { color: #8ed5ff; text-decoration: underline; text-underline-offset: 3px; }
+.mobile-auth-footer .auth-privacy-link a:focus-visible { outline: 2px solid #38bdf8; outline-offset: 4px; }
+.auth-privacy-footer { margin-top: 16px; }
