@@ -1,12 +1,12 @@
 {
   "android": {
-    "versionCode": 7,
-    "versionName": "1.4.0",
+    "versionCode": 8,
+    "versionName": "1.4.1",
     "apkUrl": "https://github.com/ygbsss-collab/powderline-hokkaido/releases/latest/download/POWDERLINE.apk",
     "releaseNotes": [
-      "MY RIDE 라이딩 기록 분석 및 SNS 공유 카드",
-      "파티·RIDE ON 백그라운드 GPS",
-      "한국어 / English 전환",
+      "라이딩 종료 시 저장 확인 (계속 라이딩 / 저장)",
+      "저장 후 MY RIDE 상세 화면으로 자동 이동",
+      "파티 위치 공유는 라이딩 종료 후에도 유지",
       "Android 16KB 페이지 호환"
     ]
   }
