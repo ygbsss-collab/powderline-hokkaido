@@ -538,6 +538,16 @@
 /* GPS details open in a near-full-screen dialog; RUN uses the same map/chart area. */
 .mr-gps-summary { padding: 8px 12px; }
 .mr-gps-summary .mr-row { min-height: 32px; }
+/* GPX 경로 내보내기: same card as GPS 경로, the whole card is the button */
+.mr-gpx-export { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 50px; color: var(--mr-on);
+  font: inherit; text-align: left; cursor: pointer; transition: background-color 120ms ease-out; }
+.mr-gpx-export:hover { background: var(--mr-c-high); }
+.mr-gpx-export:focus-visible { outline: 2px solid var(--mr-cyan); outline-offset: 2px; }
+.mr-gpx-export .mr-h2 { display: flex; align-items: center; }
+.mr-gpx-chevron { color: var(--mr-on-var); }
+.mr-gpx-dialog .mr-gpx-file { word-break: break-all; }
+.mr-delete-actions [data-action="gpx-cancel"] { color: var(--mr-on-var) !important; }
+.mr-delete-actions [data-action="gpx-share"], .mr-delete-actions [data-action="gpx-save"] { color: var(--mr-cyan) !important; }
 .mr-modal.mr-gps-overlay { inset: 0; padding: calc(6px + env(safe-area-inset-top)) 6px calc(6px + env(safe-area-inset-bottom)); }
 .mr-dialog.mr-gps-dialog { width: min(960px, 100%); height: 100%; max-height: 900px; min-height: 0; padding: 8px; gap: 4px; }
 .mr-gps-dialog .mr-dialog-head, .mr-gps-dialog > .mr-legend { flex: 0 0 auto; }

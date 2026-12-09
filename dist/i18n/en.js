@@ -1367,5 +1367,10 @@ window.PowderlineI18n?.addPhrases('en', {
  "계속 라이딩": "Keep riding",
  "라이딩 기록을 저장했습니다.": "Ride saved.",
  "라이딩을 종료했습니다. 저장할 GPS 기록이 없습니다.": "Ride ended. There was no GPS recording to save.",
- "저장하지 못했습니다. 기록은 이 기기에 그대로 보관되어 있습니다. 다시 시도해 주세요.": "Could not save. Your recording is still kept on this device. Please try again."
+ "저장하지 못했습니다. 기록은 이 기기에 그대로 보관되어 있습니다. 다시 시도해 주세요.": "Could not save. Your recording is still kept on this device. Please try again.",
+ "GPS 기록 다시 시도": "Retry GPS recording",
+ "일시정지 중": "Paused",
+ "GPX 경로 내보내기": "Export GPX route",
+ "파일 저장": "Save file",
+ "내보낼 GPS 좌표가 없습니다.": "There are no GPS points to export."
 });

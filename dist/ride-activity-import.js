@@ -24199,6 +24199,68 @@
     }
   }
 
+  // src/ride-activity-gpx.mjs
+  var SPLIT_KINDS_IGNORED = /* @__PURE__ */ new Set(["LAP"]);
+  var xml = (value) => String(value).replace(/[<>&"']/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[c]);
+  var finite2 = (value) => value != null && value !== "" && Number.isFinite(Number(value));
+  function isoTime(value) {
+    if (value == null || value === "") return null;
+    const date = new Date(typeof value === "number" || /^\d+$/.test(String(value)) ? Number(value) : value);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }
+  function splitPoints(track) {
+    const after = /* @__PURE__ */ new Set();
+    for (const b of track.breaks || []) {
+      if (!SPLIT_KINDS_IGNORED.has(b?.kind) && Number.isInteger(b?.afterPointIndex)) after.add(b.afterPointIndex);
+    }
+    return after;
+  }
+  function trkpt(p) {
+    const ele = finite2(p.elevationM) ? `<ele>${Number(p.elevationM).toFixed(1)}</ele>` : "";
+    const time = isoTime(p.time);
+    return `      <trkpt lat="${Number(p.lat).toFixed(7)}" lon="${Number(p.lng).toFixed(7)}">${ele}${time ? `<time>${time}</time>` : ""}</trkpt>`;
+  }
+  function rideActivityToGpx(activity, { title } = {}) {
+    const name = title || activity?.name || "POWDERLINE ride";
+    const tracks = [];
+    for (const track of activity?.tracks || []) {
+      const points = track.points || [];
+      const after = splitPoints(track);
+      const segments = [];
+      let current = [];
+      points.forEach((p, index) => {
+        if (finite2(p?.lat) && finite2(p?.lng)) current.push(trkpt(p));
+        if (after.has(index) && current.length) {
+          segments.push(current);
+          current = [];
+        }
+      });
+      if (current.length) segments.push(current);
+      if (segments.length) tracks.push(segments);
+    }
+    if (!tracks.length) return null;
+    const startTime = isoTime(activity.startedAt) || isoTime(activity.tracks?.[0]?.points?.find((p) => p.time)?.time);
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<gpx version="1.1" creator="POWDERLINE" xmlns="http://www.topografix.com/GPX/1/1">',
+      `  <metadata><name>${xml(name)}</name>${startTime ? `<time>${startTime}</time>` : ""}</metadata>`,
+      ...tracks.map((segments) => [
+        "  <trk>",
+        `    <name>${xml(name)}</name>`,
+        ...segments.map((seg) => ["    <trkseg>", ...seg, "    </trkseg>"].join("\n")),
+        "  </trk>"
+      ].join("\n")),
+      "</gpx>",
+      ""
+    ].join("\n");
+  }
+  function rideGpxFileName(title, date) {
+    const safe = String(title || "POWDERLINE").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 80) || "POWDERLINE";
+    const d = date ? new Date(date) : null;
+    const day = d && !Number.isNaN(d.getTime()) ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : "";
+    return `${safe}${day ? `_${day}` : ""}.gpx`;
+  }
+
   // src/ride-activity-entry.mjs
   var needsAnalysis = (activity) => Boolean(activity) && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== "unavailable" && !(activity.summary.liftReferenceStatus === "outside_known_regions" && resortOf(activity)) && !activity.segments.some((segment) => segment.type === "LIFT" && !segment.liftId));
   async function analyzeLocally(activity) {
@@ -24251,7 +24313,9 @@
     share: null,
     deleteConfirm: false,
     deleting: false,
-    deleteError: null
+    deleteError: null,
+    // share preview / detail deletion dialog
+    gpx: null
   };
   var screen = null;
   function invalidate() {
@@ -24539,6 +24603,8 @@
     ${notice}
     <section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon2("terrain", "mr-accent")}<h3>${L("GPS \uACBD\uB85C")}</h3></div>
       <button type="button" class="mr-fold-btn" data-action="open-gps" aria-haspopup="dialog">${L("\uC0C1\uC138\uBCF4\uAE30")}${icon2("open_in_full")}</button></div></section>
+    <button type="button" class="mr-card mr-gps-summary mr-gpx-export" data-action="export-gpx" aria-haspopup="dialog">
+      <span class="mr-h2">${icon2("download", "mr-accent")}<span class="mr-h2-text">${L("GPX \uACBD\uB85C \uB0B4\uBCF4\uB0B4\uAE30")}</span></span>${icon2("chevron_right", "mr-gpx-chevron")}</button>
     ${untimed ? "" : `${fold("runs", "\uAC1C\uBCC4 \uB77C\uC774\uB529 \uAD6C\uAC04", F("\uCD1D {0}\uD68C", runs.length), `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
         <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${esc(runTitle(r))}</b>
           <span class="mr-small">${esc(F("\uAC70\uB9AC {0}km \xB7 \uD558\uAC15 {1}m \xB7 {2}", km(r.distanceM) ?? "\u2014", whole(r.dropM) ?? "\u2014", formatDuration(r.durationMs)))}</span></div></div>
@@ -24580,7 +24646,8 @@
       ${state.deleteError ? `<p class="mr-err" role="alert">${esc(L(state.deleteError))}</p>` : ""}
       <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="delete-cancel" ${state.deleting ? "disabled" : ""}>${L("\uCDE8\uC18C")}</button>
       <button type="button" class="mr-btn mr-btn-danger" data-action="delete-confirm" ${state.deleting ? "disabled" : ""}>${L(state.deleting ? "\uC0AD\uC81C \uC911\u2026" : "\uC0AD\uC81C")}</button></div>
-    </section></div>` : ""}`;
+    </section></div>` : ""}
+  ${state.gpx ? gpxSheet(state.gpx) : ""}`;
   }
   function editView(a) {
     const d = state.edit;
@@ -25158,6 +25225,7 @@
     state.deleteConfirm = false;
     state.deleting = false;
     state.deleteError = null;
+    state.gpx = null;
     dropEdit();
     dropShare();
     revokePhotoUrls();
@@ -25167,8 +25235,101 @@
     void refreshEntry();
   }
   function go(view, extra = {}) {
-    Object.assign(state, { runModal: null, gpsModal: false }, extra, { view });
+    Object.assign(state, { runModal: null, gpsModal: false, gpx: null }, extra, { view });
     void render();
+  }
+  var GPX_TYPE = "application/gpx+xml";
+  function gpxSheet(g) {
+    const busy = Boolean(g.busy);
+    return `<div class="mr-modal mr-delete-overlay" data-modal="gpx" data-backdrop role="presentation">
+    <section class="mr-dialog mr-delete-dialog mr-gpx-dialog" role="dialog" aria-modal="true" aria-labelledby="mrGpxTitle" aria-describedby="mrGpxFile">
+      <h2 id="mrGpxTitle">${L("GPX \uACBD\uB85C \uB0B4\uBCF4\uB0B4\uAE30")}</h2>
+      <p id="mrGpxFile" class="mr-gpx-file">${esc(g.fileName)}</p>
+      ${g.error ? `<p class="mr-err" role="alert">${esc(L(g.error))}</p>` : ""}
+      <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="gpx-cancel" ${busy ? "disabled" : ""}>${L("\uCDE8\uC18C")}</button>
+      ${g.canShare ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="gpx-share" ${busy ? "disabled" : ""}>${L("\uACF5\uC720")}</button>` : ""}
+      <button type="button" class="mr-btn mr-btn-ghost mr-gpx-save" data-action="gpx-save" ${busy ? "disabled" : ""}>${L(busy ? "\uCC98\uB9AC \uC911\u2026" : "\uD30C\uC77C \uC800\uC7A5")}</button></div>
+    </section></div>`;
+  }
+  async function gpxForDetail() {
+    const activity = state.view === "detail" ? await getRideActivity(state.detailId) : null;
+    if (!activity) return null;
+    const title = shownTitle(activity);
+    const content = rideActivityToGpx(activity, { title });
+    return content ? { content, fileName: rideGpxFileName(title, activity.startedAt || activity.importedAt) } : null;
+  }
+  async function openGpxExport() {
+    if (state.view !== "detail" || state.gpx) return;
+    const file = await gpxForDetail();
+    const native = Boolean(nativePlugin("Share") && nativePlugin("Filesystem"));
+    let webShare = false;
+    try {
+      webShare = !native && Boolean(navigator.canShare?.({ files: [new File([""], "ride.gpx", { type: GPX_TYPE })] }));
+    } catch {
+      webShare = false;
+    }
+    state.gpx = {
+      fileName: file?.fileName || rideGpxFileName("POWDERLINE"),
+      canShare: Boolean(file) && (native || webShare),
+      busy: false,
+      error: file ? null : "\uB0B4\uBCF4\uB0BC GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.",
+      ready: Boolean(file)
+    };
+    await render({ focus: false });
+    screen.querySelector('[data-action="gpx-save"]')?.focus({ preventScroll: true });
+  }
+  function closeGpxExport() {
+    if (!state.gpx || state.gpx.busy) return false;
+    state.gpx = null;
+    void render({ focus: false }).then(() => screen.querySelector('[data-action="export-gpx"]')?.focus({ preventScroll: true }));
+    return true;
+  }
+  async function runGpxExport(kind) {
+    const g = state.gpx;
+    if (!g || g.busy || !g.ready) return;
+    g.busy = true;
+    g.error = null;
+    await render({ focus: false });
+    try {
+      const file = await gpxForDetail();
+      if (!file) throw Object.assign(new Error("no track"), { code: "NO_TRACK" });
+      if (kind === "save") {
+        const saver = nativePlugin("GpxFileSaver");
+        if (saver?.saveGpx) {
+          const result = await saver.saveGpx({ content: file.content, fileName: file.fileName });
+          if (result?.saved !== true) {
+            g.busy = false;
+            return void render({ focus: false });
+          }
+        } else {
+          const url = URL.createObjectURL(new Blob([file.content], { type: `${GPX_TYPE};charset=utf-8` }));
+          const link = Object.assign(document.createElement("a"), { href: url, download: file.fileName });
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1e3);
+        }
+      } else {
+        const share = nativePlugin("Share"), fs = nativePlugin("Filesystem");
+        if (share && fs) {
+          const written = await fs.writeFile({ path: file.fileName, data: file.content, directory: "CACHE", encoding: "utf8" });
+          await share.share({ title: file.fileName, dialogTitle: L("GPX \uACBD\uB85C \uB0B4\uBCF4\uB0B4\uAE30"), files: [written.uri] });
+        } else {
+          await navigator.share({ files: [new File([file.content], file.fileName, { type: GPX_TYPE })], title: file.fileName });
+        }
+      }
+      state.gpx = null;
+      await render({ focus: false });
+    } catch (error) {
+      if (!state.gpx) return;
+      state.gpx.busy = false;
+      const cancelled = error?.name === "AbortError" || /cancel/i.test(error?.message || "");
+      if (!cancelled) {
+        console.warn("MY RIDE GPX export failed:", error?.code || error?.name || "unknown");
+        state.gpx.error = error?.code === "NO_TRACK" ? "\uB0B4\uBCF4\uB0BC GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4." : kind === "save" ? "GPX \uD30C\uC77C\uC744 \uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." : "\uACF5\uC720\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.";
+      }
+      await render({ focus: false });
+    }
   }
   async function openDeleteConfirm() {
     if (state.view !== "detail" || state.deleteConfirm) return;
@@ -25220,6 +25381,10 @@
     if (state.importing) return true;
     if (state.deleteConfirm) {
       closeDeleteConfirm();
+      return true;
+    }
+    if (state.gpx) {
+      closeGpxExport();
       return true;
     }
     if (closeRun()) return true;
@@ -25296,6 +25461,7 @@
     screen.addEventListener("click", (event) => {
       if (event.target.matches?.(".mr-modal[data-backdrop]")) {
         if (event.target.dataset.modal === "delete") closeDeleteConfirm();
+        else if (event.target.dataset.modal === "gpx") closeGpxExport();
         else if (!closeRun()) closeGps();
         return;
       }
@@ -25305,6 +25471,10 @@
       if (action === "close") close();
       else if (action === "back") handleBack();
       else if (action === "open-import") go("import", { pending: null });
+      else if (action === "export-gpx") void openGpxExport();
+      else if (action === "gpx-cancel") closeGpxExport();
+      else if (action === "gpx-save") void runGpxExport("save");
+      else if (action === "gpx-share") void runGpxExport("share");
       else if (action === "garmin-connect") void connectGarmin();
       else if (action === "garmin-import") void importGarminActivities();
       else if (action === "open-detail") go("detail", { detailId: id, pending: null });

@@ -8,6 +8,7 @@ import {analyzeAndSaveRideActivity, analyzeRideActivity, loadLiftReference, RIDE
 import * as V from '../dist/ride-activity-view.mjs';
 import * as RideMap from './ride-activity-map.mjs';
 import {garminState, onGarminChange, connectGarmin, importGarminActivities, GARMIN_STATUS} from './ride-garmin.mjs';
+import {rideActivityToGpx, rideGpxFileName} from './ride-activity-gpx.mjs';
 
 // ---- ①~④ pipeline (unchanged behaviour) ----
 // Analyse again for a new analysis version, when lift data was unavailable, or when a record that matched no map region
@@ -49,7 +50,8 @@ const state = {view: 'list', activities: null, detailId: null, filters: ALL_FILT
   pending: null, importing: false, returnFocus: null, sizes: new Map(), runModal: null, gpsModal: false, chart: null, runChart: null,
   folds: {runs: false, stats: false}, // 개별 라이딩 구간 / 라이딩 통계: folded by default
   edits: new Map(), editsUser: undefined, edit: null, // edits: visible title / memo / photo per activity; edit: the open draft
-  share: null, deleteConfirm: false, deleting: false, deleteError: null}; // share preview / detail deletion dialog
+  share: null, deleteConfirm: false, deleting: false, deleteError: null, // share preview / detail deletion dialog
+  gpx: null}; // GPX export sheet: {fileName, canShare, busy, error}
 let screen = null;
 
 function invalidate() { state.activities = null; if (screen && !screen.hidden) void render({focus: false}); else void refreshEntry(); }
@@ -349,6 +351,8 @@ function detailView(a) {
     ${notice}
     <section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon('terrain', 'mr-accent')}<h3>${L('GPS 경로')}</h3></div>
       <button type="button" class="mr-fold-btn" data-action="open-gps" aria-haspopup="dialog">${L('상세보기')}${icon('open_in_full')}</button></div></section>
+    <button type="button" class="mr-card mr-gps-summary mr-gpx-export" data-action="export-gpx" aria-haspopup="dialog">
+      <span class="mr-h2">${icon('download', 'mr-accent')}<span class="mr-h2-text">${L('GPX 경로 내보내기')}</span></span>${icon('chevron_right', 'mr-gpx-chevron')}</button>
     ${untimed ? '' : `${fold('runs', '개별 라이딩 구간', F('총 {0}회', runs.length), `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
         <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${esc(runTitle(r))}</b>
           <span class="mr-small">${esc(F('거리 {0}km · 하강 {1}m · {2}', V.km(r.distanceM) ?? '—', V.whole(r.dropM) ?? '—', V.formatDuration(r.durationMs)))}</span></div></div>
@@ -392,7 +396,8 @@ function detailView(a) {
       ${state.deleteError ? `<p class="mr-err" role="alert">${esc(L(state.deleteError))}</p>` : ''}
       <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="delete-cancel" ${state.deleting ? 'disabled' : ''}>${L('취소')}</button>
       <button type="button" class="mr-btn mr-btn-danger" data-action="delete-confirm" ${state.deleting ? 'disabled' : ''}>${L(state.deleting ? '삭제 중…' : '삭제')}</button></div>
-    </section></div>` : ''}`;
+    </section></div>` : ''}
+  ${state.gpx ? gpxSheet(state.gpx) : ''}`;
 }
 
 // ---- 5. edit: title, one photo and the memo on one screen (this device only, IndexedDB) ----
@@ -943,7 +948,7 @@ function close() {
   state.runModal = null; state.gpsModal = false; state.mapActivity = null; state.chart = null;
   screen.replaceChildren();
   state.pending = null;
-  state.deleteConfirm = false; state.deleting = false; state.deleteError = null;
+  state.deleteConfirm = false; state.deleting = false; state.deleteError = null; state.gpx = null;
   dropEdit();
   dropShare();
   revokePhotoUrls(); state.activities = null; // Blob URLs are rebuilt on the next open
@@ -952,7 +957,88 @@ function close() {
   void refreshEntry();
 }
 
-function go(view, extra = {}) { Object.assign(state, {runModal: null, gpsModal: false}, extra, {view}); void render(); }
+function go(view, extra = {}) { Object.assign(state, {runModal: null, gpsModal: false, gpx: null}, extra, {view}); void render(); }
+
+// ---- GPX 경로 내보내기 (detail): one sheet in the app and the PWA. 파일 저장 = Android system save dialog (the same
+// native GpxFileSaver as 내 코스 GPX) / browser download; 공유 = Android share sheet / Web Share with the file. ----
+const GPX_TYPE = 'application/gpx+xml';
+function gpxSheet(g) {
+  const busy = Boolean(g.busy);
+  return `<div class="mr-modal mr-delete-overlay" data-modal="gpx" data-backdrop role="presentation">
+    <section class="mr-dialog mr-delete-dialog mr-gpx-dialog" role="dialog" aria-modal="true" aria-labelledby="mrGpxTitle" aria-describedby="mrGpxFile">
+      <h2 id="mrGpxTitle">${L('GPX 경로 내보내기')}</h2>
+      <p id="mrGpxFile" class="mr-gpx-file">${esc(g.fileName)}</p>
+      ${g.error ? `<p class="mr-err" role="alert">${esc(L(g.error))}</p>` : ''}
+      <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="gpx-cancel" ${busy ? 'disabled' : ''}>${L('취소')}</button>
+      ${g.canShare ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="gpx-share" ${busy ? 'disabled' : ''}>${L('공유')}</button>` : ''}
+      <button type="button" class="mr-btn mr-btn-ghost mr-gpx-save" data-action="gpx-save" ${busy ? 'disabled' : ''}>${L(busy ? '처리 중…' : '파일 저장')}</button></div>
+    </section></div>`;
+}
+async function gpxForDetail() {
+  const activity = state.view === 'detail' ? await getRideActivity(state.detailId) : null;
+  if (!activity) return null;
+  const title = shownTitle(activity);
+  const content = rideActivityToGpx(activity, {title});
+  return content ? {content, fileName: rideGpxFileName(title, activity.startedAt || activity.importedAt)} : null;
+}
+async function openGpxExport() {
+  if (state.view !== 'detail' || state.gpx) return;
+  const file = await gpxForDetail();
+  const native = Boolean(nativePlugin('Share') && nativePlugin('Filesystem'));
+  let webShare = false;
+  try { webShare = !native && Boolean(navigator.canShare?.({files: [new File([''], 'ride.gpx', {type: GPX_TYPE})]})); } catch { webShare = false; }
+  state.gpx = {fileName: file?.fileName || rideGpxFileName('POWDERLINE'), canShare: Boolean(file) && (native || webShare), busy: false,
+    error: file ? null : '내보낼 GPS 좌표가 없습니다.', ready: Boolean(file)};
+  await render({focus: false});
+  screen.querySelector('[data-action="gpx-save"]')?.focus({preventScroll: true});
+}
+function closeGpxExport() {
+  if (!state.gpx || state.gpx.busy) return false;
+  state.gpx = null;
+  void render({focus: false}).then(() => screen.querySelector('[data-action="export-gpx"]')?.focus({preventScroll: true}));
+  return true;
+}
+async function runGpxExport(kind) {
+  const g = state.gpx;
+  if (!g || g.busy || !g.ready) return;
+  g.busy = true; g.error = null;
+  await render({focus: false});
+  try {
+    const file = await gpxForDetail();
+    if (!file) throw Object.assign(new Error('no track'), {code: 'NO_TRACK'});
+    if (kind === 'save') {
+      const saver = nativePlugin('GpxFileSaver');
+      if (saver?.saveGpx) {
+        const result = await saver.saveGpx({content: file.content, fileName: file.fileName});
+        if (result?.saved !== true) { g.busy = false; return void render({focus: false}); } // save dialog closed: stay on the sheet
+      } else {
+        const url = URL.createObjectURL(new Blob([file.content], {type: `${GPX_TYPE};charset=utf-8`}));
+        const link = Object.assign(document.createElement('a'), {href: url, download: file.fileName});
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } else {
+      const share = nativePlugin('Share'), fs = nativePlugin('Filesystem');
+      if (share && fs) {
+        const written = await fs.writeFile({path: file.fileName, data: file.content, directory: 'CACHE', encoding: 'utf8'});
+        await share.share({title: file.fileName, dialogTitle: L('GPX 경로 내보내기'), files: [written.uri]});
+      } else {
+        await navigator.share({files: [new File([file.content], file.fileName, {type: GPX_TYPE})], title: file.fileName});
+      }
+    }
+    state.gpx = null; // done: back to the ride details
+    await render({focus: false});
+  } catch (error) {
+    if (!state.gpx) return;
+    state.gpx.busy = false;
+    const cancelled = error?.name === 'AbortError' || /cancel/i.test(error?.message || '');
+    if (!cancelled) {
+      console.warn('MY RIDE GPX export failed:', error?.code || error?.name || 'unknown');
+      state.gpx.error = error?.code === 'NO_TRACK' ? '내보낼 GPS 좌표가 없습니다.' : kind === 'save' ? 'GPX 파일을 저장하지 못했습니다.' : '공유하지 못했습니다.';
+    }
+    await render({focus: false});
+  }
+}
 
 async function openDeleteConfirm() {
   if (state.view !== 'detail' || state.deleteConfirm) return;
@@ -998,6 +1084,7 @@ function handleBack() {
   if (!screen || screen.hidden) return false;
   if (state.importing) return true; // never leave while the record is being written
   if (state.deleteConfirm) { closeDeleteConfirm(); return true; }
+  if (state.gpx) { closeGpxExport(); return true; } // GPX sheet -> ride detail (kept while a save / share is running)
   if (closeRun()) return true; // run modal -> ride detail
   if (closeGps()) return true; // GPS modal -> ride detail
   if (state.view === 'edit') return leaveEdit(); // edit -> ride detail (asks first when unsaved)
@@ -1066,13 +1153,17 @@ function bind() {
   // Garmin Connect logo missing / failed -> the watch icon beside it takes its place.
   screen.addEventListener('error', event => { if (event.target.matches?.('.mr-garmin-logo')) event.target.closest('.mr-garmin-btn')?.classList.add('no-logo'); }, true);
   screen.addEventListener('click', event => {
-    if (event.target.matches?.('.mr-modal[data-backdrop]')) { if (event.target.dataset.modal === 'delete') closeDeleteConfirm(); else if (!closeRun()) closeGps(); return; }
+    if (event.target.matches?.('.mr-modal[data-backdrop]')) { if (event.target.dataset.modal === 'delete') closeDeleteConfirm(); else if (event.target.dataset.modal === 'gpx') closeGpxExport(); else if (!closeRun()) closeGps(); return; }
     const el = event.target.closest('[data-action]');
     if (!el || el.disabled) return;
     const {action, id} = el.dataset;
     if (action === 'close') close();
     else if (action === 'back') handleBack();
     else if (action === 'open-import') go('import', {pending: null});
+    else if (action === 'export-gpx') void openGpxExport();
+    else if (action === 'gpx-cancel') closeGpxExport();
+    else if (action === 'gpx-save') void runGpxExport('save');
+    else if (action === 'gpx-share') void runGpxExport('share');
     else if (action === 'garmin-connect') void connectGarmin();
     else if (action === 'garmin-import') void importGarminActivities();
     else if (action === 'open-detail') go('detail', {detailId: id, pending: null});

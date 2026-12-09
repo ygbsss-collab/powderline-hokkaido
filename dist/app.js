@@ -561,6 +561,8 @@
     if (geolocateControl?._geolocationWatchID == null) {
       try { triggerMyLocationGps({ center: false }); } catch (error) { console.warn('Ride On location start failed:', error); }
     }
+    autoStartRideRecording(); // new RIDE ON / PARTY RIDE session only (re-entering the screen returns above)
+    updateGpsRecordingUi(); // retry button / status chip for the new session
   }
   // Selected route of the session: a different route resets the prompt/follow state (session itself continues).
   let rideRouteKey = null;
@@ -613,6 +615,7 @@
     resetRideOffRoute(); // stops beep/vibration and closes the off-route banner
     syncNativeRideFollow(); // native map: camera back to the plain GPS follow
     renderRouteFollowControls();
+    updateGpsRecordingUi(); // no retry button outside a ride
   }
   const MAPBOX_TOKEN_KEY = 'powderline.mapboxCompareToken';
   const MAPBOX_TOKEN_FUNCTION_URL = `${SUPABASE_URL}/functions/v1/mapbox-public-token`;
@@ -692,7 +695,7 @@
   let gpsPendingSyncRunning = false;
   let gpsRecordingAction = '';
   const gpsProcessingCounts = { panel: 0, modal: 0 };
-  let gpsFinishModalOpening = false;
+  let rideRecordAutoPending = false; // RIDE ON auto start in progress (battery-saver check): no retry button meanwhile
   const GPS_PERF_DEBUG = appConfig.debugGpsPerformance === true
     || (!window.Capacitor?.isNativePlatform?.() && ['localhost', '127.0.0.1'].includes(window.location.hostname));
 
@@ -5672,8 +5675,6 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       elapsedBeforePauseMs: 0, lastResumedAt: null, watcherId: null, webWatcherId: null,
       lastError: ''
     });
-    const finishModal = $('#gpsRecordingFinishModal');
-    if (finishModal) finishModal.hidden = true;
     renderGpsRecordingRoute();
     updateGpsRecordingUi();
   }
@@ -5735,13 +5736,18 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       panel.hidden = !active;
       panel.classList.toggle('paused', gpsRecording.status === 'paused');
     }
+    // Recording starts with RIDE ON / PARTY RIDE; this button is only the retry when no recording is running in a ride
+    // (start failed, permission / GPS off, battery-saver popup declined). Hidden while recording, paused or starting.
     const mainButton = $('#rideShareBtn');
-    if (mainButton) mainButton.hidden = active;
-    mainButton?.classList.toggle('recording', recording);
-    mainButton?.classList.toggle('paused', gpsRecording.status === 'paused');
-    const label = $('#rideRecordBtnLabel');
-    const labelText = recording ? '경로 기록 중' : gpsRecording.status === 'paused' ? '기록 일시정지' : '내 경로 기록';
-    if (label && label.textContent !== labelText) label.textContent = labelText;
+    if (mainButton) mainButton.hidden = active || !rideOnSession.active || rideRecordAutoPending;
+    // Ride map status chip: 기록 중 / 일시정지 / 시작 중… + elapsed time (separate spans: the label is translated, the time is not).
+    const chipStatus = $('#gpsRecordChipStatus');
+    const chipStatusText = gpsRecordingAction === 'starting' ? '시작 중…' : recording ? '기록 중' : '일시정지 중';
+    if (chipStatus && chipStatus.textContent !== chipStatusText) chipStatus.textContent = chipStatusText;
+    $('#gpsRecordChip')?.classList.toggle('is-paused', gpsRecording.status === 'paused');
+    const chipTime = $('#gpsRecordChipTime');
+    const chipTimeText = formatGpsElapsed(getGpsRecordingElapsedMs());
+    if (chipTime && chipTime.textContent !== chipTimeText) chipTime.textContent = chipTimeText;
     const status = $('#gpsRecordingStatus');
     const statusText = gpsRecordingAction === 'starting' ? '시작 중…'
       : gpsRecordingAction === 'pausing' ? '일시정지 중…'
@@ -5797,7 +5803,6 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       return indicator;
     };
     ensureIndicator('gpsRecordingPanelProcessing', '#gpsRecordingPanel .gps-recording-actions');
-    ensureIndicator('gpsRecordingModalProcessing', '#gpsRecordingFinishModal .gps-recording-finish-actions');
   }
 
   function beginGpsProcessing(area) {
@@ -6137,34 +6142,8 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     return `GPS 기록 ${new Date().toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}`;
   }
 
-  async function finishGpsRecording() {
-    if (!['recording', 'paused'].includes(gpsRecording.status)) return;
-    if (gpsFinishModalOpening) return toast('종료 화면을 여는 중입니다. 잠시만 기다려 주세요.');
-    gpsFinishModalOpening = true;
-    const finishProcessing = beginGpsProcessing('panel');
-    const modal = $('#gpsRecordingFinishModal');
-    const nameInput = $('#gpsRecordingCourseName');
-    const summary = $('#gpsRecordingFinishSummary');
-    try {
-      await waitForGpsUiPaint();
-      if (!modal || !nameInput) return;
-      nameInput.value = gpsRecordingDefaultName();
-      if (summary) {
-        summary.textContent = `${distanceKm(gpsRecording.points).toFixed(2)} km · ${formatGpsElapsed(getGpsRecordingElapsedMs())} · ${gpsRecording.points.length}pt 기록을 저장하시겠습니까?`;
-      }
-      modal.hidden = false;
-      requestAnimationFrame(() => {
-        nameInput.focus();
-        nameInput.select();
-      });
-    } finally {
-      gpsFinishModalOpening = false;
-      finishProcessing();
-    }
-  }
-
-  // One save path for the 경로 기록 finish modal and the 라이딩 종료 popup (Android app and PWA alike):
-  // pause -> MY RIDE (analysed) -> 내 코스 pending route -> stop the recording watcher -> clear the active recording.
+  // The one save path (라이딩 종료 popup, Android app and PWA alike): pause -> MY RIDE (analysed) -> stop the recording
+  // watcher -> clear the active recording. Nothing is added to 내 코스 (GPX of a ride: MY RIDE details).
   // Throws before anything is cleared, so a failed save leaves the recording (paused, persisted) to retry.
   // Returns the MY RIDE activity id (null when there were no points).
   async function commitGpsRecording(name) {
@@ -6177,7 +6156,6 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     }
     const ownerId = gpsRecording.ownerId;
     const points = gpsRecording.points.map(point => ({ ...point }));
-    const routePoints = points.map(({speed, sourceSegmentIndex, ...point}) => point);
     let activityId = null;
     if (points.length) {
       if (!window.PowderlineRideActivity?.saveRideOnRecording) throw new Error('RideActivity storage is unavailable');
@@ -6186,26 +6164,9 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       }, {name});
       activityId = result?.activity?.id || null;
     }
-    const savedRoute = {
-      id: gpsRecording.id,
-      name,
-      region: gpsRecording.region,
-      km: distanceKm(routePoints),
-      points: routePoints,
-      createdAt: gpsRecording.startedAt,
-      updatedAt: new Date().toISOString(),
-      source: 'local',
-      syncStatus: 'pending',
-      recordingOwnerId: ownerId
-    };
-    const pendingRoutes = getPendingGpsRoutes(ownerId).filter(route => route.id !== savedRoute.id);
-    savePendingGpsRoutes(ownerId, [savedRoute, ...pendingRoutes]);
     await stopGpsRecordingWatcher();
     try { clearPersistedGpsRecording(ownerId); } catch (error) { console.warn('GPS active recording cleanup failed:', error); }
     resetGpsRecordingState();
-    state.saved = [savedRoute, ...state.saved.filter(route => route.id !== savedRoute.id)];
-    renderSaved();
-    void syncPendingGpsRoutes();
     return activityId;
   }
 
@@ -6270,65 +6231,6 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     setMobileAppView('map');
     if (activityId && window.PowderlineMyRide?.openDetail?.(activityId)) return;
     toast(activityId ? '라이딩 기록을 저장했습니다.' : '라이딩을 종료했습니다. 저장할 GPS 기록이 없습니다.');
-  }
-
-  async function saveFinishedGpsRecording() {
-    if (!['recording', 'paused'].includes(gpsRecording.status)) return;
-    const saveButton = $('#gpsRecordingSaveBtn');
-    const discardButton = $('#gpsRecordingDiscardBtn');
-    const nameInput = $('#gpsRecordingCourseName');
-    const name = nameInput?.value.trim().slice(0, 80) || gpsRecordingDefaultName();
-    if (saveButton) saveButton.disabled = true;
-    if (discardButton) discardButton.disabled = true;
-    const saveLabel = saveButton?.textContent || '저장';
-    if (saveButton) saveButton.textContent = '저장 중…';
-    const finishProcessing = beginGpsProcessing('modal');
-    try {
-      await waitForGpsUiPaint();
-      await commitGpsRecording(name);
-      toast(onlineAuthVerified ? '내 코스에 저장했습니다. 서버 동기화를 시작합니다.' : '내 코스에 저장했습니다. 온라인 복구 시 동기화됩니다.');
-    } catch (error) {
-      console.warn('GPS recording save failed:', error);
-      updateGpsRecordingUi();
-      toast('기록을 로컬에 저장하지 못했습니다. 다시 시도하세요.');
-    } finally {
-      if (saveButton) {
-        saveButton.disabled = false;
-        saveButton.textContent = saveLabel;
-      }
-      if (discardButton) discardButton.disabled = false;
-      finishProcessing();
-    }
-  }
-
-  async function discardFinishedGpsRecording() {
-    if (!['recording', 'paused'].includes(gpsRecording.status)) return;
-    const saveButton = $('#gpsRecordingSaveBtn');
-    const discardButton = $('#gpsRecordingDiscardBtn');
-    if (saveButton) saveButton.disabled = true;
-    if (discardButton) discardButton.disabled = true;
-    const discardLabel = discardButton?.textContent || '저장 안 함';
-    if (discardButton) discardButton.textContent = '종료 중…';
-    const finishProcessing = beginGpsProcessing('modal');
-    try {
-      await waitForGpsUiPaint();
-      await waitForGpsWatcherTransition();
-      const ownerId = gpsRecording.ownerId;
-      await stopGpsRecordingWatcher();
-      try { clearPersistedGpsRecording(ownerId); } catch (error) { console.warn('GPS discarded recording cleanup failed:', error); }
-      resetGpsRecordingState();
-      toast('GPS 경로 기록을 저장하지 않고 종료했습니다.');
-    } catch (error) {
-      console.warn('GPS recording discard failed:', error);
-      toast('기록 종료를 완료하지 못했습니다. 다시 시도하세요.');
-    } finally {
-      if (saveButton) saveButton.disabled = false;
-      if (discardButton) {
-        discardButton.disabled = false;
-        discardButton.textContent = discardLabel;
-      }
-      finishProcessing();
-    }
   }
 
   async function syncPendingGpsRoutes() {
@@ -6491,6 +6393,19 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     modal.hidden = false;
   }
   // Start button entry point: web/PC go straight to startGpsRecording(); Android checks battery saver first.
+  // Automatic 내 경로 기록 when a RIDE ON / PARTY RIDE session starts: the same entry as the button (battery-saver check
+  // on Android, then startGpsRecording -> same collector, filter, 5 s save, blue line on web + native maps).
+  // Never a second recording: skipped while one is starting / recording / paused, while the saved one is not restored
+  // yet (initialized false), or while the battery-saver check / popup is open. On failure the button shows again.
+  function autoStartRideRecording() {
+    try {
+      if (!gpsRecording.initialized || gpsRecording.status !== 'idle' || gpsRecordingAction || powerSaveGate.checking) return;
+      const powerSaveModal = $('#gpsPowerSaveModal');
+      if (powerSaveModal && !powerSaveModal.hidden) return;
+      rideRecordAutoPending = true;
+      requestGpsRecordingStart().finally(() => { rideRecordAutoPending = false; updateGpsRecordingUi(); });
+    } catch (error) { rideRecordAutoPending = false; console.warn('Ride recording auto start skipped:', error); }
+  }
   async function requestGpsRecordingStart() {
     if (gpsRecording.status !== 'idle') return;
     // Not Android, or a start is already in progress: existing path (its own guards/toasts) unchanged.
@@ -6525,27 +6440,16 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
 
   function initGpsRecordingInteractions() {
     ensureGpsProcessingIndicators();
-    $('#rideShareBtn')?.addEventListener('click', () => {
+    $('#rideShareBtn')?.addEventListener('click', () => { // GPS 기록 다시 시도 (shown only when no recording runs in a ride)
       if (gpsRecording.status === 'idle') void requestGpsRecordingStart();
-      else $('#gpsRecordingPanel')?.scrollIntoView?.({ block: 'nearest' });
     });
     $('#gpsRecordPauseBtn')?.addEventListener('click', () => {
       if (gpsRecordingAction) return toast('GPS 요청을 처리 중입니다. 잠시만 기다려 주세요.');
       if (gpsRecording.status === 'recording') void pauseGpsRecording();
       else if (gpsRecording.status === 'paused') void resumeGpsRecording();
     });
-    $('#gpsRecordFinishBtn')?.addEventListener('click', () => {
-      if (gpsRecordingAction === 'starting') return toast('GPS 기록 시작을 처리 중입니다. 잠시만 기다려 주세요.');
-      void finishGpsRecording();
-    });
-    // Icon buttons reuse the panel buttons' handlers (same pause / resume / finish flows).
+    // Icon button reuses the panel button's handler (same pause / resume flow). Ending = 라이딩 종료 only.
     $('#gpsRecordToggleIconBtn')?.addEventListener('click', () => $('#gpsRecordPauseBtn')?.click());
-    $('#gpsRecordStopIconBtn')?.addEventListener('click', () => $('#gpsRecordFinishBtn')?.click());
-    $('#gpsRecordingFinishForm')?.addEventListener('submit', event => {
-      event.preventDefault();
-      void saveFinishedGpsRecording();
-    });
-    $('#gpsRecordingDiscardBtn')?.addEventListener('click', () => { void discardFinishedGpsRecording(); });
     gpsRecordingUiTimer = setInterval(() => {
       if (gpsRecording.status === 'recording') updateGpsRecordingUi();
     }, 1000);
@@ -15037,10 +14941,6 @@ async function startPartyMemberSelectedRideOn() {
       return true;
     }
 
-    if (!$('#gpsRecordingFinishModal')?.hidden) {
-      toast('저장 또는 저장 안 함을 선택해 기록 종료를 완료하세요.');
-      return true;
-    }
     if ($('#rideEndModal') && !$('#rideEndModal').hidden) { // back = 계속 라이딩 (ignored while saving)
       void continueRideFromEndModal();
       return true;
