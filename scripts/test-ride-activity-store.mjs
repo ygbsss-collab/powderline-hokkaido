@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {indexedDB} from 'fake-indexeddb';
+import {indexedDB, IDBFactory} from 'fake-indexeddb';
 import {
   RIDE_ACTIVITY_SCHEMA_VERSION, normalizeRideActivity, fingerprintFile, rideOnFingerprint,
-  saveRideActivity, getRideActivity, getRideActivityByFingerprint, listRideActivities, deleteRideActivity
+  saveRideActivity, getRideActivity, getRideActivityByFingerprint, listRideActivities, deleteRideActivity,
+  saveRideActivityEdit, getRideActivityEdit, listRideActivityEdits, canEditRideActivity
 } from '../dist/ride-activity-store.mjs';
 
 const activity = (id, fingerprint, points = [
@@ -57,4 +58,69 @@ test('file fingerprint is stable and IndexedDB prevents duplicates across opens'
   await deleteRideActivity('first', indexedDB);
   assert.equal(await getRideActivity('first', indexedDB), undefined);
   assert.equal((await saveRideActivity(second, indexedDB)).status, 'saved');
+});
+
+// ---- activity edits (title / memo / one photo) ----
+const photo = (bytes = 1000) => ({blob: new Blob([new Uint8Array(bytes)], {type: 'image/jpeg'}), thumb: new Blob([new Uint8Array(100)], {type: 'image/jpeg'}), type: 'image/jpeg', width: 1920, height: 1080});
+
+test('v1 database upgrades to v2 without touching stored activities', async () => {
+  const idb = new IDBFactory();
+  await new Promise((resolve, reject) => { // the shipped v1 schema with one record
+    const request = idb.open('powderline.rideActivity', 1);
+    request.onupgradeneeded = () => {
+      const store = request.result.createObjectStore('activities', {keyPath: 'id'});
+      store.createIndex('sourceFingerprint', 'source.fingerprint', {unique: true});
+      store.createIndex('startedAt', 'startedAt');
+      store.add(normalizeRideActivity(activity('old', 'FIT:old')));
+    };
+    request.onsuccess = () => { request.result.close(); resolve(); };
+    request.onerror = () => reject(request.error);
+  });
+  const before = JSON.stringify((await listRideActivities(idb))[0]);
+  assert.equal((await saveRideActivityEdit('old', {title: '새 제목'}, {}, idb)).title, '새 제목');
+  assert.equal(JSON.stringify(await getRideActivity('old', idb)), before, 'GPS / analysis record unchanged by edits');
+});
+
+test('edits save, reload, replace / remove the photo and never change the activity', async () => {
+  const idb = new IDBFactory();
+  await saveRideActivity(activity('r1', 'FIT:r1'), idb);
+  const original = JSON.stringify(await getRideActivity('r1', idb));
+  const saved = await saveRideActivityEdit('r1', {title: '  니세코 파우더  ', memo: '첫 줄\r\n둘째 줄', photo: photo()}, {}, idb);
+  assert.equal(saved.title, '니세코 파우더');
+  assert.equal(saved.memo, '첫 줄\n둘째 줄');
+  assert.equal(saved.ownerId, null, 'an ownerless record stays ownerless');
+  const again = await getRideActivityEdit('r1', {}, idb); // a new connection = app restart
+  assert.equal(again.title, '니세코 파우더');
+  assert.ok(again.photo.blob instanceof Blob && again.photo.blob.size === 1000 && again.photo.thumb.size === 100);
+  const replaced = await saveRideActivityEdit('r1', {...again, photo: photo(2000)}, {}, idb);
+  assert.equal(replaced.photo.bytes, 2000, 'photo replaced');
+  const removed = await saveRideActivityEdit('r1', {...replaced, photo: null}, {}, idb);
+  assert.equal(removed.photo, null, 'photo removed, title and memo kept');
+  assert.equal((await getRideActivityEdit('r1', {}, idb)).memo, '첫 줄\n둘째 줄');
+  assert.equal(await saveRideActivityEdit('r1', {title: '', memo: ' ', photo: null}, {}, idb), null, 'all empty -> record removed');
+  assert.equal(await getRideActivityEdit('r1', {}, idb), null);
+  assert.equal(JSON.stringify(await getRideActivity('r1', idb)), original);
+  await assert.rejects(saveRideActivityEdit('r1', {photo: photo(600 * 1024)}, {}, idb), /500 KB/);
+  await assert.rejects(saveRideActivityEdit('missing', {title: 'x'}, {}, idb), /not found/);
+});
+
+test('edits of another account stay hidden and read-only; deleting a ride deletes its edit', async () => {
+  const idb = new IDBFactory();
+  await saveRideActivity({...activity('mine', 'FIT:mine'), ownerId: 'user-a'}, idb);
+  await saveRideActivity(activity('legacy', 'FIT:legacy'), idb);
+  assert.equal(canEditRideActivity({ownerId: 'user-a'}, 'user-b'), false);
+  assert.equal(canEditRideActivity({ownerId: null}, null), true);
+  await saveRideActivityEdit('mine', {memo: 'A only', photo: photo()}, {userId: 'user-a'}, idb);
+  await assert.rejects(saveRideActivityEdit('mine', {memo: 'B'}, {userId: 'user-b'}, idb), error => error.name === 'NotAllowedError');
+  await assert.rejects(saveRideActivityEdit('mine', {memo: 'signed out'}, {userId: null}, idb), error => error.name === 'NotAllowedError');
+  assert.equal(await getRideActivityEdit('mine', {userId: 'user-b'}, idb), null);
+  assert.equal((await getRideActivityEdit('mine', {userId: 'user-a'}, idb)).memo, 'A only');
+  await saveRideActivityEdit('legacy', {title: 'legacy edit'}, {userId: 'user-b'}, idb);
+  assert.equal((await getRideActivityEdit('legacy', {}, idb)).ownerId, null, 'editing never assigns a legacy record to the signed-in user');
+  assert.equal((await getRideActivity('legacy', idb)).ownerId, null);
+  assert.deepEqual([...(await listRideActivityEdits({userId: 'user-b'}, idb)).keys()], ['legacy']);
+  assert.deepEqual([...(await listRideActivityEdits({userId: 'user-a'}, idb)).keys()].sort(), ['legacy', 'mine']);
+  await deleteRideActivity('mine', idb);
+  assert.equal(await getRideActivity('mine', idb), undefined);
+  assert.equal((await listRideActivityEdits({userId: 'user-a'}, idb)).has('mine'), false, 'photo + memo deleted with the ride');
 });

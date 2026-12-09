@@ -259,7 +259,7 @@
 .mr-stat-row b { display: block; overflow: hidden; font-family: var(--mr-display); font-size: 15px; line-height: 21px; font-weight: 700; color: var(--mr-on);
   font-variant-numeric: tabular-nums; white-space: nowrap; text-overflow: ellipsis; }
 .mr-stat-row b small { margin-left: 2px; font-family: var(--mr-body); font-size: 10px; font-weight: 400; color: var(--mr-on-var); }
-.mr-gap { color: #F87171 !important; }
+.mr-gap { color: #CBD5E1 !important; } /* 기록 공백: neutral, not an error colour */
 
 /* ---- screen review 2026-12-04: POWDERLINE density (smaller cards / type / spacing), no header back, year filter ----
    Touch targets stay >= 32px (buttons / chips / select) and the cards themselves stay full-width tap targets. */
@@ -427,11 +427,11 @@
   background: var(--mr-c-high); font-size: 11px; line-height: 16px; color: var(--mr-on-var); font-variant-numeric: tabular-nums; }
 .mr-readout > b { font-family: var(--mr-mono); font-size: 12px; color: var(--mr-on); }
 .mr-readout span b { margin-left: 2px; font-family: var(--mr-display); font-size: 12px; color: var(--mr-on); }
-.mr-readout .material-symbols-outlined { margin-right: 4px; font-size: 14px; color: #F87171; }
+.mr-readout .material-symbols-outlined { margin-right: 4px; font-size: 14px; color: var(--mr-on-var); }
 .mr-chart-box { position: relative; margin-top: 6px; touch-action: pan-y; cursor: crosshair; user-select: none; -webkit-user-select: none; }
 .mr-chart-box .mr-chart { margin-top: 0; }
 .mr-cursor { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1.5px solid #F8FAFC; pointer-events: none; opacity: .85; }
-.mr-cursor.is-gap { border-left-color: #F87171; border-left-style: dashed; }
+.mr-cursor.is-gap { border-left-color: #CBD5E1; border-left-style: dashed; }
 
 .mr-run-item { width: 100%; border: 1px solid transparent; color: inherit; text-align: left; cursor: pointer; transition: border-color 120ms ease-out; }
 .mr-run-item:hover, .mr-run-item:focus-visible { border-color: rgba(56, 189, 248, .6); outline: none; }
@@ -448,6 +448,14 @@
 .mr-dialog-close { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0;
   border-radius: 999px; background: transparent; color: var(--mr-on-var) !important; cursor: pointer; }
 .mr-dialog-close:hover { background: var(--mr-c-high); }
+.mr-delete-dialog { gap: 12px; padding: 20px; }
+.mr-delete-dialog h2 { font-size: 18px; line-height: 26px; }
+.mr-delete-dialog p { font-size: 13px; line-height: 20px; color: var(--mr-on-var); }
+.mr-delete-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.mr-delete-actions .mr-btn { min-width: 64px; min-height: 44px; padding: 10px 16px; border: 0; background: transparent;
+  box-shadow: none; font-size: 14px !important; line-height: 20px; font-weight: 600; text-align: center; }
+.mr-delete-actions [data-action="delete-cancel"] { color: var(--mr-on-var) !important; }
+.mr-delete-actions [data-action="delete-confirm"] { color: #EF4444 !important; }
 .mr-map-slot-run { flex: 1 1 auto; height: min(56vh, 420px); min-height: 220px; overflow: hidden; border-radius: var(--mr-r-md); }
 .mr-run-stats { margin-top: 0; }
 .mr-map-card .mr-map-foot .mr-tool { min-height: 32px; padding: 4px 8px; margin-left: auto; }
@@ -455,3 +463,105 @@
 /* the main map's mobile rules move .mapboxgl-ctrl-bottom-* (styles.css); the MY RIDE map keeps Mapbox's own corners */
 .mr-map3d .mapboxgl-ctrl-bottom-left { top: auto; right: auto; bottom: 0 !important; left: 0; }
 .mr-map3d .mapboxgl-ctrl-bottom-right { top: auto; right: 0; bottom: 0 !important; left: auto; }
+.mr-stat > b small.mr-est { margin-left: 6px; padding: 0 5px; border: 1px solid rgba(245, 158, 11, .45); border-radius: 999px; font-size: 9px; line-height: 14px; color: var(--mr-warning); }
+
+.mr-gap-note { margin-top: 6px; }
+.mr-stat > b.mr-time small.mr-est { font-family: var(--mr-body); }
+
+/* One compact GPS card in the detail and RUN dialog. The charts share one time axis. */
+.mr-map-card .mr-map-slot { height: 210px; }
+@media (min-width: 640px) { .mr-map-card .mr-map-slot { height: 270px; } }
+.mr-charts { padding: 0 8px 6px; }
+.mr-readout { min-height: 24px; padding: 3px 0; border: 0; border-radius: 0; background: transparent; }
+.mr-chart-grid { display: block; }
+.mr-chart-row { padding: 4px 0 2px; background: transparent; border: 0; border-radius: 0; }
+.mr-chart-row + .mr-chart-row { border-top: 1px solid rgba(62, 72, 79, .5); }
+.mr-chart-row .mr-row { min-height: 16px; }
+.mr-chart-box { margin-top: 2px; }
+.mr-chart-row .mr-chart { height: 54px; }
+.mr-map-card .mr-map-foot { border-top: 0; border-bottom: 1px solid rgba(62, 72, 79, .5); padding: 4px 8px; }
+.mr-dialog { overflow-y: auto; }
+.mr-run-gps-card { flex-shrink: 0; overflow: hidden; border: 1px solid var(--mr-outline-var); border-radius: var(--mr-r-md); }
+.mr-run-gps-card .mr-map-slot-run { height: min(32vh, 240px); min-height: 160px; border-radius: 0; }
+.mr-stat > span small.mr-est { margin-left: 4px; padding: 0 5px; border: 1px solid rgba(245, 158, 11, .45); border-radius: 999px; font-size: 9px; line-height: 13px; color: var(--mr-warning); vertical-align: 1px; }
+
+/* ---- one activity timeline: same colours on the map, charts, strip and time ratio (2026-12-04) ---- */
+.mr-rest { color: #A78BFA !important; }
+.mr-unknown, .mr-gap { color: #94A3B8 !important; }
+.mr-readout .mr-seg { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mr-body); font-size: 12px; color: var(--mr-on); }
+.mr-readout .mr-seg i { width: 10px; height: 10px; border-radius: 999px; }
+.mr-readout .mr-kind { padding: 0 6px; border: 1px solid var(--mr-outline-var); border-radius: 999px; font-size: 10px; font-style: normal; line-height: 15px; color: var(--mr-on-var); }
+.mr-readout .mr-kind.is-est { border-color: rgba(245, 158, 11, .5); color: var(--mr-warning); }
+.mr-readout .mr-kind.is-none { border-style: dashed; }
+.mr-readout .mr-seg-time { font-family: var(--mr-mono); font-size: 11px; color: var(--mr-on); }
+.mr-chart-box .mr-cursor { border-left-style: solid; }
+.mr-chart-empty-in { position: absolute; inset: 0 0 12px; display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--mr-outline); }
+
+/* ---- detail review 2026-12-04 (2): charts in the GPS card, folded runs / stats, run modal charts ---- */
+.mr-map-card .mr-charts { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px 0; }
+.mr-map-card .mr-chart-grid { gap: 6px; }
+.mr-charts .mr-pad-sm { padding: 6px 8px; }
+.mr-charts .mr-chart-grid b { font-size: 11px; line-height: 15px; }
+.mr-charts .mr-chart { height: 54px; }
+.mr-fold-btn { display: inline-flex; align-items: center; gap: 2px; min-height: 32px; padding: 4px 6px 4px 10px; border: 1px solid var(--mr-outline-var); border-radius: 999px;
+  background: var(--mr-c-high); color: var(--mr-on-var) !important; font-size: 11px !important; font-weight: 600; cursor: pointer; }
+.mr-fold-btn .material-symbols-outlined { font-size: 16px; }
+.mr-fold-btn[aria-expanded="true"] { border-color: var(--mr-primary-c); color: var(--mr-cyan) !important; }
+.mr-fold .mr-h2 { gap: 8px; }
+.mr-h3-sm { font-size: 12px; line-height: 17px; font-weight: 700; color: var(--mr-on); }
+.mr-dialog { overflow-y: auto; overscroll-behavior: contain; }
+.mr-map-slot-run { height: min(40vh, 320px); min-height: 200px; flex: 0 0 auto; }
+.mr-dialog .mr-charts { display: flex; flex-direction: column; gap: 6px; }
+.mr-dialog .mr-chart-grid { grid-template-columns: 1fr 1fr; gap: 6px; }
+
+/* GPS details open in a near-full-screen dialog; RUN uses the same map/chart area. */
+.mr-gps-summary { padding: 8px 12px; }
+.mr-gps-summary .mr-row { min-height: 32px; }
+.mr-modal.mr-gps-overlay { inset: 0; padding: calc(6px + env(safe-area-inset-top)) 6px calc(6px + env(safe-area-inset-bottom)); }
+.mr-dialog.mr-gps-dialog { width: min(960px, 100%); height: 100%; max-height: 900px; min-height: 0; padding: 8px; gap: 4px; }
+.mr-gps-dialog .mr-dialog-head, .mr-gps-dialog > .mr-legend { flex: 0 0 auto; }
+.mr-gps-area { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; border: 1px solid var(--mr-outline-var); border-radius: var(--mr-r-md); }
+/* one map rule for the GPS route and the RUN dialog (the RUN dialog's values, 2026-12-07) */
+.mr-gps-area .mr-map-slot { flex: 1 1 auto; min-height: 160px; height: clamp(160px, 40dvh, 460px); border-radius: 0; }
+.mr-gps-location { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 6px; min-height: 28px; padding: 0 8px;
+  border-bottom: 1px solid rgba(62, 72, 79, .5); font-family: var(--mr-mono); font-size: 10px; color: var(--mr-on-var); }
+.mr-gps-location span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mr-gps-location .mr-dialog-close { flex: 0 0 auto; width: 28px; height: 28px; }
+.mr-gps-area .mr-charts { flex: 0 0 auto; padding: 2px 8px 5px; gap: 0; }
+.mr-gps-area .mr-chart-grid { display: block; }
+.mr-gps-area .mr-chart-row { padding: 2px 0 1px; }
+.mr-gps-area .mr-chart { height: 48px; }
+.mr-gps-dialog .mr-run-stats { flex: 0 0 auto; }
+@media (max-height: 620px) { .mr-gps-area .mr-map-slot { min-height: 120px; } .mr-gps-area .mr-chart { height: 40px; } }
+/* .mr-gps-overlay's inset: 0 dropped the mobile bottom-menu offset of .mr-modal: keep both dialogs above the menu */
+@media (max-width: 768px) { .mr-modal.mr-gps-overlay { bottom: calc(56px + env(safe-area-inset-bottom)); padding-bottom: 6px; } }
+
+/* without the close button both dialog headers keep one height (the RUN title's badge line) */
+.mr-gps-dialog .mr-dialog-head { min-height: 28px; }
+
+/* ---- edit (2026-12-07): title / one photo / memo on one screen; list + detail show the saved photo and memo ---- */
+.mr-field textarea { width: 100%; min-height: 120px; padding: 7px 10px; border: 1px solid var(--mr-outline-var); border-radius: var(--mr-r-sm);
+  background: var(--mr-c-lowest); color: var(--mr-on); font: inherit; font-size: 13px; line-height: 20px; resize: vertical; }
+.mr-field textarea:focus { outline: none; border-color: var(--mr-cyan); box-shadow: 0 0 0 1px var(--mr-cyan); }
+.mr-field > .mr-row { display: flex; }
+.mr-muted-label { color: var(--mr-on-var); }
+.mr-edit-photo { overflow: hidden; border: 1px solid var(--mr-outline-var); border-radius: var(--mr-r-md); background: var(--mr-c-lowest); }
+.mr-edit-photo img { display: block; width: 100%; max-height: 42vh; object-fit: contain; }
+.mr-edit-photo-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 120px; color: var(--mr-outline); font-size: 12px; }
+.mr-edit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.mr-edit-actions .mr-btn { cursor: pointer; }
+.mr-edit-actions .mr-btn.is-disabled { opacity: .5; pointer-events: none; }
+.mr-thumb-photo { display: block; width: 100%; height: 100%; object-fit: cover; }
+.mr-hero-photo { display: block; width: 100%; max-height: 240px; margin: 8px 0 4px; object-fit: cover; border-radius: var(--mr-r-md); }
+.mr-memo { font-size: 13px; line-height: 20px; color: var(--mr-on); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mr-ride-thumb > .mr-thumb-photo { position: absolute; inset: 0; }
+
+/* ---- SNS share card (2026-12-07): 1080 x 1920 preview, 이미지 저장 / 공유 ---- */
+.mr-share { align-items: center; }
+.mr-share-preview { margin: 0; width: 100%; display: flex; justify-content: center; }
+.mr-share-preview img { display: block; width: auto; max-width: 100%; height: min(calc(100dvh - 230px), 960px); aspect-ratio: 9 / 16; object-fit: contain;
+  border: 1px solid var(--mr-outline-var); border-radius: var(--mr-r-md); background: var(--mr-c-lowest); box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+.mr-share-wait { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; width: min(100%, calc((100dvh - 230px) * 9 / 16));
+  aspect-ratio: 9 / 16; border: 1px dashed var(--mr-outline-var); border-radius: var(--mr-r-md); color: var(--mr-on-var); font-size: 12px; }
+.mr-share-note { text-align: center; }
+.mr-share ~ .mr-dock .mr-btn { gap: 6px; }

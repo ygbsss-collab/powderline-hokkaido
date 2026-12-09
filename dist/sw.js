@@ -1,6 +1,6 @@
 // Bump this version when the app shell changes so installed clients can update together.
 const SHELL_CACHE_PREFIX = 'powderline-pwa-shell-';
-const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v43`;
+const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v59`;
 const SHELL_FILES = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const SHELL_FILES = [
   './pwa-offline-contour-worker.js',
   './manifest.webmanifest',
   './config.js',
+  './map-auto-bearing.js',
   './app.js',
   './ride-activity-import.js',
   './ride-activity.css',
@@ -39,6 +40,7 @@ const SHELL_FILES = [
   './vendor/fonts/JetBrainsMono-1cd702cd.woff2',
   './vendor/fonts/Manrope-f00cccc4.woff2',
   './assets/favicon.png',
+  './assets/powderline-logo.png', // MY RIDE share card (drawn offline)
   './assets/powderline-icon-splash.png',
   './assets/pwa-icon-192.png',
   './assets/pwa-icon-512.png',

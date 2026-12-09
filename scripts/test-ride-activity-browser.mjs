@@ -27,7 +27,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
 const profile = await mkdtemp(path.join(os.tmpdir(), 'powderline-ride-browser-'));
 const executablePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const launch = () => chromium.launchPersistentContext(profile, {executablePath, headless: true, args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-angle=swiftshader'], viewport: {width: 390, height: 844}, deviceScaleFactor: 2});
+const launch = () => chromium.launchPersistentContext(profile, {executablePath, headless: true, args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-angle=swiftshader'], viewport: {width: 390, height: 844}, deviceScaleFactor: 2, hasTouch: true});
 const errors = [];
 
 async function openPage(browser) {
@@ -48,7 +48,7 @@ const screen = page => page.locator('#myRideScreen');
 const shot = async (page, name) => { if (shots) await page.screenshot({path: path.join(shots, `${name}.png`)}); };
 async function importFile(page, name, title) {
   await screen(page).locator('[data-action="open-import"]').first().click();
-  await screen(page).locator('[data-input="file"]').setInputFiles(path.join(fixtures, name));
+  await screen(page).locator('[data-input="file"]').setInputFiles(path.isAbsolute(name) ? name : path.join(fixtures, name));
   await page.waitForFunction(() => document.querySelector('#myRideScreen [data-action="save-import"]:not([disabled])') || document.querySelector('#myRideScreen .mr-alert[role="alert"]'));
   if (title) await screen(page).locator('[data-input="title"]').fill(title);
   if (name === 'kiroro-day-sample.gpx') await shot(page, '3-import-preview');
@@ -117,28 +117,51 @@ try {
   // details of the Kiroro sample: hike-up / unknown legend, telemetry, heart rate, runs; later-step features disabled
   await screen(page).locator('.mr-ride-card', {hasText: '키로로 화면 검수'}).click();
   await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'detail');
+  // The detail keeps only the GPS title/button; its map starts when the modal opens.
+  assert.equal(await screen(page).locator('#mrFold-runs').isHidden(), true);
+  assert.equal(await screen(page).locator('#mrFold-stats').isHidden(), true);
+  assert.equal(await screen(page).locator('.mr-gps-summary [data-action="open-gps"]').count(), 1);
+  assert.equal(await screen(page).locator('.mr-map-slot, .mr-chart-box').count(), 0, 'map and charts stay in the modal');
+  assert.equal((await page.evaluate(() => window.PowderlineMyRide.mapStats())).instances, 0, 'map is activated on demand');
+  for (const key of ['runs', 'stats']) await screen(page).locator(`[data-fold-key="${key}"]`).click();
+  assert.equal(await screen(page).locator('#mrFold-runs').isVisible(), true);
   const detail = await screen(page).innerText();
-  for (const text of ['키로로', '하이크업', '미분류', '라이딩 통계', '심박수', '개별 라이딩 구간', 'R1']) assert.ok(detail.includes(text), text);
-  assert.ok(await screen(page).locator('.mr-dock-item[disabled]').count() === 4, 'photo/memo/replay/share disabled');
+  for (const text of ['키로로', '하이크업', '미확인', '라이딩 통계', '심박수', '개별 라이딩 구간', 'R1']) assert.ok(detail.includes(text), text);
+  assert.equal(await screen(page).locator('.mr-dock').count(), 0, 'detail: no bottom sub menu (photo / memo / replay / share removed)');
   // top card: no route thumbnail, 5 key stats
   assert.equal(await screen(page).locator('.mr-hero-lite svg, .mr-hero-art').count(), 0, 'no GPS thumbnail in the top card');
   assert.deepEqual(await screen(page).locator('.mr-hero-lite .mr-key-stats span').allInnerTexts(), ['활주 거리', '최고 고도', '최고 속도', '라이딩', '하이크업']);
-  // the shared 3D map (main map engine) shows the whole ride
+  await screen(page).locator('[data-action="open-gps"]').scrollIntoViewIfNeeded();
+  const detailScroll = await screen(page).evaluate(el => el.scrollTop);
+  await screen(page).locator('[data-action="open-gps"]').click();
+  assert.equal(await screen(page).locator('.mr-gps-dialog .mr-chart-row').count(), 2);
+  assert.equal(await screen(page).locator('.mr-gps-dialog .mr-chart-row').first().evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+  // the shared 3D map (main map engine) shows the whole ride in the GPS dialog
   await page.waitForFunction(() => window.PowderlineMyRide.mapStats().ready && window.PowderlineMyRide.mapStats().slot === 'ride', null, {timeout: 60000});
   assert.equal(await screen(page).locator('[data-map-slot="ride"] .mr-map3d canvas.mapboxgl-canvas').count(), 1);
   const rideMap = await page.evaluate(() => window.PowderlineMyRide.mapStats());
   assert.equal(rideMap.creations, 1);
   assert.ok(rideMap.lines > 3 && ['RUN', 'LIFT', 'ASCENT'].every(t => rideMap.types.includes(t)), JSON.stringify(rideMap));
   // synced charts: a drag on the speed chart moves both cursors to the same recorded time
-  const speedBox = screen(page).locator('.mr-chart-box[data-chart="speed"]');
+  const speedBox = screen(page).locator('.mr-gps-dialog .mr-chart-box[data-chart="speed"]');
   await speedBox.scrollIntoViewIfNeeded();
   const sb = await speedBox.boundingBox();
+  await shot(page, '4-gps-before-pointer');
   await page.mouse.move(sb.x + sb.width * 0.2, sb.y + sb.height / 2);
   await page.mouse.down(); await page.mouse.move(sb.x + sb.width * 0.3, sb.y + sb.height / 2); await page.mouse.up();
   const cursors = await screen(page).locator('.mr-chart-box .mr-cursor').evaluateAll(c => c.map(x => [x.hidden, x.style.left]));
   assert.equal(cursors.length, 2); assert.ok(!cursors[0][0] && cursors[0][1] === cursors[1][1], JSON.stringify(cursors));
-  assert.match(await screen(page).locator('[data-readout]').innerText(), /\d\d:\d\d:\d\d|GPS 단절/);
+  await page.touchscreen.tap(sb.x + sb.width * 0.7, sb.y + sb.height / 2);
+  const touchCursors = await screen(page).locator('.mr-chart-box .mr-cursor').evaluateAll(c => c.map(x => x.style.left));
+  assert.equal(touchCursors[0], touchCursors[1], 'mobile touch keeps both chart cursors synced');
+  assert.match(await screen(page).locator('[data-readout]').innerText(), /\d\d:\d\d:\d\d|GPS 미기록 구간/);
   await shot(page, '4-detail-charts');
+  assert.equal(await screen(page).locator('.mr-dialog [data-action^="close"]').count(), 0, 'no close button: back only');
+  await page.evaluate(() => history.back()); // POWDERLINE back closes only the modal
+  await page.waitForFunction(() => !document.querySelector('#myRideScreen .mr-gps-dialog'));
+  assert.equal(await page.evaluate(() => document.getElementById('myRideScreen').dataset.view), 'detail', 'back closed only the GPS modal');
+  assert.equal(await screen(page).evaluate(el => el.scrollTop), detailScroll, 'closing GPS preserves detail scroll');
+  assert.equal((await page.evaluate(() => window.PowderlineMyRide.mapStats())).instances, 1, 'map remains reusable while parked');
   // run modal: same map object, only that run, app back closes it
   await screen(page).locator('.mr-run-item').first().scrollIntoViewIfNeeded();
   await screen(page).locator('.mr-run-item').first().click();
@@ -147,11 +170,18 @@ try {
   assert.equal(runMap.creations, 1, 'no new map for the modal');
   assert.deepEqual(runMap.types, ['RUN'], 'only this run');
   for (const text of ['거리', '소요 시간', '최고 속도', '평균 속도', '하강 고도']) assert.ok((await screen(page).locator('.mr-dialog').innerText()).includes(text), text);
+  // the modal has its own elevation / speed charts of this run only, synced with the same map
+  assert.equal(await screen(page).locator('.mr-dialog .mr-chart-box').count(), 2);
+  assert.equal(await screen(page).locator('.mr-run-dialog .mr-gps-area .mr-chart-row').count(), 2);
+  assert.equal(await screen(page).locator('.mr-dialog .mr-chart-row').first().evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+  const runBox = await screen(page).locator('.mr-dialog .mr-chart-box[data-chart="elevation"]').boundingBox();
+  await page.mouse.move(runBox.x + runBox.width * 0.5, runBox.y + runBox.height / 2);
+  assert.match(await screen(page).locator('.mr-dialog [data-readout]').innerText(), /활강[\s\S]*실제 기록/);
   await page.waitForTimeout(1500);
   await shot(page, '5-run-modal');
   await screen(page).locator('#mrRunTitle').click(); // a real gesture arms the app's back guard
   await page.evaluate(() => history.back());
-  await page.waitForFunction(() => !document.querySelector('#myRideScreen .mr-dialog') && window.PowderlineMyRide.mapStats().slot === 'ride');
+  await page.waitForFunction(() => !document.querySelector('#myRideScreen .mr-dialog') && window.PowderlineMyRide.mapStats().slot === null);
   assert.equal((await page.evaluate(() => window.PowderlineMyRide.mapStats())).creations, 1, 'no new map after the modal');
   assert.equal(await page.evaluate(() => document.getElementById('myRideScreen').dataset.view), 'detail', 'back closed only the modal');
   assert.equal(await screen(page).locator('[aria-label="뒤로 가기"], .mr-header [data-action="back"]').count(), 0, 'no own back button: POWDERLINE back only');
@@ -165,8 +195,11 @@ try {
   await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'list');
   // another ride reuses the same map (data + camera only)
   await screen(page).locator('.mr-ride-card', {hasText: 'Browser RIDE ON'}).click();
+  await screen(page).locator('[data-action="open-gps"]').click();
   await page.waitForFunction(() => window.PowderlineMyRide.mapStats().slot === 'ride' && window.PowderlineMyRide.mapStats().key.startsWith('browser-ride-on'));
   assert.equal((await page.evaluate(() => window.PowderlineMyRide.mapStats())).creations, 1, 'one map for every ride');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#myRideScreen .mr-dialog'));
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'list');
 
@@ -174,6 +207,11 @@ try {
   await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'detail');
   assert.ok((await screen(page).innerText()).includes('전체 경로 표시만 지원'));
   assert.equal(await screen(page).locator('.mr-stat-4').count(), 0, 'no telemetry for untimed GPX');
+  await screen(page).locator('[data-action="open-gps"]').click();
+  await page.waitForFunction(() => window.PowderlineMyRide.mapStats().slot === 'ride');
+  assert.equal(await screen(page).locator('.mr-gps-dialog .mr-chart-box').count(), 0, 'untimed GPS opens route without invented charts');
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => !document.querySelector('#myRideScreen .mr-gps-dialog'));
   await shot(page, '4-detail-untimed');
   // the app's own back (browser / phone back -> history popstate guard -> app.js hook): details -> list -> closed
   await screen(page).locator('.mr-hero-lite').click(); // a real gesture arms the app's back guard
@@ -192,14 +230,27 @@ try {
   await page.evaluate(() => window.PowderlineMyRide.open());
   await page.waitForFunction(() => document.querySelectorAll('#myRideScreen .mr-ride-card').length === 6);
   const versions = await page.evaluate(() => new Promise((resolve, reject) => {
-    const request = indexedDB.open('powderline.rideActivity', 1);
+    const request = indexedDB.open('powderline.rideActivity'); // current version (v2 since the edit store)
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const read = request.result.transaction('activities', 'readonly').objectStore('activities').getAll();
       read.onsuccess = () => { request.result.close(); resolve(read.result.map(a => a.summary?.analysisVersion)); };
     };
   }));
-  assert.deepEqual(versions, [4, 4, 4, 4, 4, 4]);
+  assert.deepEqual(versions, [5, 5, 5, 5, 5, 5]);
+  const realFiles = (process.env.REAL_RIDE_FILES || '').split(';').filter(Boolean);
+  for (const [index, file] of realFiles.entries()) {
+    await importFile(page, file, `실제 GPS 검증 ${index + 1}`);
+    await screen(page).locator('.mr-ride-card', {hasText: `실제 GPS 검증 ${index + 1}`}).click();
+    await screen(page).locator('[data-action="open-gps"]').click();
+    await page.waitForFunction(() => window.PowderlineMyRide.mapStats().ready && window.PowderlineMyRide.mapStats().slot === 'ride');
+    assert.equal(await screen(page).locator('.mr-gps-dialog .mr-chart-box').count(), 2);
+    assert.ok((await page.evaluate(() => window.PowderlineMyRide.mapStats())).lines > 0);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#myRideScreen .mr-dialog'));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.getElementById('myRideScreen').dataset.view === 'list');
+  }
   await screen(page).locator('[data-input="query"]').fill('키로로');
   await page.waitForFunction(() => document.querySelectorAll('#myRideScreen .mr-ride-card').length === 1);
   await screen(page).locator('[data-action="open-import"]').first().click();
@@ -207,7 +258,7 @@ try {
   await page.waitForFunction(() => document.getElementById('myRideScreen').innerText.includes('이미 가져온 파일'));
   assert.equal(await screen(page).locator('[data-action="save-import"]').isDisabled(), true);
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({browser: 'Chrome headless', imported: 5, rideOnSaved: true, afterRestart: 6, duplicateBlocked: true, untimedRouteOnly: true, screenshots: shots}));
+  console.log(JSON.stringify({browser: 'Chrome headless', imported: 5, realFilesChecked: realFiles.length, rideOnSaved: true, afterRestart: 6, duplicateBlocked: true, untimedRouteOnly: true, screenshots: shots}));
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));

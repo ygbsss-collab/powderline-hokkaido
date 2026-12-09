@@ -1,31 +1,25 @@
 // MY RIDE view model: pure read-only helpers that turn a stored RideActivity (GPS + ④ analysis) into screen values.
 // Nothing here writes to IndexedDB or changes an activity; missing data becomes null (shown as "—"), never invented.
-import {runSegmentStats} from './ride-activity-analysis.mjs';
+import {matchRegions, runSegmentStats} from './ride-activity-analysis.mjs';
 
+// One colour per activity type for the map, both charts, the activity timeline and the time ratio; all solid lines,
+// recorded and estimated alike (estimated is said in words, not by a dashed line).
 export const SEGMENT_STYLE = Object.freeze({
-  RUN: {label: '활주', color: '#38BDF8', dash: null},
-  LIFT: {label: '리프트', color: '#F59E0B', dash: '6 4'},
-  ASCENT: {label: '하이크업', color: '#10B981', dash: '2 3'},
-  STOP: {label: '정지', color: '#87929A', dash: null},
-  UNKNOWN: {label: '미분류', color: '#A78BFA', dash: '1 4'},
+  RUN: {label: '활강', color: '#38BDF8', dash: null},
+  LIFT: {label: '리프트', color: '#F59E0B', dash: null},
+  ASCENT: {label: '하이크업', color: '#10B981', dash: null},
+  STOP: {label: '휴식', color: '#A78BFA', dash: null},
+  UNKNOWN: {label: '미확인', color: '#94A3B8', dash: null},
   // not segment types: time the recording was paused / had no GPS fix (analysis v2), shown in the time ratio only
-  PAUSE: {label: '일시정지', color: '#475569', dash: null},
-  GPS_GAP: {label: 'GPS 단절', color: '#F87171', dash: null}
+  PAUSE: {label: '일시정지', color: '#94A3B8', dash: null},
+  // shown as 기록 공백 (time without stored GPS fixes: rest, waiting, recording off ...), neutral grey, not an error red
+  GPS_GAP: {label: '기록 공백', color: '#94A3B8', dash: null} // unanalysed time without GPS = 미확인 grey everywhere
 });
 export const SEGMENT_ORDER = ['RUN', 'LIFT', 'ASCENT', 'STOP', 'UNKNOWN'];
 export const TIME_ORDER = [...SEGMENT_ORDER, 'PAUSE', 'GPS_GAP'];
 const isGap = segment => typeof segment.method === 'string' && segment.method.startsWith('gps_gap');
 
 // Ski areas with lift data in this app (same centres as ride-activity-analysis.mjs) plus their display names.
-const AREAS = [
-  {id: 'kiroro', name: '키로로', lng: 140.99, lat: 43.07},
-  {id: 'niseko', name: '니세코', lng: 140.69, lat: 42.86},
-  {id: 'rusutsu', name: '루스츠', lng: 140.88, lat: 42.74},
-  {id: 'furano', name: '후라노', lng: 142.355, lat: 43.325},
-  {id: 'kamui', name: '카무이 스키 링크스', lng: 142.19, lat: 43.70},
-  {id: 'asahidake', name: '아사히다케', lng: 142.854, lat: 43.663}
-];
-const AREA_RADIUS_M = 40000;
 const SOURCE_LABEL = {RIDE_ON: 'RIDE ON', FIT: '외부 GPS · FIT', TCX: '외부 GPS · TCX', GPX: '외부 GPS · GPX'};
 
 export function meters(a, b) {
@@ -40,16 +34,11 @@ export const sourceLabel = activity => SOURCE_LABEL[activity.source?.format] || 
 export const isExternal = activity => activity.source?.format !== 'RIDE_ON';
 export const hasTime = activity => activity.analysisState === 'READY';
 
-export function resortOf(activity) {
-  const points = allPoints(activity);
-  if (!points.length) return null;
-  const mid = points[Math.floor(points.length / 2)];
-  let best = null;
-  for (const area of AREAS) {
-    const d = meters(mid, area);
-    if (d <= AREA_RADIUS_M && (!best || d < best.d)) best = {area, d};
-  }
-  return best ? {id: best.area.id, name: best.area.name} : null;
+// Resort = the map's own region (built-in + server catalog, incl. regions added later) that holds most of the GPS points.
+// MY RIDE keeps no region list of its own; without the map's list the name stays unknown ("위치 미확인").
+export function resortOf(activity, catalog = globalThis.PowderlineMapEngine?.regions?.() || []) {
+  const best = matchRegions(allPoints(activity), catalog)[0];
+  return best ? {id: best.id, name: best.label} : null;
 }
 
 const pad = n => String(n).padStart(2, '0');
@@ -140,6 +129,11 @@ export function typedRuns(activity) {
     for (const s of segs) for (let e = s.startPoint; e < s.endPoint && e < typeAt.length; e++) typeAt[e] = s.type;
     const cuts = new Set(track.breaks.map(b => b.afterPointIndex));
     for (const s of segs) if (isGap(s)) for (let e = s.startPoint; e < s.endPoint; e++) cuts.add(e); // no line across a GPS gap
+    // nor across any step longer than the analysis GPS-gap limit (e.g. a lift ride inferred over a gap: no line is made up)
+    for (let e = 0; e + 1 < track.points.length; e++) {
+      const t0 = Date.parse(track.points[e].time), t1 = Date.parse(track.points[e + 1].time);
+      if (t1 - t0 > 120000) cuts.add(e);
+    }
     let cur = null;
     for (let e = 0; e < typeAt.length; e++) {
       if (cuts.has(e)) { cur = null; continue; }
@@ -178,10 +172,97 @@ export function routeFeatures(activity, {range = null, maxCoords = 8000} = {}) {
     const lngLat = coords.filter(Boolean).map(q => [q.lng, q.lat]);
     if (lngLat.length < 2) continue;
     for (const [lng, lat] of lngLat) { west = Math.min(west, lng); east = Math.max(east, lng); south = Math.min(south, lat); north = Math.max(north, lat); }
-    lines.push({type: part.type, coords: lngLat});
+    lines.push({type: part.type, coords: lngLat, t0: Date.parse(points[part.start]?.time) || null, t1: Date.parse(points[part.end]?.time) || null});
+  }
+  // Display-only connectors for intervals without a fix. Inferred lifts are supplied from their registered route.
+  if (!range && hasTime(activity)) {
+    const connected = new Set();
+    const inferredLifts = new Set(activityTimeline(activity).filter(e => e.estimated).map(e => `${e.t0}/${e.t1}`));
+    const connector = (a, b) => {
+      if (!a || !b || ![a.lng, a.lat, b.lng, b.lat].every(Number.isFinite)) return;
+      const t0 = Date.parse(a.time), t1 = Date.parse(b.time);
+      if (!Number.isFinite(t0) || !Number.isFinite(t1) || t1 <= t0) return;
+      const key = `${t0}/${t1}`;
+      if (connected.has(key) || inferredLifts.has(key)) return;
+      connected.add(key);
+      const coords = [[a.lng, a.lat], [b.lng, b.lat]];
+      lines.push({type: 'UNKNOWN', coords, t0, t1, estimated: true});
+      for (const [lng, lat] of coords) { west = Math.min(west, lng); east = Math.max(east, lng); south = Math.min(south, lat); north = Math.max(north, lat); }
+    };
+    for (const gap of activityTimeline(activity)) {
+      if (!gap.gap || gap.estimated || gap.trackIndex == null) continue;
+      const points = activity.tracks[gap.trackIndex]?.points;
+      connector(points?.[gap.startPoint], points?.[gap.endPoint]);
+    }
+    activity.tracks.forEach((track, index) => {
+      const cuts = new Set((track.breaks || []).map(b => b.afterPointIndex));
+      for (let i = 0; i < track.points.length - 1; i++) {
+        const a = track.points[i], b = track.points[i + 1];
+        if (cuts.has(i) || Date.parse(b.time) - Date.parse(a.time) > 120000) connector(a, b);
+      }
+      const next = activity.tracks[index + 1]?.points?.[0];
+      if (next) connector(track.points.at(-1), next);
+    });
   }
   if (!lines.length) return null;
-  return {lines, start: lines[0].coords[0], end: lines.at(-1).coords.at(-1), bounds: [[west, south], [east, north]]};
+  const first = range ? lines[0]?.coords[0] : activity.tracks.find(track => track.points.length)?.points[0];
+  const last = range ? lines.at(-1)?.coords.at(-1) : [...activity.tracks].reverse().find(track => track.points.length)?.points.at(-1);
+  return {lines, start: Array.isArray(first) ? first : [first.lng, first.lat],
+    end: Array.isArray(last) ? last : [last.lng, last.lat], bounds: [[west, south], [east, north]]};
+}
+
+// ---- one continuous activity timeline (display only; built from the stored analysis, nothing re-analysed) ----
+// Every analysed segment with its real start / end time, from the first to the last fix: GPS-gap and pause time keeps
+// its analysed type (an estimated lift ride is LIFT; an unexplained gap is UNKNOWN). measured = GPS fixes inside;
+// estimated = a lift ride inferred over a gap from its stations; gap = time without fixes and without an explanation.
+export function activityTimeline(activity) {
+  const out = [];
+  activity.segments.forEach((segment, index) => {
+    const points = activity.tracks[segment.trackIndex]?.points;
+    const t0 = Date.parse(points?.[segment.startPoint]?.time), t1 = Date.parse(points?.[segment.endPoint]?.time);
+    if (!Number.isFinite(t0) || !Number.isFinite(t1) || t1 < t0) return;
+    const method = segment.method || '';
+    const estimated = method.startsWith('lift_gap');
+    const gap = method.startsWith('gps_gap') || method.startsWith('recording_pause');
+    out.push({index, type: SEGMENT_STYLE[segment.type] ? segment.type : 'UNKNOWN', t0, t1, trackIndex: segment.trackIndex,
+      startPoint: segment.startPoint, endPoint: segment.endPoint, liftId: segment.liftId || null, estimated, gap,
+      measured: !estimated && !gap, pause: method.startsWith('recording_pause')});
+  });
+  out.sort((a, b) => a.t0 - b.t0);
+  // time between tracks (a file with several tracks) is unknown time too: it stays on the timeline
+  for (let i = out.length - 1; i > 0; i--) if (out[i].t0 > out[i - 1].t1) {
+    out.splice(i, 0, {index: -1, type: 'UNKNOWN', t0: out[i - 1].t1, t1: out[i].t0, estimated: false, gap: true, measured: false, pause: false});
+  }
+  return out;
+}
+export function timelineAt(timeline, t) {
+  let lo = 0, hi = timeline.length - 1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (timeline[mid].t1 < t) lo = mid + 1; else if (timeline[mid].t0 > t) hi = mid - 1; else return timeline[mid]; }
+  return null;
+}
+
+// The registered lift line between where the rider boarded and got off (projections of the two station fixes), so an
+// estimated ride follows the real lift instead of a straight line through the gap. coordinates: [[lng, lat, z?], ...].
+export function clipLiftLine(coordinates, from, to) {
+  if (!Array.isArray(coordinates) || coordinates.length < 2) return null;
+  const kx = Math.cos(((from.lat + to.lat) / 2) * Math.PI / 180);
+  const along = [0];
+  for (let i = 1; i < coordinates.length; i++) along.push(along[i - 1] + Math.hypot((coordinates[i][0] - coordinates[i - 1][0]) * kx, coordinates[i][1] - coordinates[i - 1][1]));
+  const project = q => {
+    let best = {d: Infinity, s: 0, at: coordinates[0]};
+    for (let i = 1; i < coordinates.length; i++) {
+      const a = coordinates[i - 1], b = coordinates[i], vx = (b[0] - a[0]) * kx, vy = b[1] - a[1];
+      const t = Math.max(0, Math.min(1, (((q.lng - a[0]) * kx) * vx + (q.lat - a[1]) * vy) / (vx * vx + vy * vy || 1)));
+      const px = a[0] + (b[0] - a[0]) * t, py = a[1] + (b[1] - a[1]) * t, d = Math.hypot((q.lng - px) * kx, q.lat - py);
+      if (d < best.d) best = {d, s: along[i - 1] + t * (along[i] - along[i - 1]), at: [px, py]};
+    }
+    return best;
+  };
+  const p0 = project(from), p1 = project(to);
+  const [lo, hi] = p0.s <= p1.s ? [p0, p1] : [p1, p0];
+  const middle = coordinates.filter((_, i) => along[i] > lo.s && along[i] < hi.s).map(c => [c[0], c[1]]);
+  const line = [lo.at, ...middle, hi.at];
+  return p0.s <= p1.s ? line : line.reverse(); // in riding direction: boarding -> getting off
 }
 
 // The recorded sample under time t for the synced charts: the nearest sample, never a value made up between two
@@ -194,6 +275,26 @@ export function sampleAt(series, t) {
   while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (series[mid].x <= t) lo = mid; else hi = mid; }
   if (series[hi].gapBefore) return {sample: null, gap: true};
   return {sample: t - series[lo].x <= series[hi].x - t ? series[lo] : series[hi], gap: false};
+}
+
+// A value used only by the map/chart cursor. Gaps interpolate between two measured anchors when both exist.
+// This never changes telemetrySeries, the stored activity, or any summary statistic.
+export function displayValueAt(series, key, t, {interpolate = false} = {}) {
+  if (!Number.isFinite(t) || !series?.length) return null;
+  let before = null, after = null;
+  for (const point of series) {
+    if (point[key] == null || !Number.isFinite(point[key])) continue;
+    if (point.x <= t) before = point;
+    if (point.x >= t) { after = point; break; }
+  }
+  if (interpolate) {
+    if (!before || !after) return null;
+    if (before.x === after.x) return before[key];
+    return before[key] + (after[key] - before[key]) * (t - before.x) / (after.x - before.x);
+  }
+  if (!before) return after?.[key] ?? null;
+  if (!after) return before[key];
+  return t - before.x <= after.x - t ? before[key] : after[key];
 }
 
 // Equirectangular projection of every track into a w x h box (padding p); lines keep their segment type.

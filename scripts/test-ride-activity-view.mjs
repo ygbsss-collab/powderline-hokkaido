@@ -23,7 +23,11 @@ test('view helpers never modify the stored activity', () => {
 });
 
 test('Kiroro sample: resort, segment types incl. hike-up, runs and heart rate', () => {
-  assert.deepEqual(V.resortOf(day), {id: 'kiroro', name: '키로로'});
+  // the resort comes from the map's region list (here: the built-in list as the map has it before the server catalog)
+  const mapRegions = [{id: 'kiroro', label: '키로로', center: [140.99, 43.07]}, {id: 'niseko', label: '니세코', center: [140.69, 42.86]},
+    {id: 'furano', label: '후라노', center: [142.355, 43.325]}];
+  assert.deepEqual(V.resortOf(day, mapRegions), {id: 'kiroro', name: '키로로'});
+  assert.equal(V.resortOf(day, []), null, 'no map regions: 위치 미확인, MY RIDE keeps no list of its own');
   const counts = V.segmentCounts(day);
   for (const type of ['RUN', 'LIFT', 'ASCENT', 'STOP']) assert.ok(counts[type] > 0, type);
   const runs = V.runList(day);
@@ -62,6 +66,8 @@ test('untimed GPX: route only, no invented numbers', () => {
 });
 
 test('seasons, filters, search and sort', () => {
+  // the app provides its region list on window.PowderlineMapEngine; search by resort name uses it
+  globalThis.PowderlineMapEngine = {regions: () => [{id: 'kiroro', label: '키로로', center: [140.99, 43.07]}, {id: 'furano', label: '후라노', center: [142.355, 43.325]}]};
   const mk = (id, iso, name, lng = 140.99, lat = 43.07) => normalizeRideActivity({schemaVersion: 1, id, name, startedAt: iso,
     source: {format: 'GPX', fingerprint: id}, tracks: [{points: [{lat, lng, time: iso}, {lat: lat + 0.001, lng, time: iso}]}],
     summary: {runDistanceM: 1000, descentM: 100, rideCount: 2}});
@@ -78,6 +84,7 @@ test('seasons, filters, search and sort', () => {
   assert.deepEqual(V.filterActivities(list, {query: '24/25 시즌'}).map(a => a.id), ['c']);
   assert.deepEqual(V.filterActivities(list).map(a => a.id), ['a', 'b', 'c'], 'default: all, newest first');
   assert.deepEqual(V.seasonStats(V.filterActivities(list, {season: '25/26'})), {days: 2, runDistanceM: 2000, descentM: 200, rideCount: 4});
+  delete globalThis.PowderlineMapEngine;
   assert.deepEqual(V.seasonStats([]), {days: 0, runDistanceM: null, descentM: null, rideCount: null});
 });
 
@@ -101,7 +108,7 @@ test('year filter: years with records only, newest first; a year narrows totals 
   assert.deepEqual(V.yearsOf([]), []);
 });
 
-test('3D map lines never cross a GPS gap or a pause; a run shows only its own range', () => {
+test('3D map connects GPS gaps and pauses in grey, while a run shows only its own range', () => {
   const t = s => new Date(Date.UTC(2026, 1, 1, 0, 0, s)).toISOString();
   const points = Array.from({length: 12}, (_, i) => ({lng: 142 + i * 0.001, lat: 43, elevationM: 1000 - i, time: t(i < 6 ? i * 10 : 900 + i * 10)}));
   const activity = {id: 'g', name: 'g', analysisState: 'READY', source: {format: 'GPX'},
@@ -110,12 +117,26 @@ test('3D map lines never cross a GPS gap or a pause; a run shows only its own ra
       {type: 'LIFT', trackIndex: 0, startPoint: 6, endPoint: 11}]};
   const all = V.routeFeatures(activity);
   const joined = line => line.coords.map(([lng]) => Math.round((lng - 142) * 1000));
-  assert.deepEqual(all.lines.map(joined), [[0, 1, 2, 3, 4, 5], [6, 7, 8], [9, 10, 11]], 'split at the gap (5-6) and the pause (8-9)');
-  assert.deepEqual(all.lines.map(l => l.type), ['RUN', 'LIFT', 'LIFT']);
+  assert.deepEqual(all.lines.map(joined), [[0, 1, 2, 3, 4, 5], [6, 7, 8], [9, 10, 11], [5, 6], [8, 9]]);
+  assert.deepEqual(all.lines.map(l => l.type), ['RUN', 'LIFT', 'LIFT', 'UNKNOWN', 'UNKNOWN']);
+  assert.ok(all.lines.slice(3).every(l => l.estimated), 'connectors remain identified as display estimates');
   const run = V.routeFeatures(activity, {range: {trackIndex: 0, start: 0, end: 5}});
   assert.deepEqual(run.lines.map(joined), [[0, 1, 2, 3, 4, 5]]);
   assert.deepEqual(run.bounds, [[142, 43], [142.005, 43]]);
   assert.ok(V.routeFeatures(activity, {maxCoords: 4}).lines.every(l => l.coords.length >= 2));
+});
+
+test('display-only gap values interpolate with two anchors and leave missing values blank', () => {
+  const series = [{x: 0, elevation: 100, speed: 2}, {x: 100, gapBefore: true, elevation: 200, speed: 6}];
+  assert.equal(V.displayValueAt(series, 'elevation', 50, {interpolate: true}), 150);
+  assert.equal(V.displayValueAt(series, 'speed', 50, {interpolate: true}), 4);
+  assert.equal(V.displayValueAt(series, 'speed', -10, {interpolate: true}), null);
+  assert.equal(V.displayValueAt([{x: 0, speed: null}, {x: 100, speed: 6}], 'speed', 50, {interpolate: true}), null);
+});
+
+test('estimated lift route uses only the travelled part of the registered line', () => {
+  const route = [[0, 0], [1, 0], [2, 0]];
+  assert.deepEqual(V.clipLiftLine(route, {lng: 0.5, lat: 0}, {lng: 1.5, lat: 0}), [[0.5, 0], [1, 0], [1.5, 0]]);
 });
 
 test('chart lookup returns recorded samples only and reports GPS gaps', () => {

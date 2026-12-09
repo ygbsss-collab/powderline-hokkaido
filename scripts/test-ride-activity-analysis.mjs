@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {indexedDB} from 'fake-indexeddb';
-import {analyzeAndSaveRideActivity, analyzeRideActivity, prepareLiftLines, RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs';
+import {analyzeAndSaveRideActivity, analyzeRideActivity, loadLiftReference, matchRegions, prepareLiftLines, RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs';
+import * as V from '../dist/ride-activity-view.mjs';
 import {getRideActivity, normalizeRideActivity, saveRideActivity} from '../dist/ride-activity-store.mjs';
 
 const liftGeojson = {type: 'FeatureCollection', features: [{type: 'Feature',
@@ -110,7 +111,8 @@ test('original track and break data stay intact after IndexedDB analysis update;
   const original = structuredClone(activity.tracks);
   assert.equal((await saveRideActivity(activity, indexedDB)).status, 'saved');
   const saved = await analyzeAndSaveRideActivity(activity.id, {indexedDb: indexedDB,
-    fetchFn: async () => ({ok: true, json: async () => liftGeojson})});
+    catalog: [{id: 'furano', label: '후라노', center: [142.355, 43.325], bbox: null}],
+    loadSkiData: async () => ({geojson: liftGeojson, source: 'bundled'})});
   assert.deepEqual(saved.tracks, original);
   assert.equal(saved.summary.analysisVersion, RIDE_ANALYSIS_VERSION);
   assert.equal(saved.summary.liftReferenceStatus, 'available');
@@ -253,4 +255,95 @@ test('every segment carries the evidence it was classified on', () => {
     assert.ok(Number.isFinite(segment.evidence.durationS));
   }
   assert.ok(result.segments.find(segment => segment.type === 'LIFT').evidence.elevationChangeM >= 90);
+});
+
+// ---- v5: lift data from the map's regions, lift rides across GPS gaps from station evidence ----
+// a ride whose watch records nothing on the lift: fixes at the bottom station, a gap, fixes at the top station, a run down
+function gapRide({gapSeconds = 420, startAt = [0, 0, 100], endAt = [0.0099, 0, 199], restFirst = 0} = {}) {
+  const points = [];
+  let second = 0;
+  const add = (lng, lat, z) => { points.push({lng, lat, elevationM: z + noise(second), accuracyM: 5, time: at(second)}); second++; };
+  for (let i = 0; i < 30; i++) add(startAt[0] + (i % 3) * 0.00002, startAt[1], startAt[2]);
+  if (restFirst) { second += restFirst; for (let i = 0; i < 20; i++) add(startAt[0], startAt[1] + 0.00002, startAt[2]); }
+  second += gapSeconds;
+  for (let i = 0; i < 30; i++) add(endAt[0] - (i % 3) * 0.00002, endAt[1], endAt[2]);
+  for (let i = 0; i < 200; i++) add(endAt[0] - i * 0.00005, 0.003, endAt[2] - i * 0.5); // run down beside the lift
+  return {points, breaks: []};
+}
+
+test('a lift ride with no GPS fixes on the lift is inferred from its bottom and top stations, kept apart from recorded rides', () => {
+  const result = analyzeRideActivity(ride('GPX', 'gap-lift', [gapRide()]), {liftGeojson});
+  assert.equal(result.summary.liftCount, 1);
+  assert.equal(result.summary.liftCountEstimated, 1);
+  assert.equal(result.summary.liftCountRecorded, 0);
+  assert.equal(result.summary.gpsGapDurationMs, 0, 'the gap is the lift ride, not also a GPS gap');
+  const lift = result.segments.find(segment => segment.type === 'LIFT');
+  assert.equal(lift.method, 'lift_gap_stations_v5');
+  assert.ok(lift.confidence < 0.85, 'estimated rides carry a lower confidence than recorded ones');
+  assert.ok(lift.evidence.bottomStationM <= 60 && lift.evidence.topStationM <= 60 && lift.evidence.elevationChangeM >= 90);
+  assert.ok(result.summary.liftEstimatedDurationMs >= 420000 && result.summary.liftEstimatedDurationMs < 500000);
+  assert.ok(result.summary.totalDistanceM < 2000, 'no distance is made up across the gap');
+  const activity = {...ride('GPX', 'gap-lift', [gapRide()]), ...result};
+  assert.ok(V.routeFeatures(activity).lines.every(line => line.coords.every(([lng], i, all) => i === 0 || Math.abs(lng - all[i - 1][0]) < 0.003)),
+    'no line is drawn across the gap');
+});
+
+test('a gap is not a lift ride without full station evidence', () => {
+  const cases = {
+    'a long gap (an hour) is a GPS gap, not lift time': gapRide({gapSeconds: 3600}),
+    'not reaching the top station': gapRide({endAt: [0.005, 0, 150]}),
+    'riding down the lift line': gapRide({startAt: [0.0099, 0, 199], endAt: [0.0001, 0, 100]}),
+    'too fast for a lift (a few seconds)': gapRide({gapSeconds: 30})
+  };
+  for (const [name, track] of Object.entries(cases)) {
+    const summary = analyzeRideActivity(ride('GPX', name, [track]), {liftGeojson}).summary;
+    assert.equal(summary.liftCountEstimated, 0, name);
+  }
+  // a rest at the bottom station before boarding stays a GPS gap; only the ride itself is lift time
+  const rested = analyzeRideActivity(ride('GPX', 'rest', [gapRide({restFirst: 600})]), {liftGeojson}).summary;
+  assert.equal(rested.liftCountEstimated, 1);
+  assert.ok(rested.gpsGapDurationMs >= 590000 && rested.liftEstimatedDurationMs < 500000, JSON.stringify(rested));
+  assert.equal(analyzeRideActivity(ride('GPX', 'no-data', [gapRide()])).summary.liftCount, 0, 'no lift data: no inference');
+});
+
+test("regions come from the map's own list by GPS: area box first, most points first; loader keeps the map's source", async () => {
+  const catalog = [{id: 'near', label: 'Near', center: [10, 10], bbox: null},
+    {id: 'box', label: 'Box', center: [0.5, 0.5], bbox: [-0.001, -0.001, 0.011, 0.004]},
+    {id: 'far', label: 'Far', center: [50, 50], bbox: [49, 49, 51, 51]}];
+  const points = gapRide().points;
+  assert.deepEqual(matchRegions(points, catalog).map(region => region.id), ['box']);
+  assert.deepEqual(matchRegions(points, []), []);
+  const calls = [];
+  const reference = await loadLiftReference(ride('GPX', 'ref', [gapRide()]), {catalog,
+    loadSkiData: async id => { calls.push(id); return {geojson: liftGeojson, source: 'server'}; }});
+  assert.deepEqual(calls, ['box']);
+  assert.equal(reference.liftReferenceStatus, 'available');
+  assert.deepEqual(reference.liftReference.regions, [{id: 'box', label: 'Box', source: 'server', liftCount: 1}]);
+  const outside = await loadLiftReference(ride('GPX', 'out', [gapRide()]), {catalog: [catalog[2]], loadSkiData: async () => null});
+  assert.equal(outside.liftReferenceStatus, 'outside_known_regions');
+  const failed = await loadLiftReference(ride('GPX', 'fail', [gapRide()]), {catalog: [{...catalog[1], id: 'box2'}], loadSkiData: async () => null});
+  assert.equal(failed.liftReferenceStatus, 'unavailable');
+});
+
+test('the stored ride keeps which lift a LIFT segment rode; the activity timeline covers the whole recording', async () => {
+  const activity = ride('GPX', 'timeline-lift', [gapRide()]);
+  const analysed = {...activity, ...analyzeRideActivity(activity, {liftGeojson})};
+  const stored = normalizeRideActivity(analysed);
+  const lift = stored.segments.find(segment => segment.type === 'LIFT');
+  assert.equal(lift.liftId, 'test-lift', 'liftId survives the store');
+  assert.ok(stored.segments.filter(segment => segment.type !== 'LIFT').every(segment => segment.liftId === null));
+  const timeline = V.activityTimeline(stored);
+  const points = stored.tracks[0].points;
+  assert.equal(timeline[0].t0, Date.parse(points[0].time));
+  assert.equal(timeline.at(-1).t1, Date.parse(points.at(-1).time));
+  for (let i = 1; i < timeline.length; i++) assert.equal(timeline[i].t0, timeline[i - 1].t1, 'no hole in the time axis');
+  const est = timeline.find(entry => entry.estimated);
+  assert.ok(est && est.type === 'LIFT' && !est.measured && est.liftId === 'test-lift');
+  assert.equal(V.timelineAt(timeline, (est.t0 + est.t1) / 2), est);
+  // the drawn ride follows the registered line from boarding to getting off, never a made-up shortcut
+  const line = V.clipLiftLine(liftGeojson.features[0].geometry.coordinates, points[est.startPoint], points[est.endPoint]);
+  assert.ok(line[0][0] < line.at(-1)[0], 'riding direction bottom -> top');
+  assert.ok(line.every(([lng, lat]) => lat === 0 && lng >= -1e-9 && lng <= 0.01 + 1e-9), 'on the lift line');
+  const old = normalizeRideActivity({...analysed, segments: analysed.segments.map(({liftId, ...rest}) => rest)});
+  assert.ok(old.segments.every(segment => segment.liftId === null), 'records saved before keep loading (liftId null)');
 });

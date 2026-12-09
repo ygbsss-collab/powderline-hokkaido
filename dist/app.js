@@ -644,6 +644,8 @@
   window.PowderlineActivity = Object.freeze({
     busy: () => Boolean(rideOnSession.active || gpsRecording.status === 'recording' || gpsRecording.status === 'paused' || isPartyRideActive())
   });
+  // Read-only signed-in user id for MY RIDE (its local edit data is shown / written only for that account's records).
+  window.PowderlineAccount = Object.freeze({ userId: () => state.session?.user?.id || null });
   let backgroundGeolocationPlugin = null;
   let localNotificationsPlugin = null;
   let gpsRecordingUiTimer = null;
@@ -892,7 +894,7 @@ map.addControl(new mapboxgl.NavigationControl({showCompass:true}), 'bottom-right
 // MY RIDE detail map (one reused secondary map): the same satellite style and 3D terrain as this main map, online or
 // from a downloaded offline region (stored tiles are served by the service worker). Read-only; the main map is not touched.
 window.PowderlineMapEngine = Object.freeze({
-  style: () => pwaOffline.active ? pwaOfflineStyle('satellite') : hasMapboxToken ? MAPBOX_STYLES.satellite : tokenFallbackStyle,
+  style: () => pwaOffline.active ? pwaOfflineStyle('winter') : hasMapboxToken ? MAPBOX_STYLES.winter : tokenFallbackStyle, // MY RIDE: the main map's Winter 3D style
   applyTerrain(target) {
     if (pwaOffline.active) { if (target.getSource('pwa-offline-dem')) target.setTerrain({ source: 'pwa-offline-dem', exaggeration: 1.0 }); return; }
     if (!hasMapboxToken) return;
@@ -900,7 +902,33 @@ window.PowderlineMapEngine = Object.freeze({
     target.setTerrain({ source: 'mapbox-dem', exaggeration: 1.0 });
   },
   isOffline: () => pwaOffline.active,
-  hasToken: hasMapboxToken
+  hasToken: hasMapboxToken,
+  // The map's own region list (built-in + server catalog, incl. regions added later): MY RIDE keeps no list of its own.
+  regions: () => Object.entries(regions).filter(([, r]) => r && r.isActive !== false && Array.isArray(r.center)).map(([id, r]) => ({
+    id, label: r.label || id, center: r.center, bbox: Array.isArray(r.bbox) ? r.bbox : null,
+    skiDataStatus: r.skiDataStatus || '', skiDataVersion: r.skiDataVersion || '' })),
+  // Lift / slope data of one region in the map's order: stored offline pack -> server ski-data (ready) -> bundled file.
+  async skiData(regionId) {
+    const info = regions[regionId];
+    try {
+      const api = pwaOfflineApi();
+      if (api && (await api.getOfflineStatus({ regionId }))?.skiDataComplete) {
+        const stored = await api.readSkiData(regionId);
+        if (Array.isArray(stored?.features)) return { geojson: stored, source: 'offline' };
+      }
+    } catch { /* no stored pack: next source */ }
+    if (info?.skiDataStatus === 'ready' && info.skiDataVersion) {
+      try {
+        const response = await fetch(`${SUPABASE_URL}/storage/v1/object/public/ski-data/${encodeURIComponent(regionId)}.geojson?v=${encodeURIComponent(info.skiDataVersion)}`);
+        if (response.ok) return { geojson: await response.json(), source: 'server' };
+      } catch { /* offline / failed: next source */ }
+    }
+    try {
+      const response = await fetch(new URL(`./data/ski/${regionId}.geojson`, document.baseURI));
+      if (response.ok) return { geojson: await response.json(), source: 'bundled' };
+    } catch { /* not bundled */ }
+    return null;
+  }
 });
 if (isPwaBrowser() && location.hostname === '127.0.0.1') window.__powderlineTest = { map, pwaOffline, state }; // local desktop test origin only (scripts/test-pwa-offline-regions.mjs)
 const geolocateControl = new mapboxgl.GeolocateControl({
@@ -1411,6 +1439,7 @@ function setCameraBearingMode(next, reason) {
 }
 // A user rotate gesture (online or native) switches to free; position follow is NOT paused (pan still pauses).
 function handleUserRotateGesture() {
+  autoBearing.userRotateSeq++; // a pending auto bearing of this entry no longer applies
   cameraBearingMode.transitionUntil = 0;
   if (cameraBearingMode.mode !== 'free') setCameraBearingMode('free', 'user-rotate');
   cameraBearingMode.freeNext = 'north';
@@ -1450,6 +1479,77 @@ function regionCameraBearing(regionBearing) {
   if (cameraBearingMode.mode === 'free' && Number.isFinite(cameraBearingMode.freeBearing)) return cameraBearingMode.freeBearing;
   void regionBearing; // the region default never overrides the chosen mode
   return map.getBearing(); // free without a saved value / navigation without a direction yet: keep the current bearing
+}
+// ---- Auto bearing (2026-12-07): on the first map entry, a region change and a course load only, the higher ground
+// goes to the top of the screen (map-auto-bearing.js). Free compass mode only (north / navigation are the user's
+// choice); a user rotate after the request cancels it; GPS updates, follow cameras and chart cursors never call this.
+const autoBearing = { seq: 0, userRotateSeq: 0, pendingRegion: null, regionCache: new Map() };
+const AutoBearingCalc = () => window.PowderlineAutoBearing || null;
+function newAutoBearingTicket(kind) { return { seq: ++autoBearing.seq, rotateSeq: autoBearing.userRotateSeq, kind }; }
+function autoBearingValid(ticket) {
+  return Boolean(ticket && ticket.seq === autoBearing.seq && ticket.rotateSeq === autoBearing.userRotateSeq && cameraBearingMode.mode === 'free');
+}
+function applyAutoBearing(ticket, result, source) {
+  if (!result || !Number.isFinite(result.bearing) || !autoBearingValid(ticket)) return false;
+  const run = () => {
+    if (!autoBearingValid(ticket)) return;
+    console.debug('[auto-bearing]', { kind: ticket.kind, source, bearing: result.bearing, riseM: result.riseM, spanM: result.spanM });
+    // last applied auto bearing (debug / device check): check() = where the high and low points sit on screen now
+    window.__powderlineAutoBearing = { kind: ticket.kind, region: ticket.region || null, source, ...result, check: () => {
+      const h = map.project(result.high.slice(0, 2)), l = map.project(result.low.slice(0, 2));
+      return { mapBearing: Math.round(map.getBearing() * 10) / 10, highY: Math.round(h.y), lowY: Math.round(l.y), mode: cameraBearingMode.mode };
+    } };
+    if (state.nativeMap?.active) cameraBearingMode.sendNativeBearing?.(result.bearing, 800); // native map shown on top
+    map.easeTo({ bearing: result.bearing, duration: 800, essential: true });
+  };
+  if (map.isMoving()) map.once('moveend', run); else run();
+  return true;
+}
+// DEM fallback once the camera has settled and terrain tiles are in: null samples (no terrain / tiles) keep the default.
+function autoBearingFromDem(ticket, sample, source) {
+  map.once('idle', () => {
+    if (!autoBearingValid(ticket)) return;
+    const result = AutoBearingCalc()?.elevationBearing(sample(), { share: 0.1 });
+    if (result && ticket.region) autoBearing.regionCache.set(ticket.region, result.bearing);
+    if (!applyAutoBearing(ticket, result, source)) console.debug('[auto-bearing]', { kind: ticket.kind, source, kept: 'default' });
+  });
+}
+function requestRegionAutoBearing(region) {
+  const ticket = newAutoBearingTicket('region');
+  ticket.region = region;
+  autoBearing.pendingRegion = ticket;
+}
+// Called by loadSkiData for every outcome (data = null when the region has none).
+function resolveRegionAutoBearing(region, data) {
+  const ticket = autoBearing.pendingRegion;
+  if (!ticket || (ticket.region !== region && !ticket.initial)) return; // first entry: whichever region the app opened
+  ticket.region = region;
+  autoBearing.pendingRegion = null;
+  const calc = AutoBearingCalc(), info = regions[region];
+  if (!calc || !info) return;
+  const result = data ? calc.elevationBearing(calc.skiDataPoints(data, { center: info.center }), { share: 0.1 }) : null;
+  if (result) { autoBearing.regionCache.set(region, result.bearing); applyAutoBearing(ticket, result, 'ski-data'); return; }
+  autoBearingFromDem(ticket, () => calc.demGrid(map, info.center), 'dem');
+}
+// Region fly-to bearing: a region seen before flies straight to its auto bearing (free mode), else the current rule.
+// The user grabbing the map also cancels a pending one: Mapbox stops a running fly (moveend) before its own mousedown /
+// rotatestart, so this listens to pointerdown in the capture phase, ahead of every map handler.
+map.getContainer().addEventListener('pointerdown', () => { autoBearing.userRotateSeq++; }, true);
+requestRegionAutoBearing(initialRegionId); // first map entry (resolved by the first loadSkiData)
+autoBearing.pendingRegion.initial = true;
+function regionFlyBearing(region, regionBearing) {
+  const cached = autoBearing.regionCache.get(region);
+  return cameraBearingMode.mode === 'free' && Number.isFinite(cached) ? cached : regionCameraBearing(regionBearing);
+}
+// Course load: elevation from the course points (imported GPX), else DEM along the course after the fit settles.
+function requestCourseAutoBearing(points) {
+  const calc = AutoBearingCalc();
+  if (!calc || !points?.length) return;
+  const ticket = newAutoBearingTicket('course');
+  const direct = calc.elevationBearing(points);
+  if (direct) { applyAutoBearing(ticket, direct, 'course-elevation'); return; }
+  const coords = points.map(p => [Number(p.lng ?? p.lon), Number(p.lat)]).filter(c => c.every(Number.isFinite));
+  autoBearingFromDem(ticket, () => calc.demAlong(map, coords), 'course-dem');
 }
 function isRideRouteFollowing() { return rideOnSession.active && rideOnSession.routeFollowActive; }
 function rideFollowCameraAllowed() { return isRideRouteFollowing() && !rideOnSession.routeFollowPaused && !rideOnSession.followPaused && !state.nativeMap?.active; }
@@ -4385,7 +4485,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         else {
           const msg = { empty: '리프트·슬로프 데이터 없음', pending: '데이터 준비 중', processing: '데이터 준비 중', failed: '데이터 수집 실패' }[st];
           map.getSource('ski-facilities')?.setData(emptyCollection); map.getSource('ski-lift-towers')?.setData(emptyCollection); map.getSource('ski-lift-terminals')?.setData(emptyCollection);
-          updateFacilityStatus('unavailable', null, msg); return
+          updateFacilityStatus('unavailable', null, msg); resolveRegionAutoBearing(region, null); return
         }
       }
       if (!response.ok) throw new Error(String(response.status)); const data = await response.json(); if (token !== skiLoadToken) return; const source = map.getSource('ski-facilities'); if (!source) return; source.setData(data); const c = data.metadata?.counts || {};
@@ -4394,8 +4494,10 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       const decorations = buildLiftDecorations(liftFeatures);
       map.getSource('ski-lift-towers')?.setData(decorations.towers);
       map.getSource('ski-lift-terminals')?.setData(decorations.terminals);
+      resolveRegionAutoBearing(region, data);
     } catch (error) {
       if (token !== skiLoadToken) return;
+      resolveRegionAutoBearing(region, null);
       map.getSource('ski-facilities')?.setData(emptyCollection);
       map.getSource('ski-lift-towers')?.setData(emptyCollection);
       map.getSource('ski-lift-terminals')?.setData(emptyCollection);
@@ -6486,7 +6588,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     }
   }
   function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2500) }
-  function setRegion() { const region = $('#region').value, r = regions[region]; if (!r) return; map.flyTo({ center: r.center, zoom: r.zoom, bearing: regionCameraBearing(r.bearing), pitch: r.pitch, duration: 1400 }); loadSkiData(region); refreshTerrainAnalysis(); clearLine(); toast(t('toastRegionMoved', r.label)) }
+  function setRegion() { const region = $('#region').value, r = regions[region]; if (!r) return; requestRegionAutoBearing(region); map.flyTo({ center: r.center, zoom: r.zoom, bearing: regionFlyBearing(region, r.bearing), pitch: r.pitch, duration: 1400 }); loadSkiData(region); refreshTerrainAnalysis(); clearLine(); toast(t('toastRegionMoved', r.label)) }
   function clearLine() {
     pushHistory();
     state.points = [];
@@ -6799,6 +6901,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       if (state.points.length) {
         const bounds = state.points.reduce((b, p) => b.extend([p.lng, p.lat]), new mapboxgl.LngLatBounds([state.points[0].lng, state.points[0].lat], [state.points[0].lng, state.points[0].lat]));
         map.fitBounds(bounds, { padding: 90, duration: 900, maxZoom: 13 });
+        requestCourseAutoBearing(state.points);
       }
       toast(t('toastImportedGpx', state.points.length));
     } finally {
@@ -6904,6 +7007,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       if (state.points.length) {
         const bounds = state.points.reduce((box, point) => box.extend([point.lng, point.lat]), new mapboxgl.LngLatBounds([state.points[0].lng, state.points[0].lat], [state.points[0].lng, state.points[0].lat]));
         map.fitBounds(bounds, { padding: 90, duration: 900, maxZoom: 13 });
+        requestCourseAutoBearing(state.points);
       }
       closePcRegionModal();
       toast(t('toastLoadedSaved'));
@@ -8897,7 +9001,10 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       }
       const bounds = points.reduce((box, point) => box.extend(point), new mapboxgl.LngLatBounds(points[0], points[0]));
       adminRoutePreviewMap.resize();
-      adminRoutePreviewMap.fitBounds(bounds, { padding: 35, maxZoom: 14, duration: 500 });
+      // auto bearing from the route's own elevations (this preview has no terrain: none -> keep north)
+      const autoResult = window.PowderlineAutoBearing?.elevationBearing(route.points);
+      adminRoutePreviewMap.fitBounds(bounds, { padding: 35, maxZoom: 14, duration: 500, ...(autoResult ? { bearing: autoResult.bearing } : {}) });
+      adminRoutePreviewMap.__autoBearing = autoResult;
     };
     if (adminRoutePreviewMap.isStyleLoaded()) drawPreview();
     else adminRoutePreviewMap.once('load', drawPreview);
@@ -11467,6 +11574,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (state.points.length) {
       const bounds = state.points.reduce((box, p) => box.extend([p.lng, p.lat]), new mapboxgl.LngLatBounds([state.points[0].lng, state.points[0].lat], [state.points[0].lng, state.points[0].lat]));
       map.fitBounds(bounds, { padding: 90, duration: 900, maxZoom: 13 });
+        requestCourseAutoBearing(state.points);
     }
     toast(t('toastLoadedSaved'));
     if (window.matchMedia('(max-width: 768px)').matches) {
@@ -11689,8 +11797,10 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     $('#mobileRoutesRegion').value = region;
     $('#mobileEditorRegion').value = region;
     if (details.custom) {
-      map.flyTo({ center: details.center, zoom: details.zoom, bearing: regionCameraBearing(details.bearing), pitch: details.pitch, duration: 900 });
+      requestRegionAutoBearing(region);
+      map.flyTo({ center: details.center, zoom: details.zoom, bearing: regionFlyBearing(region, details.bearing), pitch: details.pitch, duration: 900 });
       map.getSource('ski-facilities')?.setData(emptyCollection);
+      resolveRegionAutoBearing(region, null);
       clearLine();
     } else {
       source.dispatchEvent(new Event('change'));
@@ -14372,6 +14482,7 @@ async function startPartyMemberSelectedRideOn() {
       if (state.points.length) {
         const bounds = state.points.reduce((box, p) => box.extend([p.lng, p.lat]), new mapboxgl.LngLatBounds([state.points[0].lng, state.points[0].lat], [state.points[0].lng, state.points[0].lat]));
         map.fitBounds(bounds, { padding: 90, duration: 900, maxZoom: 13 });
+        requestCourseAutoBearing(state.points);
       }
       toast(t('toastLoadedSaved'));
       syncMobileRoutesActions();

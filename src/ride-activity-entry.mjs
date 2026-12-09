@@ -1,13 +1,20 @@
 import {convertRideFile, RideImportError} from '../dist/ride-activity-import.mjs';
-import {listRideActivities, getRideActivity, getRideActivityByFingerprint, fingerprintFile, saveRideActivity} from '../dist/ride-activity-store.mjs';
+import {listRideActivities, getRideActivity, getRideActivityByFingerprint, fingerprintFile, saveRideActivity, deleteRideActivity,
+  listRideActivityEdits, saveRideActivityEdit, canEditRideActivity, RIDE_EDIT_LIMITS} from '../dist/ride-activity-store.mjs';
+import {compressRidePhoto} from './ride-activity-photo.mjs';
+import {renderShareCard, shareCardBlob} from './ride-activity-share-card.mjs';
 import {saveRideOnRecording} from '../dist/ride-on-activity.mjs';
 import {analyzeAndSaveRideActivity, analyzeRideActivity, loadLiftReference, RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs';
 import * as V from '../dist/ride-activity-view.mjs';
 import * as RideMap from './ride-activity-map.mjs';
 
 // ---- ①~④ pipeline (unchanged behaviour) ----
+// Analyse again for a new analysis version, when lift data was unavailable, or when a record that matched no map region
+// now matches one (the server region list arrived or a region was added after the record was analysed).
 const needsAnalysis = activity => Boolean(activity)
-  && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== 'unavailable');
+  && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== 'unavailable'
+    && !(activity.summary.liftReferenceStatus === 'outside_known_regions' && V.resortOf(activity))
+    && !activity.segments.some(segment => segment.type === 'LIFT' && !segment.liftId)); // lift id not stored yet: fill it once
 
 async function analyzeLocally(activity) {
   if (!needsAnalysis(activity)) return null;
@@ -31,15 +38,40 @@ const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
 const ALL_FILTERS = () => ({query: '', order: 'desc', year: 'all'});
 const state = {view: 'list', activities: null, detailId: null, filters: ALL_FILTERS(),
-  pending: null, importing: false, returnFocus: null, sizes: new Map(), runModal: null, chart: null};
+  pending: null, importing: false, returnFocus: null, sizes: new Map(), runModal: null, gpsModal: false, chart: null, runChart: null,
+  folds: {runs: false, stats: false}, // 개별 라이딩 구간 / 라이딩 통계: folded by default
+  edits: new Map(), editsUser: undefined, edit: null, // edits: visible title / memo / photo per activity; edit: the open draft
+  share: null, deleteConfirm: false, deleting: false, deleteError: null}; // share preview / detail deletion dialog
 let screen = null;
 
 function invalidate() { state.activities = null; if (screen && !screen.hidden) void render({focus: false}); else void refreshEntry(); }
 
+// Signed-in user (app.js, read-only); null when signed out. Edits of records owned by another account stay hidden.
+const currentUserId = () => { try { return window.PowderlineAccount?.userId?.() || null; } catch { return null; } };
+
 async function loadActivities() {
-  if (!state.activities) state.activities = await listRideActivities();
+  const uid = currentUserId();
+  if (!state.activities || state.editsUser !== uid) {
+    state.activities = await listRideActivities();
+    revokePhotoUrls();
+    try { state.edits = await listRideActivityEdits({userId: uid}); } catch (error) { console.warn('MY RIDE edits unavailable:', error?.name); state.edits = new Map(); }
+    state.editsUser = uid;
+  }
   return state.activities;
 }
+
+// ---- edits: shown title / photo / memo (the activity record keeps its own name) ----
+const editOf = activity => state.edits.get(activity?.id) || null;
+const titleOf = activity => editOf(activity)?.title || activity.name;
+const photoUrls = new Map(); // `${id}:${kind}:${updatedAt}` -> object URL of a stored Blob
+function photoUrl(activity, kind = 'thumb') {
+  const edit = editOf(activity), blob = edit?.photo?.[kind];
+  if (!blob) return null;
+  const key = `${activity.id}:${kind}:${edit.updatedAt}`;
+  if (!photoUrls.has(key)) photoUrls.set(key, URL.createObjectURL(blob));
+  return photoUrls.get(key);
+}
+function revokePhotoUrls() { photoUrls.forEach(url => URL.revokeObjectURL(url)); photoUrls.clear(); }
 
 function sizeOf(activity) {
   const key = `${activity.id}:${activity.summary?.analysisVersion ?? 0}:${activity.name}`;
@@ -91,23 +123,29 @@ function legend(activity) {
   return `<div class="mr-legend">${types.map(t => `<span><i style="background:${V.SEGMENT_STYLE[t].color}"></i>${V.SEGMENT_STYLE[t].label}</span>`).join('')}</div>`;
 }
 
-// Elevation / speed charts on one real-time axis [x0, x1] (recorded time): a pointer on either moves the cursor on both.
-// Lines break at GPS gaps / pauses (gapBefore) and at missing values; nothing is interpolated.
-function chart(series, key, color, x0, x1, {fill = false} = {}) {
-  if (series.filter(p => p[key] != null).length < 2) return '<div class="mr-chart-empty">데이터 없음</div>';
-  let y0 = Infinity, y1 = -Infinity;
-  for (const p of series) if (p[key] != null) { y0 = Math.min(y0, p[key]); y1 = Math.max(y1, p[key]); }
+// Both charts share the stored activity's real-time axis. Gap values are display-only linear estimates.
+function chart(series, key, x0, x1, timeline, activity, {fill = false} = {}) {
+  const span = Math.max(x1 - x0, 1);
+  const X = x => ((x - x0) / span * 300).toFixed(1);
+  const value = (t, estimated) => V.displayValueAt(series, key, t, {interpolate: estimated});
+  const pieces = timeline.map(e => {
+    const inferred = e.gap || e.estimated || !e.measured;
+    const samples = inferred ? [] : series.filter(p => p.x > e.t0 && p.x < e.t1 && Number.isFinite(p[key]));
+    const points = [{x: e.t0, y: value(e.t0, inferred)}, ...samples.map(p => ({x: p.x, y: p[key]})),
+      {x: e.t1, y: value(e.t1, inferred)}].filter(p => Number.isFinite(p.y));
+    return {type: e.type, points};
+  });
+  const values = series.filter(p => Number.isFinite(p[key])).map(p => p[key]).concat(pieces.flatMap(p => p.points.map(q => q.y)));
+  const strip = `<g class="mr-strip">${timeline.map(e => `<rect x="${X(e.t0)}" y="86" width="${Math.max(0.4, (e.t1 - e.t0) / span * 300).toFixed(1)}" height="4" fill="${V.SEGMENT_STYLE[e.type].color}"${e.measured ? '' : ' fill-opacity="0.75"'}/>`).join('')}</g>`;
+  if (values.length < 2) return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${strip}</svg><div class="mr-chart-empty-in">측정 데이터 없음</div><i class="mr-cursor" hidden></i></div>`;
+  let y0 = Math.min(...values), y1 = Math.max(...values);
   if (y1 - y0 < 1) { y0 -= 1; y1 += 1; }
-  const X = x => ((x - x0) / Math.max(x1 - x0, 1) * 300).toFixed(1), Y = y => (86 - (y - y0) / (y1 - y0) * 78).toFixed(1);
-  const parts = []; let cur = [];
-  for (const p of series) {
-    if (p.gapBefore || p[key] == null) { if (cur.length > 1) parts.push(cur); cur = []; }
-    if (p[key] != null) cur.push([X(p.x), Y(p[key])]);
-  }
-  if (cur.length > 1) parts.push(cur);
-  const areas = fill ? parts.map(c => `<path d="M${c[0][0]},90 L${c.map(q => q.join(',')).join(' L')} L${c.at(-1)[0]},90 Z" fill="${color}" fill-opacity="0.14"/>`).join('') : '';
-  return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${areas}${parts.map(c =>
-    `<polyline points="${c.map(q => q.join(',')).join(' ')}" stroke="${color}" stroke-width="2" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join('')}</svg>
+  const Y = y => (80 - (y - y0) / (y1 - y0) * 74).toFixed(1);
+  const lines = pieces.filter(piece => piece.points.length > 1);
+  const color = type => V.SEGMENT_STYLE[type].color;
+  const areas = fill ? lines.map(c => `<path d="M${X(c.points[0].x)},80 L${c.points.map(q => `${X(q.x)},${Y(q.y)}`).join(' L')} L${X(c.points.at(-1).x)},80 Z" fill="${color(c.type)}" fill-opacity="0.12"/>`).join('') : '';
+  return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${areas}${lines.map(c =>
+    `<polyline points="${c.points.map(q => `${X(q.x)},${Y(q.y)}`).join(' ')}" stroke="${color(c.type)}" stroke-width="2" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join('')}${strip}</svg>
     <i class="mr-cursor" hidden></i></div>`;
 }
 
@@ -117,10 +155,11 @@ function rideCard(activity) {
   const resort = V.resortOf(activity);
   const status = activity.analysisState === 'MISSING_TIME' ? '<span class="mr-badge">시각 정보 없음</span>'
     : needsAnalysis(activity) ? '<span class="mr-badge">분석 대기</span>' : '';
+  const thumb = photoUrl(activity, 'thumb');
   return `<button type="button" class="mr-card mr-ride-card" data-action="open-detail" data-id="${esc(activity.id)}">
-    <div class="mr-ride-thumb">${routeSvg(activity, {w: 320, h: 160, cls: 'mr-thumb-svg'})}
+    <div class="mr-ride-thumb">${thumb ? `<img class="mr-thumb-photo" src="${thumb}" alt="" loading="lazy" decoding="async">` : routeSvg(activity, {w: 320, h: 160, cls: 'mr-thumb-svg'})}
       <div class="mr-thumb-tags"><span class="mr-source ${V.isExternal(activity) ? 'mr-source-ext' : ''}">${esc(V.sourceLabel(activity))}</span>${status}</div>
-      <span class="mr-thumb-note">GPS 경로 썸네일</span></div>
+      <span class="mr-thumb-note">${thumb ? '라이딩 사진' : 'GPS 경로 썸네일'}</span></div>
     <div class="mr-ride-body">
       <div><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || '위치 미확인')}</span><span class="mr-date">${V.dateLabel(activity)}</span></div>
       <h3 class="mr-ride-name">${esc(activity.name)}</h3></div>
@@ -136,7 +175,7 @@ function listView(all) {
   const f = state.filters;
   const years = V.yearsOf(all);
   if (f.year !== 'all' && !years.includes(Number(f.year))) f.year = 'all'; // the last record of that year was deleted
-  const shown = V.filterActivities(all, f); // search covers season ("25/26"), date, resort and title
+  const shown = V.filterActivities(all.map(a => editOf(a)?.title ? {...a, name: titleOf(a)} : a), f); // search covers season ("25/26"), date, resort and (edited) title
   const stats = V.seasonStats(shown);
   const isAll = !f.query.trim() && f.order === 'desc' && f.year === 'all';
   const scope = f.query.trim() ? `검색 결과 ${shown.length}건` : f.year !== 'all' ? `${f.year}년 ${shown.length}건` : `전체 ${all.length}건`;
@@ -234,7 +273,8 @@ function derived(a) {
   const key = `${a.id}:${a.summary?.analysisVersion ?? 0}:${a.segments.length}`;
   if (!derivedCache.has(key)) {
     if (derivedCache.size > 4) derivedCache.delete(derivedCache.keys().next().value);
-    derivedCache.set(key, {runs: V.runList(a), series: V.telemetrySeries(a, {maxPoints: 600})});
+    const fixes = a.tracks.flatMap(track => track.points).map(q => ({t: Date.parse(q.time), lng: q.lng, lat: q.lat})).filter(q => Number.isFinite(q.t)).sort((x, y) => x.t - y.t);
+    derivedCache.set(key, {runs: V.runList(a), series: V.telemetrySeries(a, {maxPoints: 600}), timeline: V.activityTimeline(a), fixes, extras: null});
   }
   return derivedCache.get(key);
 }
@@ -246,23 +286,28 @@ function detailView(a) {
   const range = V.elevationRange(a);
   const hr = V.heartRate(a);
   const shares = V.timeShares(a.summary);
-  const {runs, series} = derived(a);
+  const {runs, series, timeline} = derived(a);
   const xs = series.map(p => p.x);
   const x0 = Math.min(...xs), x1 = Math.max(...xs);
-  state.chart = untimed || !series.length ? null : {series, x0, x1};
+  state.chart = untimed || !series.length ? null : {series, x0, x1, timeline, activity: a, root: '.mr-gps-dialog'};
   const openRun = state.runModal != null ? runs[state.runModal] : null;
+  const editable = canEditRideActivity(a, currentUserId());
+  const photo = photoUrl(a, 'blob'), memo = editOf(a)?.memo;
   const stat = (label, value, cls = '', hl = false) => `<div class="mr-stat${hl ? ' mr-stat-hl' : ''}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
   const time = ms => esc(V.formatDuration(ms));
   const notice = untimed ? `<p class="mr-note">${icon('schedule')}시각 정보가 없는 기록입니다. 전체 경로 표시만 지원하며 통계·구간 분석·리플레이는 제공되지 않습니다.</p>`
     : needsAnalysis(a) ? `<p class="mr-note">${icon('progress_activity', 'mr-spin')}구간 분석 중입니다…</p>`
     : s.liftReferenceStatus && s.liftReferenceStatus !== 'available' ? `<p class="mr-note">${icon('info')}리프트 데이터가 없는 지역이라 리프트는 이동 패턴으로만 구분했습니다.</p>` : '';
   return `${header({kicker: 'RIDE DETAILS', title: '라이딩 상세 분석',
-    actions: `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="편집 · 다음 단계에서 제공">${icon('edit')}<span>편집</span></button>${soon('기록 관리 메뉴', 'more_vert')}`})}
-  <main class="mr-main mr-main-dock">
+    actions: `${editable ? `<button type="button" class="mr-pill" data-action="edit">${icon('edit')}<span>편집</span></button>`
+      : `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="다른 계정의 기록은 편집할 수 없습니다">${icon('edit')}<span>편집</span></button>`}${editable
+      ? `<button type="button" class="mr-round" data-action="share" title="SNS 공유 카드" aria-label="SNS 공유 카드">${icon('share')}</button><button type="button" class="mr-round" data-action="delete" title="라이딩 기록 삭제" aria-label="라이딩 기록 삭제">${icon('delete')}</button>` : ''}`})}
+  <main class="mr-main">
     <section class="mr-card mr-hero-lite">
       <div class="mr-row"><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || '위치 미확인')}</span><span class="mr-date">${V.dateLabel(a, {weekday: true})}</span></div>
         <span class="mr-source ${V.isExternal(a) ? 'mr-source-ext' : ''}">${a.source.format === 'RIDE_ON' ? 'RIDE ON' : esc(V.sourceLabel(a))}</span></div>
-      <h2>${esc(a.name)}</h2>
+      ${photo ? `<img class="mr-hero-photo" src="${photo}" alt="라이딩 사진" decoding="async">` : ''}
+      <h2>${esc(titleOf(a))}</h2>
       ${untimed ? '' : `<div class="mr-key-stats">
         <div><span>활주 거리</span><b class="mr-accent">${val(V.km(s.runDistanceM), 'km')}</b></div>
         <div><span>최고 고도</span><b>${val(V.whole(s.highestElevationM), 'm')}</b></div>
@@ -272,16 +317,14 @@ function detailView(a) {
       </div>`}
     </section>
     ${notice}
-    <section class="mr-card mr-map-card">
-      <div class="mr-card-head"><div class="mr-h2">${icon('terrain', 'mr-accent')}<h3>GPS 경로</h3></div>${legend(a)}</div>
-      <div class="mr-map-slot" data-map-slot="ride">${routeSvg(a, {w: 400, h: 240})}</div>
-      <div class="mr-map-foot"><span class="mr-chip-mono">${range ? `PEAK ${V.whole(range.max)}m → BASE ${V.whole(range.min)}m` : '고도 정보 없음'}</span>
-        <button type="button" class="mr-tool" data-action="map-fit" title="기록 전체가 보이도록 지도 위치 초기화">${icon('fit_screen', 'mr-accent')}<span>전체 보기</span></button>
-        <button type="button" class="mr-btn mr-btn-primary mr-soon" disabled aria-disabled="true" title="3D 리플레이 · 다음 단계에서 제공">${icon('play_arrow', 'mr-fill')}<span>리플레이 준비 중</span></button></div>
-    </section>
-    ${untimed ? '' : `<section class="mr-card mr-pad mr-stack">
-      <div class="mr-row"><h3 class="mr-h2-text">라이딩 통계 (TELEMETRY)</h3>${hr ? '<span class="mr-label mr-ok">심박 데이터 기록됨</span>' : ''}</div>
-      <div class="mr-stat-grid mr-stat-4">
+    <section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon('terrain', 'mr-accent')}<h3>GPS 경로</h3></div>
+      <button type="button" class="mr-fold-btn" data-action="open-gps" aria-haspopup="dialog">상세보기${icon('open_in_full')}</button></div></section>
+    ${untimed ? '' : `${fold('runs', '개별 라이딩 구간', `총 ${runs.length}회`, `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
+        <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} 출발` : `활주 ${r.index}`}</b>
+          <span class="mr-small">거리 ${V.km(r.distanceM) ?? '—'}km · 하강 ${V.whole(r.dropM) ?? '—'}m · ${V.formatDuration(r.durationMs)}</span></div></div>
+        <div class="mr-right"><b class="mr-accent mr-block">${V.kmh(r.maxSpeedMps) ?? '—'} km/h</b><span class="mr-small">최고 속도</span></div></button>`).join('')
+        : '<p class="mr-small">분석된 활주 구간이 없습니다.</p>'}</div>`)}
+    ${fold('stats', '라이딩 통계', hr ? '심박 데이터 기록됨' : '', `<div class="mr-stat-grid mr-stat-4">
         ${stat('총 이동 거리', val(V.km(s.totalDistanceM), 'km'), 'mr-mid')}
         ${stat('실제 활주 거리', val(V.km(s.runDistanceM), 'km'), 'mr-mid mr-accent', true)}
         ${stat('최고 속도', val(V.kmh(s.maxSpeedMps), 'km/h'), 'mr-mid')}
@@ -289,48 +332,320 @@ function detailView(a) {
         ${stat('누적 하강 고도', val(V.whole(s.descentM), 'm'), 'mr-mid mr-accent')}
         ${stat('최고 고도', val(V.whole(s.highestElevationM), 'm'), 'mr-mid')}
         ${stat('라이딩 횟수', val(s.rideCount, '회'), 'mr-mid')}
-        ${stat('리프트 탑승 횟수', val(s.liftCount, '회'), 'mr-mid mr-warn')}
+        ${stat('리프트 탑승 횟수', `${val(s.liftCount, '회')}${s.liftCountEstimated ? `<small class="mr-est" title="GPS 기록이 끊긴 구간을 리프트 승강장 위치로 추정한 탑승">추정 ${esc(s.liftCountEstimated)}</small>` : ''}`, 'mr-mid mr-warn')}
         ${stat('전체 이용 시간', time(s.totalElapsedMs), 'mr-time')}
         ${stat('실제 활주 시간', time(s.runDurationMs), 'mr-time mr-accent')}
-        ${stat('리프트 탑승 시간', time(s.liftDurationMs), 'mr-time mr-warn')}
+        ${stat(`리프트 탑승 시간${s.liftEstimatedDurationMs ? `<small class="mr-est" title="GPS 기록이 끊긴 구간을 리프트 승강장 위치로 추정한 탑승 시간 ${esc(V.formatDuration(s.liftEstimatedDurationMs))}">${s.liftEstimatedDurationMs >= s.liftDurationMs ? '추정' : '일부 추정'}</small>` : ''}`, time(s.liftDurationMs), 'mr-time mr-warn')}
         ${stat('하이크업 시간', time(s.ascentDurationMs), 'mr-time mr-ok')}
-        ${stat('정지 및 휴식 시간', time(s.stopDurationMs), 'mr-time mr-muted')}
-        ${stat('미분류 시간', time(s.unknownDurationMs), 'mr-time mr-unknown')}
+        ${stat('휴식 시간', time(s.stopDurationMs), 'mr-time mr-rest')}
+        ${stat('미확인 시간', time(s.unknownDurationMs), 'mr-time mr-unknown')}
         ${stat('일시정지 시간', time(s.pauseDurationMs), 'mr-time mr-muted')}
-        ${stat('GPS 단절 시간', time(s.gpsGapDurationMs), 'mr-time mr-gap')}
+        ${stat('기록 공백 시간', time(s.gpsGapDurationMs), 'mr-time mr-gap')}
       </div>
       ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon('favorite', 'mr-err mr-fill')}<div><b class="mr-block">심박수 (HEART RATE)</b><span class="mr-small">기록 파일의 심박 데이터</span></div></div>
         <div class="mr-right"><b class="mr-block">평균 ${hr.avg} bpm</b><span class="mr-small">최대 ${hr.max} bpm</span></div></div>` : ''}
-    </section>
-    <section class="mr-card mr-pad mr-stack-lg">
-      <div><div class="mr-row"><h3 class="mr-h2-text">시간 비율 분석</h3><span class="mr-mono">${shares ? `TOTAL ${V.formatShortDuration(shares.total)}` : ''}</span></div>
+      <div class="mr-sub mr-pad-sm"><div class="mr-row"><b class="mr-h3-sm">시간 비율 분석</b><span class="mr-mono">${shares ? `TOTAL ${V.formatShortDuration(shares.total)}` : ''}</span></div>
         ${shares ? `<div class="mr-ratio">${shares.items.filter(i => i.ms > 0).map(i => `<div style="width:${i.pct}%;background:${V.SEGMENT_STYLE[i.type].color}" title="${V.SEGMENT_STYLE[i.type].label} ${i.pct}%"></div>`).join('')}</div>
-        <div class="mr-ratio-legend">${shares.items.filter(i => i.ms > 0).map(i => `<span><i style="background:${V.SEGMENT_STYLE[i.type].color}"></i>${V.SEGMENT_STYLE[i.type].label} ${i.pct}%</span>`).join('')}</div>`
-        : '<p class="mr-small">구간 분석 결과가 없습니다.</p>'}</div>
-      <div class="mr-readout" data-readout aria-live="polite">그래프를 터치하거나 드래그하면 시각별 고도와 속도를 표시합니다.</div>
-      <div class="mr-chart-grid">
-        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>고도 변화 그래프</b><span class="mr-mono mr-accent">${range ? `${V.whole(range.min)}m – ${V.whole(range.max)}m` : '—'}</span></div>${chart(series, 'elevation', '#38BDF8', x0, x1, {fill: true})}</div>
-        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>속도 변화 그래프</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${V.kmh(s.maxSpeedMps)} km/h` : '—'}</span></div>${chart(series, 'speed', '#10B981', x0, x1)}</div>
-      </div>
-    </section>
-    <section class="mr-card mr-pad mr-stack">
-      <div class="mr-row"><h3 class="mr-h2-text">개별 라이딩 구간 (RUNS)</h3><span class="mr-mono">총 ${runs.length}개 구간</span></div>
-      <div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
-        <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} 출발` : `활주 ${r.index}`}</b>
-          <span class="mr-small">거리 ${V.km(r.distanceM) ?? '—'}km · 하강 ${V.whole(r.dropM) ?? '—'}m · ${V.formatDuration(r.durationMs)}</span></div></div>
-        <div class="mr-right"><b class="mr-accent mr-block">${V.kmh(r.maxSpeedMps) ?? '—'} km/h</b><span class="mr-small">최고 속도</span></div></button>`).join('')
-        : '<p class="mr-small">분석된 활주 구간이 없습니다.</p>'}</div>
-    </section>`}
+        <div class="mr-ratio-legend">${shares.items.filter(i => i.ms > 0).map(i => `<span><i style="background:${V.SEGMENT_STYLE[i.type].color}"></i>${V.SEGMENT_STYLE[i.type].label}${i.type === 'LIFT' && s.liftEstimatedDurationMs ? (s.liftEstimatedDurationMs >= s.liftDurationMs ? '(추정)' : '(추정 포함)') : ''} ${i.pct}%</span>`).join('')}</div>
+        ${s.gpsGapDurationMs ? `<p class="mr-small mr-gap-note">기록 공백은 GPS 위치가 저장되지 않은 시간으로, 휴식·대기·기록 중단 등이 포함될 수 있습니다.</p>` : ''}`
+        : '<p class="mr-small">구간 분석 결과가 없습니다.</p>'}</div>`)}`}
     <section class="mr-card mr-pad mr-stack-sm">
-      <div class="mr-row"><h3 class="mr-h2-text">라이딩 메모</h3><button type="button" class="mr-link mr-soon" disabled aria-disabled="true" title="메모 수정 · 다음 단계에서 제공">메모 수정 (준비 중)</button></div>
-      <p class="mr-small">등록된 메모가 없습니다.</p>
+      <div class="mr-row"><h3 class="mr-h2-text">라이딩 메모</h3>${editable ? `<button type="button" class="mr-link" data-action="edit" data-focus-field="memo">${memo ? '메모 수정' : '메모 추가'}</button>` : ''}</div>
+      ${memo ? `<p class="mr-memo">${esc(memo)}</p>` : '<p class="mr-small">등록된 메모가 없습니다.</p>'}
     </section>
   </main>
-  <footer class="mr-dock mr-dock-4">
-    ${[['photo_library', '사진 앨범'], ['edit_note', '라이딩 메모'], ['3d_rotation', '3D 리플레이'], ['share', 'SNS 공유']].map(([i, l]) =>
-      `<button type="button" class="mr-dock-item mr-soon" disabled aria-disabled="true" title="${l} · 다음 단계에서 제공">${icon(i)}<span>${l}</span><small>준비 중</small></button>`).join('')}
-  </footer>
-  ${openRun ? runModal(openRun) : ''}`;
+  ${openRun ? runModal(openRun) : state.gpsModal ? gpsModal(a, resort, range) : ''}
+  ${state.deleteConfirm ? `<div class="mr-modal mr-delete-overlay" data-modal="delete" data-backdrop role="presentation">
+    <section class="mr-dialog mr-delete-dialog" role="alertdialog" aria-modal="true" aria-labelledby="mrDeleteTitle" aria-describedby="mrDeleteMessage">
+      <h2 id="mrDeleteTitle">이 라이딩 기록을 삭제할까요?</h2>
+      <p id="mrDeleteMessage">삭제한 기록은 되돌릴 수 없습니다.</p>
+      ${state.deleteError ? `<p class="mr-err" role="alert">${esc(state.deleteError)}</p>` : ''}
+      <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="delete-cancel" ${state.deleting ? 'disabled' : ''}>취소</button>
+      <button type="button" class="mr-btn mr-btn-danger" data-action="delete-confirm" ${state.deleting ? 'disabled' : ''}>${state.deleting ? '삭제 중…' : '삭제'}</button></div>
+    </section></div>` : ''}`;
+}
+
+// ---- 5. edit: title, one photo and the memo on one screen (this device only, IndexedDB) ----
+function editView(a) {
+  const d = state.edit;
+  const preview = d.photo ? (d.photoUrl ||= URL.createObjectURL(d.photo.blob)) : null;
+  return `${header({kicker: 'EDIT RIDE', title: '라이딩 편집'})}
+  <main class="mr-main mr-main-dock mr-edit">
+    ${d.error ? `<section class="mr-card mr-pad mr-alert" role="alert">${icon('error', 'mr-err')}<div><b>저장하지 못했습니다</b><p>${esc(d.error)}</p></div></section>` : ''}
+    <section class="mr-card mr-pad mr-stack-sm">
+      <label class="mr-field"><span>라이딩 제목</span><input type="text" id="mrEditTitle" data-input="edit-title" maxlength="${RIDE_EDIT_LIMITS.title}" value="${esc(d.title)}" placeholder="${esc(a.name)}" autocomplete="off"></label>
+      <p class="mr-small">비워 두면 원래 제목(${esc(a.name)})을 사용합니다.</p>
+    </section>
+    <section class="mr-card mr-pad mr-stack-sm">
+      <div class="mr-row"><span class="mr-label mr-muted-label">사진</span><span class="mr-mono">${d.photo ? `${d.photo.width}×${d.photo.height} · ${esc(V.formatBytes(d.photo.bytes))}` : '1장'}</span></div>
+      <div class="mr-edit-photo">${preview ? `<img src="${preview}" alt="라이딩 사진 미리보기">`
+        : `<div class="mr-edit-photo-empty">${icon(d.photoBusy ? 'progress_activity' : 'add_photo_alternate', d.photoBusy ? 'mr-spin' : '')}<span>${d.photoBusy ? '사진 압축 중…' : '등록된 사진이 없습니다'}</span></div>`}</div>
+      <div class="mr-edit-actions">
+        <label class="mr-btn mr-btn-ghost${d.photoBusy ? ' is-disabled' : ''}">${icon(d.photo ? 'swap_horiz' : 'add_photo_alternate')}<span>${d.photo ? '사진 교체' : '사진 추가'}</span>
+          <input type="file" accept="image/*" class="mr-sr" data-input="edit-photo" ${d.photoBusy ? 'disabled' : ''}></label>
+        ${d.photo ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="photo-remove" ${d.photoBusy ? 'disabled' : ''}>${icon('delete')}<span>사진 삭제</span></button>` : ''}
+      </div>
+      <p class="mr-small">긴 변 1920px · 500KB 이하로 압축해 이 기기에만 저장합니다.</p>
+    </section>
+    <section class="mr-card mr-pad mr-stack-sm">
+      <label class="mr-field"><span class="mr-row">라이딩 메모<span class="mr-mono" data-memo-count>${d.memo.length}/${RIDE_EDIT_LIMITS.memo}</span></span>
+      <textarea id="mrEditMemo" data-input="edit-memo" maxlength="${RIDE_EDIT_LIMITS.memo}" rows="6" placeholder="설질, 함께 탄 사람, 기억할 내용을 적어 두세요.">${esc(d.memo)}</textarea></label>
+    </section>
+  </main>
+  <footer class="mr-dock mr-dock-2">
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${d.saving ? 'disabled' : ''}>취소</button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="save-edit" ${d.saving || d.photoBusy ? 'disabled' : ''}>${d.saving ? '저장 중…' : '저장'}</button>
+  </footer>`;
+}
+
+function openEdit(field) {
+  const a = state.mapActivity;
+  if (state.view !== 'detail' || !a || !canEditRideActivity(a, currentUserId())) return;
+  const e = editOf(a);
+  state.edit = {activityId: a.id, title: e?.title || '', memo: e?.memo || '', photo: e?.photo || null, photoUrl: null,
+    dirty: false, saving: false, photoBusy: false, error: null, focus: field || 'title'};
+  state.detailScroll = screen.scrollTop;
+  go('edit');
+}
+function dropEdit() {
+  if (state.edit?.photoUrl) URL.revokeObjectURL(state.edit.photoUrl);
+  state.edit = null;
+}
+async function choosePhoto(file) {
+  const d = state.edit;
+  if (!d || !file) return;
+  d.photoBusy = true; d.error = null;
+  await render({focus: false});
+  try {
+    const photo = await compressRidePhoto(file);
+    if (state.edit !== d) return;
+    if (d.photoUrl) URL.revokeObjectURL(d.photoUrl);
+    d.photo = photo; d.photoUrl = null; d.dirty = true;
+  } catch (error) {
+    if (state.edit === d) d.error = error?.code ? error.message : '사진을 처리하지 못했습니다.';
+  } finally {
+    if (state.edit === d) { d.photoBusy = false; await render({focus: false}); }
+  }
+}
+async function saveEdit() {
+  const d = state.edit;
+  if (!d || d.saving || d.photoBusy) return;
+  d.saving = true; d.error = null;
+  await render({focus: false});
+  try {
+    await saveRideActivityEdit(d.activityId, {title: d.title, memo: d.memo, photo: d.photo}, {userId: currentUserId()});
+    dropEdit();
+    state.activities = null; // list + detail read the saved edit again
+    state.view = 'detail';
+    await render({focus: false});
+    screen.scrollTop = state.detailScroll ?? 0;
+    screen.querySelector('[data-action="edit"]')?.focus({preventScroll: true});
+  } catch (error) {
+    console.warn('MY RIDE edit save failed:', error?.name || 'unknown');
+    if (state.edit !== d) return;
+    d.saving = false;
+    d.error = error?.name === 'NotAllowedError' ? '다른 계정의 기록은 편집할 수 없습니다.'
+      : error?.name === 'QuotaExceededError' ? '기기 저장 공간이 부족합니다.' : '기기 저장소에 저장하지 못했습니다. 다시 시도해 주세요.';
+    await render({focus: false});
+  }
+}
+// Back from the edit screen: unsaved changes ask first; nothing is written when the user leaves.
+function leaveEdit() {
+  const d = state.edit;
+  if (d?.saving || d?.photoBusy) return true;
+  if (d?.dirty && !window.confirm('저장하지 않은 변경 사항이 있습니다. 편집을 종료할까요?')) return true;
+  dropEdit();
+  state.view = 'detail';
+  void render({focus: false}).then(() => {
+    screen.scrollTop = state.detailScroll ?? 0;
+    screen.querySelector('[data-action="edit"]')?.focus({preventScroll: true});
+  });
+  return true;
+}
+
+// ---- 8. SNS share card: a 1080 x 1920 PNG made on this device (no upload), previewed, then saved or shared ----
+function shareView() {
+  const c = state.share;
+  return `${header({kicker: 'SHARE CARD', title: 'SNS 공유 카드'})}
+  <main class="mr-main mr-main-dock mr-share">
+    <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="공유 카드 미리보기 (1080×1920)">`
+      : `<div class="mr-share-wait">${icon(c.error ? 'error' : 'progress_activity', c.error ? 'mr-err' : 'mr-spin')}<span>${esc(c.error || '공유 카드를 만드는 중…')}</span></div>`}</figure>
+    <p class="mr-small mr-share-note" role="status">${esc(c.status || '카드는 이 기기에서만 만들어지며 서버에 올라가지 않습니다.')}</p>
+  </main>
+  <footer class="mr-dock mr-dock-2">
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="card-save" ${c.url && !c.busy ? '' : 'disabled'}>${icon('download')}<span>이미지 저장</span></button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="card-share" ${c.url && !c.busy ? '' : 'disabled'}>${icon('share')}<span>공유</span></button>
+  </footer>`;
+}
+
+// Native (Android APK) plugins: @capacitor/share + @capacitor/filesystem, through the Capacitor bridge.
+const nativePlugins = {};
+function nativePlugin(name) {
+  const cap = typeof window !== 'undefined' ? window.Capacitor : null;
+  if (!cap?.isNativePlatform?.()) return null;
+  nativePlugins[name] ||= cap.registerPlugin ? cap.registerPlugin(name) : cap.Plugins?.[name] || null;
+  return nativePlugins[name];
+}
+const blobBase64 = blob => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result).split(',')[1]);
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(blob);
+});
+function cardFileName(a) {
+  const d = new Date(V.activityDate(a));
+  const day = Number.isFinite(d.getTime()) ? `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}` : 'ride';
+  return `powderline-ride-${day}-${String(a.id).replace(/[^a-z0-9]/gi, '').slice(-6) || 'card'}.png`;
+}
+
+async function openShare() {
+  const a = state.mapActivity;
+  if (state.view !== 'detail' || !a || !canEditRideActivity(a, currentUserId())) return; // never another account's record
+  state.detailScroll = screen.scrollTop;
+  const c = {activityId: a.id, blob: null, url: null, busy: true, error: null, status: null, fileName: cardFileName(a)};
+  state.share = c;
+  go('share');
+  try {
+    const d = derived(a);
+    const extras = await loadEstimatedLifts(a).catch(() => []);
+    const points = a.tracks.flatMap(track => track.points);
+    const edit = editOf(a);
+    const canvas = await renderShareCard({activity: a, title: titleOf(a), memo: edit?.memo || null, photo: edit?.photo?.blob || null,
+      resort: V.resortOf(a), series: d.series, timeline: d.timeline, extras,
+      bearing: window.PowderlineAutoBearing?.elevationBearing(points)?.bearing ?? 0});
+    const blob = await shareCardBlob(canvas);
+    if (state.share !== c) return;
+    Object.assign(c, {blob, url: URL.createObjectURL(blob), busy: false});
+  } catch (error) {
+    console.warn('MY RIDE share card failed:', error?.name || 'unknown');
+    if (state.share === c) Object.assign(c, {busy: false, error: '공유 카드를 만들지 못했습니다.'});
+  }
+  if (state.share === c && state.view === 'share') void render({focus: false});
+}
+function dropShare() {
+  if (state.share?.url) URL.revokeObjectURL(state.share.url);
+  state.share = null;
+}
+function leaveShare() {
+  dropShare();
+  state.view = 'detail';
+  void render({focus: false}).then(() => {
+    screen.scrollTop = state.detailScroll ?? 0;
+    screen.querySelector('[data-action="share"]')?.focus({preventScroll: true});
+  });
+  return true;
+}
+function shareStatus(text) {
+  if (!state.share) return;
+  state.share.status = text;
+  const el = screen.querySelector('.mr-share-note');
+  if (el) el.textContent = text;
+}
+function downloadCard(c) {
+  const link = Object.assign(document.createElement('a'), {href: c.url, download: c.fileName});
+  document.body.appendChild(link); link.click(); link.remove();
+}
+// 이미지 저장: APK -> Documents/POWDERLINE (Filesystem); browsers / PWA -> a normal download.
+async function saveCard() {
+  const c = state.share;
+  if (!c?.blob || c.busy) return;
+  const fs = nativePlugin('Filesystem');
+  try {
+    if (fs) {
+      c.busy = true;
+      await fs.requestPermissions?.().catch(() => null); // Android 9 and older ask for storage; newer versions need none
+      await fs.writeFile({path: `POWDERLINE/${c.fileName}`, data: await blobBase64(c.blob), directory: 'DOCUMENTS', recursive: true});
+      shareStatus(`문서/POWDERLINE 폴더에 저장했습니다. (${c.fileName})`);
+    } else {
+      downloadCard(c);
+      shareStatus('이미지를 다운로드했습니다.');
+    }
+  } catch (error) {
+    console.warn('MY RIDE card save failed:', error?.message || error?.name || 'unknown');
+    shareStatus('이미지를 저장하지 못했습니다.');
+  } finally { c.busy = false; }
+}
+// 공유: APK -> system share sheet with the PNG (Share + a cache copy); browsers -> Web Share with the file when
+// supported, else the image is downloaded instead.
+async function sendCard() {
+  const c = state.share;
+  if (!c?.blob || c.busy) return;
+  const share = nativePlugin('Share'), fs = nativePlugin('Filesystem');
+  const title = 'POWDERLINE MY RIDING';
+  try {
+    if (share && fs) {
+      c.busy = true;
+      const written = await fs.writeFile({path: c.fileName, data: await blobBase64(c.blob), directory: 'CACHE'});
+      await share.share({title, dialogTitle: '공유 카드 보내기', files: [written.uri]});
+      return;
+    }
+    const file = new File([c.blob], c.fileName, {type: 'image/png'});
+    if (navigator.canShare?.({files: [file]})) {
+      await navigator.share({files: [file], title});
+      return;
+    }
+    downloadCard(c);
+    shareStatus('이 브라우저는 이미지 공유를 지원하지 않아 이미지를 다운로드했습니다.');
+  } catch (error) {
+    if (error?.name === 'AbortError' || /cancel/i.test(error?.message || '')) return; // the user closed the share sheet
+    console.warn('MY RIDE card share failed:', error?.message || error?.name || 'unknown');
+    shareStatus('공유하지 못했습니다.');
+  } finally { c.busy = false; }
+}
+
+// A folded card: title, a short count, 상세보기 / 접기 (toggled in place, no re-render, so the map is not moved).
+function fold(key, title, meta, body) {
+  const open = state.folds[key];
+  return `<section class="mr-card mr-pad mr-stack-sm mr-fold" data-fold="${key}">
+    <div class="mr-row"><div class="mr-h2"><h3 class="mr-h2-text">${esc(title)}</h3>${meta ? `<span class="mr-mono">${esc(meta)}</span>` : ''}</div>
+      <button type="button" class="mr-fold-btn" data-action="fold" data-fold-key="${key}" aria-expanded="${open}" aria-controls="mrFold-${key}">${open ? '접기' : '상세보기'}${icon(open ? 'expand_less' : 'expand_more')}</button></div>
+    <div class="mr-fold-body mr-stack" id="mrFold-${key}"${open ? '' : ' hidden'}>${body}</div>
+  </section>`;
+}
+function toggleFold(button) {
+  const key = button.dataset.foldKey, open = !state.folds[key];
+  state.folds[key] = open;
+  screen.querySelector(`#mrFold-${key}`).hidden = !open;
+  button.setAttribute('aria-expanded', String(open));
+  button.innerHTML = `${open ? '접기' : '상세보기'}${icon(open ? 'expand_less' : 'expand_more')}`;
+}
+
+// Readout + elevation / speed charts of one chart context (the whole ride, or one run in the modal).
+function chartsBlock(c, s, range) {
+  return `<div class="mr-charts" data-charts>
+    <div class="mr-readout" data-readout aria-live="polite">시각 · 고도 · 속도</div>
+    <div class="mr-chart-grid">
+      <div class="mr-chart-row"><div class="mr-row"><b>고도</b><span class="mr-mono mr-accent">${range ? `${V.whole(range.min)}m – ${V.whole(range.max)}m` : '—'}</span></div>${chart(c.series, 'elevation', c.x0, c.x1, c.timeline, c.activity, {fill: true})}</div>
+      <div class="mr-chart-row"><div class="mr-row"><b>속도</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${V.kmh(s.maxSpeedMps)} km/h` : '—'}</span></div>${chart(c.series, 'speed', c.x0, c.x1, c.timeline, c.activity)}</div>
+    </div></div>`;
+}
+
+// Shared map, location and chart area for the full GPS route and a selected RUN.
+function gpsArea(activity, {slot, chartContext, summary, range, place}) {
+  return `<div class="mr-gps-area">
+    <div class="mr-map-slot" data-map-slot="${slot}">${routeSvg(activity, {w: 400, h: 220})}</div>
+    <div class="mr-gps-location"><span>${esc(place || '위치 미확인')}${range ? ` · PEAK ${V.whole(range.max)}m → BASE ${V.whole(range.min)}m` : ''}</span>
+      <button type="button" class="mr-dialog-close" data-action="map-fit" aria-label="경로 전체 보기" title="경로 전체 보기">${icon('fit_screen')}</button></div>
+    ${chartContext ? chartsBlock(chartContext, summary, range) : ''}
+  </div>`;
+}
+
+function gpsModal(activity, resort, range) {
+  return `<div class="mr-modal mr-gps-overlay" data-backdrop data-modal="gps" role="presentation">
+    <section class="mr-dialog mr-gps-dialog" role="dialog" aria-modal="true" aria-labelledby="mrGpsTitle">
+      <header class="mr-dialog-head"><h2 id="mrGpsTitle" tabindex="-1">GPS 경로</h2></header>
+      ${legend(activity)}
+      ${gpsArea(activity, {slot: 'ride', chartContext: state.chart, summary: activity.summary || {}, range, place: resort?.name})}
+    </section></div>`;
+}
+
+// One RUN as its own small activity (only its points, one RUN segment) for the modal's charts.
+function runSlice(a, r) {
+  const {trackIndex, start, end} = r.range, track = a.tracks[trackIndex];
+  const points = track.points.slice(start, end + 1);
+  const breaks = track.breaks.filter(b => b.afterPointIndex >= start && b.afterPointIndex < end).map(b => ({...b, afterPointIndex: b.afterPointIndex - start}));
+  return {...a, id: `${a.id}#run${r.index}`, tracks: [{...track, points, breaks}],
+    segments: [{type: 'RUN', trackIndex: 0, startPoint: 0, endPoint: points.length - 1, method: 'descent_merge_v4', liftId: null}]};
 }
 
 // 4:05 / 1:02:30 (no leading zero hour) so a duration fits a small tile.
@@ -343,12 +658,16 @@ const compactDuration = ms => {
 // One RUN in a POWDERLINE-style modal: the shared 3D map shows only this run; back / Esc / 닫기 / backdrop close it.
 function runModal(r) {
   const tile = (label, value, cls = '') => `<div><span>${label}</span><b class="${cls}">${value}</b></div>`;
-  return `<div class="mr-modal" data-backdrop role="presentation">
-    <section class="mr-dialog" role="dialog" aria-modal="true" aria-labelledby="mrRunTitle">
-      <header class="mr-dialog-head"><h2 id="mrRunTitle" tabindex="-1"><span class="mr-run-no">R${r.index}</span>${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} 출발` : `활주 ${r.index}`}</h2>
-        <span class="mr-dialog-actions"><button type="button" class="mr-dialog-close" data-action="map-fit" aria-label="구간 전체 보기" title="구간 전체 보기">${icon('fit_screen')}</button>
-        <button type="button" class="mr-dialog-close" data-action="close-run" aria-label="닫기">${icon('close')}</button></span></header>
-      <div class="mr-map-slot mr-map-slot-run" data-map-slot="run"><div class="mr-route-empty">${icon('map')}<span>3D 지도를 표시할 수 없습니다</span></div></div>
+  const slice = runSlice(state.mapActivity, r);
+  const d = derived(slice);
+  const xs = d.series.map(p => p.x);
+  state.runChart = d.series.length ? {series: d.series, x0: Math.min(...xs), x1: Math.max(...xs), timeline: d.timeline, activity: slice, root: '.mr-run-dialog'} : null;
+  const z = slice.tracks[0].points.map(q => q.elevationM).filter(v => v != null && Number.isFinite(v));
+  return `<div class="mr-modal mr-gps-overlay" data-backdrop data-modal="run" role="presentation">
+    <section class="mr-dialog mr-gps-dialog mr-run-dialog" role="dialog" aria-modal="true" aria-labelledby="mrRunTitle">
+      <header class="mr-dialog-head"><h2 id="mrRunTitle" tabindex="-1"><span class="mr-run-no">R${r.index}</span>${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} 출발` : `활주 ${r.index}`}</h2></header>
+      ${gpsArea(slice, {slot: 'run', chartContext: state.runChart, summary: {maxSpeedMps: r.maxSpeedMps},
+        range: z.length ? {min: Math.min(...z), max: Math.max(...z)} : null, place: V.resortOf(state.mapActivity)?.name})}
       <div class="mr-key-stats mr-run-stats">
         ${tile('거리', val(V.km(r.distanceM), 'km'), 'mr-accent')}
         ${tile('소요 시간', esc(compactDuration(r.durationMs)))}
@@ -365,7 +684,14 @@ async function render({focus = true} = {}) {
   let html;
   try {
     if (state.view === 'import') html = importView();
-    else if (state.view === 'detail') {
+    else if (state.view === 'share') {
+      if (!state.share) { state.view = 'detail'; return render({focus}); }
+      html = shareView();
+    } else if (state.view === 'edit') {
+      const activity = state.edit && ((await loadActivities()).find(a => a.id === state.edit.activityId) || await getRideActivity(state.edit.activityId));
+      if (!activity) { dropEdit(); state.view = 'list'; return render({focus}); }
+      html = editView(activity);
+    } else if (state.view === 'detail') {
       const activity = (await loadActivities()).find(a => a.id === state.detailId) || await getRideActivity(state.detailId);
       if (!activity) { state.view = 'list'; return render({focus}); }
       html = detailView(activity);
@@ -382,46 +708,135 @@ async function render({focus = true} = {}) {
   }
   if (screen.hidden) return;
   const searching = document.activeElement?.dataset?.input === 'query';
+  const previousScroll = screen.scrollTop;
   screen.innerHTML = html;
   screen.dataset.view = state.view;
   placeMap();
   if (searching) { const q = screen.querySelector('[data-input="query"]'); q?.focus(); q?.setSelectionRange(q.value.length, q.value.length); }
   else if (state.runModal != null) screen.querySelector('#mrRunTitle')?.focus({preventScroll: true});
+  else if (state.gpsModal) screen.querySelector('#mrGpsTitle')?.focus({preventScroll: true});
+  else if (focus && state.view === 'edit') { screen.scrollTop = 0; screen.querySelector(state.edit?.focus === 'memo' ? '#mrEditMemo' : '#mrEditTitle')?.focus({preventScroll: false}); }
   else if (focus) { screen.scrollTop = 0; screen.querySelector('#mrTitle')?.focus({preventScroll: true}); }
+  if (!focus && (state.view === 'detail' || state.view === 'edit')) screen.scrollTop = previousScroll;
   void refreshEntry();
 }
 
-// The one shared 3D map goes into the run modal when it is open, else into the ride detail; on other screens it stays
-// detached (kept for the next ride, no new map load) until MY RIDE closes.
+// Create the shared 3D map only when a GPS or RUN modal is opened.
 function placeMap() {
   if (state.view !== 'detail' || !state.mapActivity) return;
   const runSlot = screen.querySelector('[data-map-slot="run"]');
   const run = runSlot && state.runModal != null ? derived(state.mapActivity).runs[state.runModal] : null;
   if (run) RideMap.show(runSlot, state.mapActivity, {range: run.range});
-  else RideMap.show(screen.querySelector('[data-map-slot="ride"]'), state.mapActivity);
+  else if (state.gpsModal && RideMap.show(screen.querySelector('[data-map-slot="ride"]'), state.mapActivity)) {
+    const activity = state.mapActivity;
+    void loadEstimatedLifts(activity).then(extras => {
+      RideMap.setExtras(activity.id, extras);
+      if (state.gpsModal && state.runModal == null && state.lastCursor?.c === state.chart && state.mapActivity?.id === activity.id)
+        showAt(state.lastCursor.t, {c: state.chart});
+    });
+  }
 }
 
-// Synced chart cursor: the pointer's x on either chart -> one recorded time -> both cursors + the readout.
+// Synced selection: a time (from either chart, or a tapped map line) -> both chart cursors, the readout with that
+// moment's activity segment (type, start - end, duration, recorded or estimated) and, for a recorded fix, the map dot.
+const hm = t => new Date(t).toTimeString().slice(0, 8);
+function showAt(t, {exact = false, c = activeChart()} = {}) {
+  if (!c || !Number.isFinite(t)) return;
+  state.lastCursor = {t, c};
+  const entry = V.timelineAt(c.timeline, t);
+  const hit = V.sampleAt(c.series, t);
+  const measured = Boolean(entry?.measured && hit?.sample && !hit.gap);
+  const x = measured && !exact ? hit.sample.x : t;
+  const at = Math.min(1, Math.max(0, (x - c.x0) / Math.max(c.x1 - c.x0, 1)));
+  const root = screen.querySelector(c.root) || screen;
+  root.querySelectorAll('.mr-chart-box .mr-cursor').forEach(cursor => {
+    cursor.hidden = false; cursor.style.left = `${(at * 100).toFixed(2)}%`;
+    cursor.style.borderLeftColor = V.SEGMENT_STYLE[entry?.type || 'UNKNOWN'].color;
+  });
+  const out = root.querySelector('[data-readout]');
+  if (out && entry) {
+    const style = V.SEGMENT_STYLE[entry.type];
+    const inferred = !measured;
+    const kind = inferred ? '<em class="mr-kind is-est">추정 위치·값</em>' : '<em class="mr-kind">실제 기록</em>';
+    const z = inferred ? V.displayValueAt(c.series, 'elevation', t, {interpolate: true}) : hit.sample.elevation;
+    const speed = inferred ? V.displayValueAt(c.series, 'speed', t, {interpolate: true}) : hit.sample.speed;
+    const values = `<span>${esc(hm(t))}</span><span>고도 <b>${z == null ? '—' : `${esc(V.whole(z))} m`}</b></span><span>속도 <b>${speed == null ? '—' : `${esc(V.kmh(speed))} km/h`}</b></span>`;
+    out.innerHTML = `<b class="mr-seg"><i style="background:${style.color}"></i>${esc(style.label)}</b>${kind}
+      <span class="mr-seg-time">${esc(hm(entry.t0))}–${esc(hm(entry.t1))} · ${esc(V.formatDuration(entry.t1 - entry.t0))}</span>${values}`;
+  }
+  // Cursor movement never changes map camera. Inferred positions exist only in this display path.
+  const fixes = derived(c.activity).fixes;
+  let position = null;
+  if (measured) {
+    let lo = 0, hi = fixes.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (fixes[mid].t <= x) lo = mid; else hi = mid; }
+    const f = Math.abs(fixes[lo].t - x) <= Math.abs(fixes[hi].t - x) ? fixes[lo] : fixes[hi];
+    if (f && Math.abs(f.t - x) <= 120000) position = [f.lng, f.lat];
+  } else if (entry) {
+    const part = entry.estimated && derived(c.activity).extras?.find(e => e.t0 === entry.t0 && e.t1 === entry.t1);
+    if (part?.coords?.length > 1) {
+      const coords = part.coords, lengths = [0];
+      for (let i = 1; i < coords.length; i++) lengths.push(lengths[i - 1] + V.meters({lng: coords[i - 1][0], lat: coords[i - 1][1]}, {lng: coords[i][0], lat: coords[i][1]}));
+      const target = lengths.at(-1) * Math.max(0, Math.min(1, (t - entry.t0) / Math.max(1, entry.t1 - entry.t0)));
+      let i = 1; while (i < lengths.length - 1 && lengths[i] < target) i++;
+      const f = (target - lengths[i - 1]) / Math.max(1e-9, lengths[i] - lengths[i - 1]);
+      position = coords[i - 1].map((v, axis) => v + (coords[i][axis] - v) * f).slice(0, 2);
+    } else if (!entry.estimated) {
+      const before = [...fixes].reverse().find(f => f.t <= entry.t0), after = fixes.find(f => f.t >= entry.t1);
+      if (before && after && entry.t1 > entry.t0) {
+        const f = Math.max(0, Math.min(1, (t - entry.t0) / (entry.t1 - entry.t0)));
+        position = [before.lng + (after.lng - before.lng) * f, before.lat + (after.lat - before.lat) * f];
+      }
+    }
+  }
+  if (!position) { const last = [...fixes].reverse().find(f => f.t <= t); if (last) position = [last.lng, last.lat]; }
+  RideMap.setCursor(position);
+}
+
+// the charts in the open run modal, else the ride detail's
+const activeChart = () => state.runModal != null ? state.runChart : state.gpsModal ? state.chart : null;
 function moveCursor(box, clientX) {
-  const c = state.chart;
+  const c = box.closest('.mr-run-dialog') ? state.runChart : state.chart;
   if (!c) return;
   const rect = box.getBoundingClientRect();
   const f = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(rect.width, 1)));
-  const hit = V.sampleAt(c.series, c.x0 + f * (c.x1 - c.x0));
-  if (!hit) return;
-  const at = hit.sample ? (hit.sample.x - c.x0) / Math.max(c.x1 - c.x0, 1) : f;
-  screen.querySelectorAll('.mr-chart-box .mr-cursor').forEach(cursor => { cursor.hidden = false; cursor.style.left = `${(at * 100).toFixed(2)}%`; cursor.classList.toggle('is-gap', hit.gap); });
-  const out = screen.querySelector('[data-readout]');
-  if (!out) return;
-  if (hit.gap) { out.innerHTML = `<b>${icon('signal_disconnected')}GPS 단절 · 일시정지 구간</b><span>기록된 값이 없습니다</span>`; return; }
-  const q = hit.sample;
-  out.innerHTML = `<b>${esc(new Date(q.x).toTimeString().slice(0, 8))}</b><span>고도 <b>${q.elevation == null ? '—' : `${esc(V.whole(q.elevation))} m`}</b></span><span>속도 <b>${q.speed == null ? '—' : `${esc(V.kmh(q.speed))} km/h`}</b></span>`;
+  showAt(c.x0 + f * (c.x1 - c.x0), {c});
+}
+
+// A tapped map line -> the same segment details and cursor (middle of that drawn piece's time)
+RideMap.setSelectHandler(properties => {
+  const t0 = Number(properties.t0), t1 = Number(properties.t1);
+  if (Number.isFinite(t0) && Number.isFinite(t1)) showAt((t0 + t1) / 2, {exact: properties.estimated === true || properties.estimated === 'true'});
+});
+
+// Estimated lift rides follow their registered lift line on the map: the region's lift data (the map's loader, cached)
+// and each segment's stored liftId; the line is clipped between the boarding and the get-off fixes.
+async function loadEstimatedLifts(a) {
+  const d = derived(a);
+  if (d.extras) return d.extras;
+  const rides = d.timeline.filter(e => e.estimated && e.liftId);
+  if (!rides.length) { d.extras = []; return d.extras; }
+  let features = [];
+  try { features = (await loadLiftReference(a)).liftGeojson?.features || []; } catch { /* no lift data now: nothing drawn */ }
+  const byId = new Map(features.map(feature => [String(feature.properties?.id), feature]));
+  d.extras = rides.map(e => {
+    const geometry = byId.get(e.liftId)?.geometry;
+    const coordinates = geometry?.type === 'LineString' ? geometry.coordinates
+      : geometry?.type === 'MultiLineString' ? geometry.coordinates.reduce((x, y) => y.length > x.length ? y : x, []) : null;
+    const points = a.tracks[e.trackIndex].points;
+    const coords = coordinates && V.clipLiftLine(coordinates, points[e.startPoint], points[e.endPoint]);
+    return coords && coords.length > 1 ? {type: 'LIFT', coords, t0: e.t0, t1: e.t1, estimated: true} : null;
+  }).filter(Boolean);
+  return d.extras;
 }
 
 function openRun(index) {
   const run = state.mapActivity && derived(state.mapActivity).runs[index];
   if (!run || state.view !== 'detail') return;
   screen.querySelector('.mr-modal')?.remove();
+  state.detailScroll = screen.scrollTop;
+  state.beforeRunCamera = RideMap.camera();
+  state.beforeRunCursor = state.lastCursor?.c === state.chart ? state.lastCursor.t : null;
   state.runModal = index;
   screen.insertAdjacentHTML('beforeend', runModal(run));
   placeMap();
@@ -432,9 +847,38 @@ function closeRun() {
   if (state.runModal == null) return false;
   const index = state.runModal;
   state.runModal = null;
+  state.runChart = null;
+  RideMap.setCursor(null);
+  RideMap.park();
   screen.querySelector('.mr-modal')?.remove();
-  placeMap(); // the same map goes back to the ride detail with the whole route
+  RideMap.restoreCamera(state.beforeRunCamera);
+  state.beforeRunCamera = null;
+  if (state.gpsModal && state.beforeRunCursor != null) showAt(state.beforeRunCursor, {c: state.chart});
+  state.beforeRunCursor = null;
+  screen.scrollTop = state.detailScroll;
   screen.querySelector(`[data-run="${index}"]`)?.focus({preventScroll: true});
+  return true;
+}
+
+function openGps() {
+  if (state.view !== 'detail' || !state.mapActivity || state.gpsModal) return;
+  state.detailScroll = screen.scrollTop;
+  state.gpsModal = true;
+  const activity = state.mapActivity;
+  screen.insertAdjacentHTML('beforeend', gpsModal(activity, V.resortOf(activity), V.elevationRange(activity)));
+  placeMap();
+  if (state.lastCursor?.c === state.chart) showAt(state.lastCursor.t, {c: state.chart});
+  screen.querySelector('#mrGpsTitle')?.focus({preventScroll: true});
+}
+
+function closeGps() {
+  if (!state.gpsModal) return false;
+  state.gpsModal = false;
+  RideMap.setCursor(null);
+  RideMap.park();
+  screen.querySelector('.mr-modal[data-modal="gps"]')?.remove();
+  screen.scrollTop = state.detailScroll;
+  screen.querySelector('[data-action="open-gps"]')?.focus({preventScroll: true});
   return true;
 }
 
@@ -464,21 +908,68 @@ function close() {
   if (!screen || screen.hidden) return;
   screen.hidden = true;
   RideMap.destroy(); // frees the one MY RIDE map (WebGL context) with the screen
-  state.runModal = null; state.mapActivity = null; state.chart = null;
+  state.runModal = null; state.gpsModal = false; state.mapActivity = null; state.chart = null;
   screen.replaceChildren();
   state.pending = null;
+  state.deleteConfirm = false; state.deleting = false; state.deleteError = null;
+  dropEdit();
+  dropShare();
+  revokePhotoUrls(); state.activities = null; // Blob URLs are rebuilt on the next open
   document.body.classList.remove('my-ride-open');
   state.returnFocus?.focus?.({preventScroll: true});
   void refreshEntry();
 }
 
-function go(view, extra = {}) { Object.assign(state, {runModal: null}, extra, {view}); void render(); }
+function go(view, extra = {}) { Object.assign(state, {runModal: null, gpsModal: false}, extra, {view}); void render(); }
+
+async function openDeleteConfirm() {
+  if (state.view !== 'detail' || state.deleteConfirm) return;
+  const activity = await getRideActivity(state.detailId);
+  if (!activity || !canEditRideActivity(activity, currentUserId()) || state.view !== 'detail' || state.detailId !== activity.id) return;
+  state.deleteConfirm = true; state.deleteError = null;
+  await render({focus: false});
+  screen.querySelector('[data-action="delete-cancel"]')?.focus({preventScroll: true});
+}
+
+function closeDeleteConfirm() {
+  if (!state.deleteConfirm || state.deleting) return false;
+  state.deleteConfirm = false; state.deleteError = null;
+  void render({focus: false}).then(() => screen.querySelector('[data-action="delete"]')?.focus({preventScroll: true}));
+  return true;
+}
+
+async function confirmDelete() {
+  if (!state.deleteConfirm || state.deleting || state.view !== 'detail') return;
+  const id = state.detailId;
+  state.deleting = true; state.deleteError = null;
+  await render({focus: false});
+  try {
+    const activity = await getRideActivity(id);
+    if (!activity || !canEditRideActivity(activity, currentUserId())) throw new Error('삭제할 수 없는 기록입니다.');
+    await deleteRideActivity(id); // activity, GPS tracks, analysis and edit Blobs share one IndexedDB transaction
+    state.activities = null; state.edits.delete(id);
+    for (const key of derivedCache.keys()) if (key.startsWith(`${id}:`)) derivedCache.delete(key);
+    revokePhotoUrls();
+    RideMap.destroy(); state.mapActivity = null; state.chart = null;
+    state.deleteConfirm = false; state.deleting = false; state.detailId = null;
+    go('list');
+  } catch (error) {
+    console.warn('MY RIDE delete failed:', error?.name || 'unknown');
+    state.deleting = false; state.deleteError = '기록을 삭제하지 못했습니다. 다시 시도해 주세요.';
+    await render({focus: false});
+    screen.querySelector('[data-action="delete-cancel"]')?.focus({preventScroll: true});
+  }
+}
 
 // Back (POWDERLINE phone / browser back through app.js, Esc, import "취소"): import/detail -> list -> close.
 function handleBack() {
   if (!screen || screen.hidden) return false;
   if (state.importing) return true; // never leave while the record is being written
+  if (state.deleteConfirm) { closeDeleteConfirm(); return true; }
   if (closeRun()) return true; // run modal -> ride detail
+  if (closeGps()) return true; // GPS modal -> ride detail
+  if (state.view === 'edit') return leaveEdit(); // edit -> ride detail (asks first when unsaved)
+  if (state.view === 'share') return leaveShare(); // share card -> ride detail
   if (state.view === 'list') close();
   else go('list', {pending: null});
   return true;
@@ -541,7 +1032,7 @@ function messageFor(error) {
 let searchTimer = 0;
 function bind() {
   screen.addEventListener('click', event => {
-    if (event.target.matches?.('.mr-modal[data-backdrop]')) { closeRun(); return; }
+    if (event.target.matches?.('.mr-modal[data-backdrop]')) { if (event.target.dataset.modal === 'delete') closeDeleteConfirm(); else if (!closeRun()) closeGps(); return; }
     const el = event.target.closest('[data-action]');
     if (!el || el.disabled) return;
     const {action, id} = el.dataset;
@@ -550,11 +1041,25 @@ function bind() {
     else if (action === 'open-import') go('import', {pending: null});
     else if (action === 'open-detail') go('detail', {detailId: id, pending: null});
     else if (action === 'open-run') openRun(Number(el.dataset.run));
-    else if (action === 'close-run') closeRun();
+    else if (action === 'open-gps') openGps();
     else if (action === 'map-fit') RideMap.fit({animate: true});
+    else if (action === 'fold') toggleFold(el);
     else if (action === 'all') { state.filters = ALL_FILTERS(); void render({focus: false}); }
     else if (action === 'sort') { state.filters.order = state.filters.order === 'desc' ? 'asc' : 'desc'; void render({focus: false}); }
     else if (action === 'save-import') void saveImport();
+    else if (action === 'edit') openEdit(el.dataset.focusField);
+    else if (action === 'share') void openShare();
+    else if (action === 'delete') void openDeleteConfirm();
+    else if (action === 'delete-cancel') closeDeleteConfirm();
+    else if (action === 'delete-confirm') void confirmDelete();
+    else if (action === 'card-save') void saveCard();
+    else if (action === 'card-share') void sendCard();
+    else if (action === 'save-edit') void saveEdit();
+    else if (action === 'photo-remove' && state.edit) {
+      if (state.edit.photoUrl) URL.revokeObjectURL(state.edit.photoUrl);
+      Object.assign(state.edit, {photo: null, photoUrl: null, dirty: true, error: null});
+      void render({focus: false});
+    }
   });
   screen.addEventListener('input', event => {
     const input = event.target;
@@ -562,10 +1067,17 @@ function bind() {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => { state.filters.query = input.value; void render({focus: false}); }, 200);
     } else if (input.dataset.input === 'title' && state.pending) state.pending.title = input.value;
+    else if (state.edit && (input.dataset.input === 'edit-title' || input.dataset.input === 'edit-memo')) {
+      state.edit[input.dataset.input === 'edit-title' ? 'title' : 'memo'] = input.value;
+      state.edit.dirty = true;
+      const count = screen.querySelector('[data-memo-count]');
+      if (count && input.dataset.input === 'edit-memo') count.textContent = `${input.value.length}/${RIDE_EDIT_LIMITS.memo}`;
+    }
   });
   screen.addEventListener('change', event => {
     const input = event.target;
     if (input.dataset.input === 'year') { state.filters.year = input.value; void render({focus: false}); return; }
+    if (input.dataset.input === 'edit-photo') { const photo = input.files?.[0]; input.value = ''; void choosePhoto(photo); return; }
     if (input.dataset.input !== 'file') return;
     const file = input.files?.[0];
     input.value = '';

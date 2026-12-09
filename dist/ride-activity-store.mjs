@@ -1,8 +1,11 @@
 export const RIDE_ACTIVITY_SCHEMA_VERSION = 1;
 
 const DATABASE_NAME = 'powderline.rideActivity';
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2; // 2: + activityEdits (title / memo / one photo per activity; the activity record is untouched)
 const STORE_NAME = 'activities';
+const EDIT_STORE = 'activityEdits';
+export const RIDE_ACTIVITY_EDIT_SCHEMA_VERSION = 1;
+export const RIDE_EDIT_LIMITS = Object.freeze({title: 80, memo: 2000, photoBytes: 500 * 1024, photoLongSide: 1920});
 const FORMATS = new Set(['RIDE_ON', 'FIT', 'TCX', 'GPX']);
 const SEGMENT_TYPES = new Set(['LIFT', 'RUN', 'STOP', 'ASCENT', 'UNKNOWN']);
 
@@ -84,7 +87,8 @@ export function normalizeRideActivity(input) {
       startPoint: indexOrNull(segment.startPoint, 'segment.startPoint'),
       endPoint: indexOrNull(segment.endPoint, 'segment.endPoint'),
       confidence: numberOrNull(segment.confidence, 'segment.confidence', {min: 0, max: 1}),
-      method: optionalText(segment.method)
+      method: optionalText(segment.method),
+      liftId: optionalText(segment.liftId) // which registered lift a LIFT segment rode (recorded or estimated); null otherwise
     };
   });
   const pointCount = tracks.reduce((sum, track) => sum + track.points.length, 0);
@@ -127,10 +131,13 @@ export function openRideActivityDatabase(indexedDb = globalThis.indexedDB) {
     const request = indexedDb.open(DATABASE_NAME, DATABASE_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
-      if (db.objectStoreNames.contains(STORE_NAME)) return;
-      const store = db.createObjectStore(STORE_NAME, {keyPath: 'id'});
-      store.createIndex('sourceFingerprint', 'source.fingerprint', {unique: true});
-      store.createIndex('startedAt', 'startedAt');
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        const store = db.createObjectStore(STORE_NAME, {keyPath: 'id'});
+        store.createIndex('sourceFingerprint', 'source.fingerprint', {unique: true});
+        store.createIndex('startedAt', 'startedAt');
+      }
+      // v1 -> v2 only adds the edit store: existing activities are not read or rewritten by the upgrade
+      if (!db.objectStoreNames.contains(EDIT_STORE)) db.createObjectStore(EDIT_STORE, {keyPath: 'activityId'});
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -188,8 +195,16 @@ export function listRideActivities(indexedDb = globalThis.indexedDB) {
     activities.sort((a, b) => (b.startedAt ?? b.importedAt).localeCompare(a.startedAt ?? a.importedAt)));
 }
 
-export function deleteRideActivity(id, indexedDb = globalThis.indexedDB) {
-  return runTransaction(indexedDb, 'readwrite', store => store.delete(id));
+// Deleting an activity also deletes its edit record (title / memo / photo Blobs) in the same transaction.
+export async function deleteRideActivity(id, indexedDb = globalThis.indexedDB) {
+  const db = await openRideActivityDatabase(indexedDb);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_NAME, EDIT_STORE], 'readwrite');
+    tx.objectStore(STORE_NAME).delete(id);
+    tx.objectStore(EDIT_STORE).delete(id);
+    tx.oncomplete = () => { db.close(); resolve(undefined); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('IndexedDB transaction aborted')); };
+  });
 }
 
 export async function saveRideActivityAnalysis(id, {segments, summary}, indexedDb = globalThis.indexedDB) {
@@ -208,5 +223,88 @@ export async function saveRideActivityAnalysis(id, {segments, summary}, indexedD
     };
     tx.oncomplete = () => { db.close(); resolve(updated); };
     tx.onabort = () => { db.close(); reject(tx.error || new Error(`RideActivity ${id} was not found or analysis could not be saved`)); };
+  });
+}
+
+// ---- activity edits (title / memo / one photo), local only ----
+// Account rule: an activity with an ownerId is editable (and its edits readable) only by that signed-in user. An activity
+// without ownerId (imported files, older records) stays unowned: its edit record also has ownerId null, so editing never
+// assigns it to whoever is signed in. Account separation of those records is a separate task.
+export function canEditRideActivity(activity, userId) {
+  if (!activity) return false;
+  return activity.ownerId == null || activity.ownerId === '' || (Boolean(userId) && activity.ownerId === userId);
+}
+const ownerKey = activity => (activity?.ownerId ? activity.ownerId : null);
+export function rideEditVisible(activity, edit, userId) {
+  return Boolean(edit && activity && edit.activityId === activity.id && (edit.ownerId ?? null) === ownerKey(activity) && canEditRideActivity(activity, userId));
+}
+const isBlob = value => typeof Blob !== 'undefined' && value instanceof Blob;
+function normalizePhoto(photo) {
+  if (photo == null) return null;
+  if (!isBlob(photo.blob) || !isBlob(photo.thumb)) throw new TypeError('photo.blob and photo.thumb must be Blobs');
+  if (photo.blob.size > RIDE_EDIT_LIMITS.photoBytes) throw new TypeError('photo is larger than 500 KB');
+  const width = numberOrNull(photo.width, 'photo.width', {min: 1, max: RIDE_EDIT_LIMITS.photoLongSide});
+  const height = numberOrNull(photo.height, 'photo.height', {min: 1, max: RIDE_EDIT_LIMITS.photoLongSide});
+  return {blob: photo.blob, thumb: photo.thumb, type: optionalText(photo.type) || photo.blob.type || 'image/jpeg', width, height, bytes: photo.blob.size};
+}
+const clip = (value, max) => { const text = typeof value === 'string' ? value.trim() : ''; return text ? text.slice(0, max) : null; };
+export function normalizeRideActivityEdit(activity, input) {
+  return {
+    schemaVersion: RIDE_ACTIVITY_EDIT_SCHEMA_VERSION,
+    activityId: requiredText(activity?.id, 'activity.id'),
+    ownerId: ownerKey(activity),
+    title: clip(input?.title, RIDE_EDIT_LIMITS.title),
+    memo: clip(typeof input?.memo === 'string' ? input.memo.replace(/\r\n?/g, '\n') : null, RIDE_EDIT_LIMITS.memo),
+    photo: normalizePhoto(input?.photo),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+async function editTransaction(indexedDb, mode, operation) {
+  const db = await openRideActivityDatabase(indexedDb);
+  return new Promise((resolve, reject) => {
+    let result;
+    const tx = db.transaction([STORE_NAME, EDIT_STORE], mode);
+    try { operation(tx.objectStore(STORE_NAME), tx.objectStore(EDIT_STORE), value => { result = value; }, error => { tx.abort(); reject(error); }); }
+    catch (error) { tx.abort(); db.close(); reject(error); return; }
+    tx.oncomplete = () => { db.close(); resolve(result); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('IndexedDB transaction aborted')); };
+  });
+}
+
+// Edit of one activity, or null (none / another account's / an ownerless edit on an owned record).
+export function getRideActivityEdit(activityId, {userId = null} = {}, indexedDb = globalThis.indexedDB) {
+  return editTransaction(indexedDb, 'readonly', (activities, edits, done) => {
+    const a = activities.get(activityId), e = edits.get(activityId);
+    e.onsuccess = () => done(rideEditVisible(a.result, e.result, userId) ? e.result : null);
+  });
+}
+
+// All edits the current user may see, keyed by activity id.
+export function listRideActivityEdits({userId = null} = {}, indexedDb = globalThis.indexedDB) {
+  return editTransaction(indexedDb, 'readonly', (activities, edits, done) => {
+    const all = activities.getAll(), list = edits.getAll();
+    list.onsuccess = () => {
+      const byId = new Map((all.result || []).map(a => [a.id, a]));
+      done(new Map((list.result || []).filter(e => rideEditVisible(byId.get(e.activityId), e, userId)).map(e => [e.activityId, e])));
+    };
+  });
+}
+
+// Saves (or, when title, memo and photo are all empty, removes) the edit of one activity. The activity record itself is
+// only read, in the same transaction, for its existence and owner.
+export function saveRideActivityEdit(activityId, input, {userId = null} = {}, indexedDb = globalThis.indexedDB) {
+  return editTransaction(indexedDb, 'readwrite', (activities, edits, done, fail) => {
+    const request = activities.get(activityId);
+    request.onsuccess = () => {
+      const activity = request.result;
+      if (!activity) { fail(new Error('RideActivity not found')); return; }
+      if (!canEditRideActivity(activity, userId)) { fail(Object.assign(new Error('This record belongs to another account'), {name: 'NotAllowedError'})); return; }
+      let edit;
+      try { edit = normalizeRideActivityEdit(activity, input); } catch (error) { fail(error); return; }
+      if (!edit.title && !edit.memo && !edit.photo) { edits.delete(activityId); done(null); return; }
+      edits.put(edit);
+      done(edit);
+    };
   });
 }

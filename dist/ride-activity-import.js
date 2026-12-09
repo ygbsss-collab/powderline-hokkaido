@@ -21503,8 +21503,11 @@
   // dist/ride-activity-store.mjs
   var RIDE_ACTIVITY_SCHEMA_VERSION = 1;
   var DATABASE_NAME = "powderline.rideActivity";
-  var DATABASE_VERSION = 1;
+  var DATABASE_VERSION = 2;
   var STORE_NAME = "activities";
+  var EDIT_STORE = "activityEdits";
+  var RIDE_ACTIVITY_EDIT_SCHEMA_VERSION = 1;
+  var RIDE_EDIT_LIMITS = Object.freeze({ title: 80, memo: 2e3, photoBytes: 500 * 1024, photoLongSide: 1920 });
   var FORMATS = /* @__PURE__ */ new Set(["RIDE_ON", "FIT", "TCX", "GPX"]);
   var SEGMENT_TYPES = /* @__PURE__ */ new Set(["LIFT", "RUN", "STOP", "ASCENT", "UNKNOWN"]);
   function requiredText(value, field) {
@@ -21579,7 +21582,9 @@
         startPoint: indexOrNull(segment.startPoint, "segment.startPoint"),
         endPoint: indexOrNull(segment.endPoint, "segment.endPoint"),
         confidence: numberOrNull(segment.confidence, "segment.confidence", { min: 0, max: 1 }),
-        method: optionalText(segment.method)
+        method: optionalText(segment.method),
+        liftId: optionalText(segment.liftId)
+        // which registered lift a LIFT segment rode (recorded or estimated); null otherwise
       };
     });
     const pointCount2 = tracks.reduce((sum, track) => sum + track.points.length, 0);
@@ -21619,10 +21624,12 @@
       const request = indexedDb.open(DATABASE_NAME, DATABASE_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
-        if (db.objectStoreNames.contains(STORE_NAME)) return;
-        const store = db.createObjectStore(STORE_NAME, { keyPath: "id" });
-        store.createIndex("sourceFingerprint", "source.fingerprint", { unique: true });
-        store.createIndex("startedAt", "startedAt");
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          const store = db.createObjectStore(STORE_NAME, { keyPath: "id" });
+          store.createIndex("sourceFingerprint", "source.fingerprint", { unique: true });
+          store.createIndex("startedAt", "startedAt");
+        }
+        if (!db.objectStoreNames.contains(EDIT_STORE)) db.createObjectStore(EDIT_STORE, { keyPath: "activityId" });
       };
       request.onsuccess = () => {
         const db = request.result;
@@ -21681,6 +21688,22 @@
   function listRideActivities(indexedDb = globalThis.indexedDB) {
     return runTransaction(indexedDb, "readonly", (store) => store.getAll()).then((activities) => activities.sort((a, b) => (b.startedAt ?? b.importedAt).localeCompare(a.startedAt ?? a.importedAt)));
   }
+  async function deleteRideActivity(id, indexedDb = globalThis.indexedDB) {
+    const db = await openRideActivityDatabase(indexedDb);
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_NAME, EDIT_STORE], "readwrite");
+      tx.objectStore(STORE_NAME).delete(id);
+      tx.objectStore(EDIT_STORE).delete(id);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(void 0);
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error || new Error("IndexedDB transaction aborted"));
+      };
+    });
+  }
   async function saveRideActivityAnalysis(id, { segments, summary }, indexedDb = globalThis.indexedDB) {
     const db = await openRideActivityDatabase(indexedDb);
     return new Promise((resolve, reject) => {
@@ -21708,6 +21731,105 @@
       tx.onabort = () => {
         db.close();
         reject(tx.error || new Error(`RideActivity ${id} was not found or analysis could not be saved`));
+      };
+    });
+  }
+  function canEditRideActivity(activity, userId) {
+    if (!activity) return false;
+    return activity.ownerId == null || activity.ownerId === "" || Boolean(userId) && activity.ownerId === userId;
+  }
+  var ownerKey = (activity) => activity?.ownerId ? activity.ownerId : null;
+  function rideEditVisible(activity, edit, userId) {
+    return Boolean(edit && activity && edit.activityId === activity.id && (edit.ownerId ?? null) === ownerKey(activity) && canEditRideActivity(activity, userId));
+  }
+  var isBlob = (value) => typeof Blob !== "undefined" && value instanceof Blob;
+  function normalizePhoto(photo) {
+    if (photo == null) return null;
+    if (!isBlob(photo.blob) || !isBlob(photo.thumb)) throw new TypeError("photo.blob and photo.thumb must be Blobs");
+    if (photo.blob.size > RIDE_EDIT_LIMITS.photoBytes) throw new TypeError("photo is larger than 500 KB");
+    const width = numberOrNull(photo.width, "photo.width", { min: 1, max: RIDE_EDIT_LIMITS.photoLongSide });
+    const height = numberOrNull(photo.height, "photo.height", { min: 1, max: RIDE_EDIT_LIMITS.photoLongSide });
+    return { blob: photo.blob, thumb: photo.thumb, type: optionalText(photo.type) || photo.blob.type || "image/jpeg", width, height, bytes: photo.blob.size };
+  }
+  var clip = (value, max) => {
+    const text = typeof value === "string" ? value.trim() : "";
+    return text ? text.slice(0, max) : null;
+  };
+  function normalizeRideActivityEdit(activity, input) {
+    return {
+      schemaVersion: RIDE_ACTIVITY_EDIT_SCHEMA_VERSION,
+      activityId: requiredText(activity?.id, "activity.id"),
+      ownerId: ownerKey(activity),
+      title: clip(input?.title, RIDE_EDIT_LIMITS.title),
+      memo: clip(typeof input?.memo === "string" ? input.memo.replace(/\r\n?/g, "\n") : null, RIDE_EDIT_LIMITS.memo),
+      photo: normalizePhoto(input?.photo),
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  async function editTransaction(indexedDb, mode, operation) {
+    const db = await openRideActivityDatabase(indexedDb);
+    return new Promise((resolve, reject) => {
+      let result;
+      const tx = db.transaction([STORE_NAME, EDIT_STORE], mode);
+      try {
+        operation(tx.objectStore(STORE_NAME), tx.objectStore(EDIT_STORE), (value) => {
+          result = value;
+        }, (error) => {
+          tx.abort();
+          reject(error);
+        });
+      } catch (error) {
+        tx.abort();
+        db.close();
+        reject(error);
+        return;
+      }
+      tx.oncomplete = () => {
+        db.close();
+        resolve(result);
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error || new Error("IndexedDB transaction aborted"));
+      };
+    });
+  }
+  function listRideActivityEdits({ userId = null } = {}, indexedDb = globalThis.indexedDB) {
+    return editTransaction(indexedDb, "readonly", (activities, edits, done) => {
+      const all = activities.getAll(), list = edits.getAll();
+      list.onsuccess = () => {
+        const byId = new Map((all.result || []).map((a) => [a.id, a]));
+        done(new Map((list.result || []).filter((e) => rideEditVisible(byId.get(e.activityId), e, userId)).map((e) => [e.activityId, e])));
+      };
+    });
+  }
+  function saveRideActivityEdit(activityId, input, { userId = null } = {}, indexedDb = globalThis.indexedDB) {
+    return editTransaction(indexedDb, "readwrite", (activities, edits, done, fail) => {
+      const request = activities.get(activityId);
+      request.onsuccess = () => {
+        const activity = request.result;
+        if (!activity) {
+          fail(new Error("RideActivity not found"));
+          return;
+        }
+        if (!canEditRideActivity(activity, userId)) {
+          fail(Object.assign(new Error("This record belongs to another account"), { name: "NotAllowedError" }));
+          return;
+        }
+        let edit;
+        try {
+          edit = normalizeRideActivityEdit(activity, input);
+        } catch (error) {
+          fail(error);
+          return;
+        }
+        if (!edit.title && !edit.memo && !edit.photo) {
+          edits.delete(activityId);
+          done(null);
+          return;
+        }
+        edits.put(edit);
+        done(edit);
       };
     });
   }
@@ -21909,53 +22031,71 @@
     }
   }
 
-  // dist/ride-on-activity.mjs
-  var finiteOrNull = (value) => value == null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value);
-  var nonnegativeOrNull = (value) => {
-    const number = finiteOrNull(value);
-    return number !== null && number >= 0 ? number : null;
-  };
-  function convertRideOnRecording(recording, { name, finishedAt = (/* @__PURE__ */ new Date()).toISOString() } = {}) {
-    if (!recording?.id || !Array.isArray(recording.points) || !recording.points.length) return null;
-    const points = recording.points.map((point, index) => ({
-      sourceIndex: index,
-      sourceSegmentIndex: Number.isInteger(point.sourceSegmentIndex) && point.sourceSegmentIndex >= 0 ? point.sourceSegmentIndex : 0,
-      lat: point.lat,
-      lng: point.lng,
-      time: point.time ?? null,
-      elevationM: finiteOrNull(point.elevation ?? point.altitude),
-      accuracyM: nonnegativeOrNull(point.accuracy),
-      speedMps: nonnegativeOrNull(point.speed),
-      heartRateBpm: null,
-      distanceM: null
-    }));
-    const breaks = [];
-    for (let index = 1; index < points.length; index++) {
-      if (points[index].sourceSegmentIndex !== points[index - 1].sourceSegmentIndex) {
-        breaks.push({ afterPointIndex: index - 1, kind: "RECORDING_PAUSE", time: points[index].time });
-      }
+  // src/ride-activity-photo.mjs
+  var THUMB_LONG_SIDE = 320;
+  var QUALITIES = [0.85, 0.72, 0.6, 0.5];
+  var RidePhotoError = class extends Error {
+    constructor(code, message) {
+      super(message);
+      this.name = "RidePhotoError";
+      this.code = code;
     }
-    return normalizeRideActivity({
-      schemaVersion: RIDE_ACTIVITY_SCHEMA_VERSION,
-      id: recording.id,
-      ownerId: recording.ownerId ?? null,
-      name: name || `RIDE ON ${recording.startedAt || points[0].time || ""}`.trim(),
-      source: { format: "RIDE_ON", fingerprint: rideOnFingerprint(recording.id), fileName: null },
-      startedAt: recording.startedAt ?? points[0].time,
-      endedAt: finishedAt,
-      regionId: recording.region ?? null,
-      linkedRouteId: recording.id,
-      tracks: [{ sourceTrackIndex: 0, points, breaks }],
-      segments: []
-    });
+  };
+  async function decode(file) {
+    if (!file || !/^image\//.test(file.type || "")) throw new RidePhotoError("NOT_IMAGE", "\uC0AC\uC9C4 \uD30C\uC77C(JPG, PNG, WebP)\uB9CC \uCD94\uAC00\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.");
+    try {
+      return await createImageBitmap(file, { imageOrientation: "from-image" });
+    } catch {
+      throw new RidePhotoError("DECODE", "\uC774 \uC0AC\uC9C4 \uD615\uC2DD\uC740 \uAE30\uAE30\uC5D0\uC11C \uC5F4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. JPG \uB610\uB294 PNG\uB85C \uB2E4\uC2DC \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.");
+    }
   }
-  async function saveRideOnRecording(recording, details = {}, indexedDb = globalThis.indexedDB) {
-    const activity = convertRideOnRecording(recording, details);
-    return activity ? saveRideActivity(activity, indexedDb) : { status: "empty", activity: null };
+  function canvasOf(w, h) {
+    if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(w, h);
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+  async function encode(bitmap, w, h, quality) {
+    const canvas = canvasOf(w, h);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#0F1418";
+    ctx.fillRect(0, 0, w, h);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    if (canvas.convertToBlob) return canvas.convertToBlob({ type: "image/jpeg", quality });
+    return new Promise((resolve, reject) => canvas.toBlob((b) => b ? resolve(b) : reject(new RidePhotoError("ENCODE", "\uC0AC\uC9C4\uC744 \uC555\uCD95\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.")), "image/jpeg", quality));
+  }
+  var fit = (w, h, longSide) => {
+    const k = Math.min(1, longSide / Math.max(w, h));
+    return [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))];
+  };
+  async function compressRidePhoto(file, { maxBytes = RIDE_EDIT_LIMITS.photoBytes, longSide = RIDE_EDIT_LIMITS.photoLongSide } = {}) {
+    const bitmap = await decode(file);
+    try {
+      let [w, h] = fit(bitmap.width, bitmap.height, longSide);
+      let blob = null;
+      for (let step = 0; step < 8 && !blob; step++) {
+        for (const q of QUALITIES) {
+          const out = await encode(bitmap, w, h, q);
+          if (out.size <= maxBytes) {
+            blob = out;
+            break;
+          }
+        }
+        if (!blob) [w, h] = [Math.max(1, Math.round(w * 0.82)), Math.max(1, Math.round(h * 0.82))];
+      }
+      if (!blob) throw new RidePhotoError("TOO_LARGE", "\uC0AC\uC9C4\uC744 500KB \uC774\uD558\uB85C \uC904\uC774\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
+      const [tw, th] = fit(bitmap.width, bitmap.height, THUMB_LONG_SIDE);
+      const thumb = await encode(bitmap, tw, th, 0.76);
+      return { blob, thumb, type: "image/jpeg", width: w, height: h, bytes: blob.size, sourceBytes: file.size };
+    } finally {
+      bitmap.close?.();
+    }
   }
 
   // dist/ride-activity-analysis.mjs
-  var RIDE_ANALYSIS_VERSION = 4;
+  var RIDE_ANALYSIS_VERSION = 5;
   var RAD = Math.PI / 180;
   var EARTH_M = 6371e3;
   var MAX_GAP_MS = 12e4;
@@ -21988,9 +22128,40 @@
           maxLng: Math.max(a.lng, b.lng)
         });
       }
-      if (segments.length) lifts.push({ id: String(feature.properties?.id || lifts.length), segments });
+      if (!segments.length) continue;
+      const longest = lines.reduce((best, line) => line.length > (best?.length || 0) ? line : best, null);
+      const end = (coordinate) => ({ lng: coordinate[0], lat: coordinate[1], z: Number.isFinite(coordinate[2]) ? coordinate[2] : null });
+      const lengthM = segments.reduce((sum, segment) => sum + meters(segment.a, segment.b), 0);
+      lifts.push({
+        id: String(feature.properties?.id || lifts.length),
+        name: feature.properties?.name || null,
+        segments,
+        ends: [end(longest[0]), end(longest.at(-1))],
+        lengthM
+      });
     }
     return lifts;
+  }
+  var REGION_BOX_MARGIN_DEG = 5e-3;
+  var REGION_CENTER_RADIUS_M = 4e4;
+  function matchRegions(points, catalog = []) {
+    const valid = points.filter((point) => Number.isFinite(point?.lat) && Number.isFinite(point?.lng));
+    if (!valid.length || !catalog?.length) return [];
+    const stride = Math.max(1, Math.ceil(valid.length / 2e3));
+    const sample = valid.filter((_, index) => index % stride === 0);
+    const scored = [];
+    for (const region of catalog) {
+      let count = 0;
+      if (Array.isArray(region.bbox) && region.bbox.length === 4) {
+        const [w, so, e, n] = region.bbox.map(Number);
+        for (const q of sample) if (q.lng >= w - REGION_BOX_MARGIN_DEG && q.lng <= e + REGION_BOX_MARGIN_DEG && q.lat >= so - REGION_BOX_MARGIN_DEG && q.lat <= n + REGION_BOX_MARGIN_DEG) count++;
+      } else if (Array.isArray(region.center)) {
+        const center = { lng: Number(region.center[0]), lat: Number(region.center[1]) };
+        for (const q of sample) if (meters(q, center) <= REGION_CENTER_RADIUS_M) count++;
+      }
+      if (count) scored.push({ region, count });
+    }
+    return scored.sort((a, b) => b.count - a.count).map((entry) => ({ ...entry.region, share: entry.count / sample.length }));
   }
   function distanceToLineSegment(point, segment) {
     const cos = Math.cos(point.lat * RAD);
@@ -22571,12 +22742,103 @@
     }
     return out;
   }
+  var STATION_RADIUS_M = 60;
+  var GAP_LIFT_CORRIDOR_M = 80;
+  var BOARDING_WINDOW_MS = 5 * 6e4;
+  var GAP_LIFT_MIN_SPEED_MPS = 0.8;
+  var GAP_LIFT_MAX_SPEED_MPS = 12;
+  var GAP_LIFT_BOARDING_MS = 3 * 6e4;
+  function inferGapLifts(points, edges, badElevation, liftLines) {
+    if (!liftLines.length) return [];
+    const time = (index) => points[index]?.time ? Date.parse(points[index].time) : null;
+    const z = (index) => badElevation.has(index) ? null : finite(points[index].elevationM);
+    const ranges = [];
+    const taken = (index) => ranges.some((range) => index >= range.start && index < range.end);
+    for (const [g, edge] of edges.entries()) {
+      if (edge.interruption !== "GPS_GAP" || taken(g)) continue;
+      const a = points[g], b = points[g + 1];
+      let best = null;
+      for (const lift of liftLines) {
+        if (distanceToLift(a, lift) > GAP_LIFT_CORRIDOR_M || distanceToLift(b, lift) > GAP_LIFT_CORRIDOR_M) continue;
+        const [e0, e1] = lift.ends;
+        const known = e0.z !== null && e1.z !== null && Math.abs(e0.z - e1.z) >= 10;
+        const bottom = known ? e0.z < e1.z ? e0 : e1 : meters(a, e0) <= meters(a, e1) ? e0 : e1;
+        const top = bottom === e0 ? e1 : e0;
+        const za = z(g), zb = z(g + 1);
+        if (!(za !== null && zb !== null && zb - za >= 15 || meters(b, bottom) - meters(a, bottom) >= 50)) continue;
+        let start = -1;
+        for (let k = g; k >= 0; k--) {
+          if (k < g && (edges[k].invalid || time(g) - time(k) > BOARDING_WINDOW_MS)) break;
+          if (distanceToLift(points[k], lift) > GAP_LIFT_CORRIDOR_M || za !== null && z(k) !== null && z(k) > za + 10) break;
+          if (meters(points[k], bottom) <= STATION_RADIUS_M) {
+            start = k;
+            break;
+          }
+        }
+        if (start < 0) continue;
+        let end = -1, low = za ?? -Infinity;
+        for (let k = g + 1; k < points.length; k++) {
+          if (k > g + 1 && edges[k - 1].interruption === "PAUSE") break;
+          if (distanceToLift(points[k], lift) > GAP_LIFT_CORRIDOR_M) break;
+          const zk = z(k);
+          if (zk !== null && zk < low - 10) break;
+          if (zk !== null) low = Math.max(low, zk);
+          if (meters(points[k], top) <= STATION_RADIUS_M) {
+            end = k;
+            break;
+          }
+        }
+        if (end < 0) continue;
+        const zs = z(start), ze = z(end);
+        const liftRise = known ? top.z - bottom.z : null;
+        if (zs === null || ze === null || ze - zs < Math.max(15, liftRise ? liftRise * 0.5 : 0)) continue;
+        const elapsedMs = time(end) - time(start);
+        if (!(elapsedMs >= lift.lengthM / GAP_LIFT_MAX_SPEED_MPS * 1e3 && elapsedMs <= lift.lengthM / GAP_LIFT_MIN_SPEED_MPS * 1e3 + GAP_LIFT_BOARDING_MS)) continue;
+        const fit3 = meters(points[start], bottom) + meters(points[end], top);
+        if (!best || fit3 < best.fit) best = {
+          start,
+          end,
+          liftId: lift.id,
+          liftName: lift.name,
+          fit: fit3,
+          evidence: {
+            liftId: lift.id,
+            liftName: lift.name,
+            bottomStationM: Math.round(meters(points[start], bottom)),
+            topStationM: Math.round(meters(points[end], top)),
+            elevationChangeM: Math.round(ze - zs),
+            liftRiseM: liftRise === null ? null : Math.round(liftRise),
+            liftLengthM: Math.round(lift.lengthM),
+            durationS: Math.round(elapsedMs / 1e3),
+            gapsS: edges.slice(start, end).filter((e) => e.interruption === "GPS_GAP").map((e) => Math.round(e.durationMs / 1e3)),
+            reason: "no GPS fixes on the lift: last fix at its bottom station, first fix at its top station, climb and time fit the lift"
+          }
+        };
+      }
+      if (best) ranges.push(best);
+    }
+    return ranges.sort((x, y) => x.start - y.start);
+  }
   function classifyTrack(track, liftLines, totals) {
     const context = trackAnalysis(track, liftLines, totals);
     const { edges, features } = context;
     const edgeFeature = (index) => features[index]?.label ? features[index] : features[index + 1];
+    const gapLifts = inferGapLifts(track.points, edges, context.badElevation, liftLines);
     let groups = [];
     for (const [index, edge] of edges.entries()) {
+      const inferred = gapLifts.find((range) => range.start <= index && index < range.end);
+      if (inferred) {
+        if (index === inferred.start) groups.push({
+          final: "LIFT",
+          estimated: true,
+          start: inferred.start,
+          end: inferred.end,
+          liftId: inferred.liftId,
+          method: "lift_gap_stations_v5",
+          evidence: inferred.evidence
+        });
+        continue;
+      }
       const feature = edge.invalid ? null : edgeFeature(index);
       const raw = feature?.label || "UNKNOWN";
       const liftId = raw === "LIFT" ? feature.liftId : null;
@@ -22587,7 +22849,7 @@
     for (const type of ["LIFT", "ASCENT", "RUN"]) groups = mergePass(groups, type, context);
     return { groups: settleFiller(groups, context), context };
   }
-  function analyzeRideActivity(activity, { liftGeojson = null, liftReferenceStatus = liftGeojson ? "available" : "unavailable" } = {}) {
+  function analyzeRideActivity(activity, { liftGeojson = null, liftReferenceStatus = liftGeojson ? "available" : "unavailable", liftReference = null } = {}) {
     const liftLines = prepareLiftLines(liftGeojson);
     const totals = emptyTotals();
     const segments = [];
@@ -22609,6 +22871,7 @@
           durationMs,
           distanceM,
           interruption: group.interruption || null,
+          estimated: Boolean(group.estimated),
           stoppedMs: ["RUN", "ASCENT"].includes(group.final) ? context.stopped(group.start, group.end) : 0,
           maxSpeedMps: stats2?.maxSpeedMps ?? null,
           descentM: stats2?.descentM ?? null
@@ -22618,7 +22881,7 @@
           trackIndex,
           startPoint: group.start,
           endPoint: group.end,
-          confidence: group.interruption ? 0.1 : { LIFT: 0.85, RUN: 0.8, ASCENT: 0.7, STOP: 0.7, UNKNOWN: 0.1 }[group.final],
+          confidence: group.interruption ? 0.1 : group.estimated ? 0.6 : { LIFT: 0.85, RUN: 0.8, ASCENT: 0.7, STOP: 0.7, UNKNOWN: 0.1 }[group.final],
           method: group.method,
           liftId: group.liftId || null,
           evidence: group.evidence
@@ -22639,6 +22902,8 @@
     const summary = {
       analysisVersion: RIDE_ANALYSIS_VERSION,
       liftReferenceStatus,
+      liftReference,
+      // which map regions / data sources the lifts came from
       // Whole recording (every valid point, including time that is not riding: walking, unknown movement, transport).
       totalDistanceM: totals.hasDistance ? totals.totalDistanceM : null,
       totalAscentM: totals.hasElevationChange ? totals.ascentM : null,
@@ -22658,7 +22923,11 @@
       ascentM: totals.hasElevationChange ? totals.ascentM : null,
       rideCount: timed(runGroups.length),
       liftCount: timed(of("LIFT").length),
+      // recorded = GPS fixes along the lift; estimated = across a GPS gap from station evidence (no fixes on the lift)
+      liftCountRecorded: timed(of("LIFT").filter((group) => !group.estimated).length),
+      liftCountEstimated: timed(of("LIFT").filter((group) => group.estimated).length),
       liftDurationMs: timed(sum(of("LIFT"))),
+      liftEstimatedDurationMs: timed(sum(of("LIFT").filter((group) => group.estimated))),
       // Hike-up: total time, of which moving and resting.
       ascentDurationMs: timed(sum(ascentGroups)),
       ascentMovingMs: timed(sum(ascentGroups) - sum(ascentGroups, "stoppedMs")),
@@ -22670,74 +22939,57 @@
     };
     return { segments, summary };
   }
-  var REGION_CENTERS = {
-    asahidake: [142.854, 43.663],
-    rusutsu: [140.88, 42.74],
-    furano: [142.355, 43.325],
-    niseko: [140.69, 42.86],
-    kamui: [142.19, 43.7],
-    kiroro: [140.99, 43.07]
-  };
   var liftCache = /* @__PURE__ */ new Map();
-  function relevantRegion(activity) {
-    const points = activity.tracks.flatMap((track) => track.points);
-    if (!points.length) return null;
-    const midpoint = points[Math.floor(points.length / 2)];
-    let nearest = null;
-    for (const [region, [lng, lat]] of Object.entries(REGION_CENTERS)) {
-      const distance = meters(midpoint, { lng, lat });
-      if (!nearest || distance < nearest.distance) nearest = { region, distance };
+  var mapEngine = () => globalThis.PowderlineMapEngine || null;
+  async function loadLiftReference(activity, { catalog = mapEngine()?.regions?.() || [], loadSkiData = mapEngine()?.skiData } = {}) {
+    const matched = matchRegions(activity.tracks.flatMap((track) => track.points), catalog).slice(0, 3);
+    if (!matched.length) return { liftGeojson: null, liftReferenceStatus: "outside_known_regions", liftReference: null };
+    if (typeof loadSkiData !== "function") return { liftGeojson: null, liftReferenceStatus: "unavailable", liftReference: null };
+    const features = [], used = [];
+    for (const region of matched) {
+      const key = `${region.id}:${region.skiDataVersion || ""}`;
+      if (!liftCache.has(key)) liftCache.set(key, Promise.resolve(loadSkiData(region.id)).then((result) => {
+        if (!result?.geojson) throw new Error("no ski data");
+        return result;
+      }).catch((error) => {
+        liftCache.delete(key);
+        throw error;
+      }));
+      try {
+        const { geojson, source } = await liftCache.get(key);
+        const lifts = (geojson.features || []).filter((feature) => feature.properties?.powderlineType === "lift");
+        features.push(...lifts);
+        used.push({ id: region.id, label: region.label, source, liftCount: lifts.length });
+      } catch {
+      }
     }
-    return nearest?.distance <= 4e4 ? nearest.region : null;
+    if (!used.length) return { liftGeojson: null, liftReferenceStatus: "unavailable", liftReference: { regions: matched.map((r) => ({ id: r.id, label: r.label })) } };
+    return { liftGeojson: { type: "FeatureCollection", features }, liftReferenceStatus: "available", liftReference: { regions: used } };
   }
-  async function loadLiftReference(activity, fetchFn = globalThis.fetch) {
-    const region = relevantRegion(activity);
-    if (!region) return { liftGeojson: null, liftReferenceStatus: "outside_known_regions" };
-    if (!liftCache.has(region)) liftCache.set(region, (async () => {
-      const response = await fetchFn(new URL(`./data/ski/${region}.geojson`, globalThis.document?.baseURI || "http://localhost/"));
-      if (!response.ok) throw new Error(`Lift reference unavailable: ${response.status}`);
-      return response.json();
-    })().catch((error) => {
-      liftCache.delete(region);
-      throw error;
-    }));
-    try {
-      return { liftGeojson: await liftCache.get(region), liftReferenceStatus: "available" };
-    } catch {
-      return { liftGeojson: null, liftReferenceStatus: "unavailable" };
-    }
-  }
-  async function analyzeAndSaveRideActivity(id, { indexedDb = globalThis.indexedDB, fetchFn = globalThis.fetch } = {}) {
+  async function analyzeAndSaveRideActivity(id, { indexedDb = globalThis.indexedDB, ...source } = {}) {
     const activity = await getRideActivity(id, indexedDb);
     if (!activity) throw new Error(`RideActivity ${id} was not found`);
-    const reference = await loadLiftReference(activity, fetchFn);
+    const reference = await loadLiftReference(activity, source);
     const result = analyzeRideActivity(activity, reference);
     return saveRideActivityAnalysis(id, result, indexedDb);
   }
 
   // dist/ride-activity-view.mjs
   var SEGMENT_STYLE = Object.freeze({
-    RUN: { label: "\uD65C\uC8FC", color: "#38BDF8", dash: null },
-    LIFT: { label: "\uB9AC\uD504\uD2B8", color: "#F59E0B", dash: "6 4" },
-    ASCENT: { label: "\uD558\uC774\uD06C\uC5C5", color: "#10B981", dash: "2 3" },
-    STOP: { label: "\uC815\uC9C0", color: "#87929A", dash: null },
-    UNKNOWN: { label: "\uBBF8\uBD84\uB958", color: "#A78BFA", dash: "1 4" },
+    RUN: { label: "\uD65C\uAC15", color: "#38BDF8", dash: null },
+    LIFT: { label: "\uB9AC\uD504\uD2B8", color: "#F59E0B", dash: null },
+    ASCENT: { label: "\uD558\uC774\uD06C\uC5C5", color: "#10B981", dash: null },
+    STOP: { label: "\uD734\uC2DD", color: "#A78BFA", dash: null },
+    UNKNOWN: { label: "\uBBF8\uD655\uC778", color: "#94A3B8", dash: null },
     // not segment types: time the recording was paused / had no GPS fix (analysis v2), shown in the time ratio only
-    PAUSE: { label: "\uC77C\uC2DC\uC815\uC9C0", color: "#475569", dash: null },
-    GPS_GAP: { label: "GPS \uB2E8\uC808", color: "#F87171", dash: null }
+    PAUSE: { label: "\uC77C\uC2DC\uC815\uC9C0", color: "#94A3B8", dash: null },
+    // shown as 기록 공백 (time without stored GPS fixes: rest, waiting, recording off ...), neutral grey, not an error red
+    GPS_GAP: { label: "\uAE30\uB85D \uACF5\uBC31", color: "#94A3B8", dash: null }
+    // unanalysed time without GPS = 미확인 grey everywhere
   });
   var SEGMENT_ORDER = ["RUN", "LIFT", "ASCENT", "STOP", "UNKNOWN"];
   var TIME_ORDER = [...SEGMENT_ORDER, "PAUSE", "GPS_GAP"];
   var isGap = (segment) => typeof segment.method === "string" && segment.method.startsWith("gps_gap");
-  var AREAS = [
-    { id: "kiroro", name: "\uD0A4\uB85C\uB85C", lng: 140.99, lat: 43.07 },
-    { id: "niseko", name: "\uB2C8\uC138\uCF54", lng: 140.69, lat: 42.86 },
-    { id: "rusutsu", name: "\uB8E8\uC2A4\uCE20", lng: 140.88, lat: 42.74 },
-    { id: "furano", name: "\uD6C4\uB77C\uB178", lng: 142.355, lat: 43.325 },
-    { id: "kamui", name: "\uCE74\uBB34\uC774 \uC2A4\uD0A4 \uB9C1\uD06C\uC2A4", lng: 142.19, lat: 43.7 },
-    { id: "asahidake", name: "\uC544\uC0AC\uD788\uB2E4\uCF00", lng: 142.854, lat: 43.663 }
-  ];
-  var AREA_RADIUS_M = 4e4;
   var SOURCE_LABEL = { RIDE_ON: "RIDE ON", FIT: "\uC678\uBD80 GPS \xB7 FIT", TCX: "\uC678\uBD80 GPS \xB7 TCX", GPX: "\uC678\uBD80 GPS \xB7 GPX" };
   function meters2(a, b) {
     const rad = Math.PI / 180, dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
@@ -22749,16 +23001,9 @@
   var sourceLabel = (activity) => SOURCE_LABEL[activity.source?.format] || activity.source?.format || "";
   var isExternal = (activity) => activity.source?.format !== "RIDE_ON";
   var hasTime = (activity) => activity.analysisState === "READY";
-  function resortOf(activity) {
-    const points = allPoints(activity);
-    if (!points.length) return null;
-    const mid = points[Math.floor(points.length / 2)];
-    let best = null;
-    for (const area of AREAS) {
-      const d = meters2(mid, area);
-      if (d <= AREA_RADIUS_M && (!best || d < best.d)) best = { area, d };
-    }
-    return best ? { id: best.area.id, name: best.area.name } : null;
+  function resortOf(activity, catalog = globalThis.PowderlineMapEngine?.regions?.() || []) {
+    const best = matchRegions(allPoints(activity), catalog)[0];
+    return best ? { id: best.id, name: best.label } : null;
   }
   var pad = (n) => String(n).padStart(2, "0");
   var DAYS = ["\uC77C", "\uC6D4", "\uD654", "\uC218", "\uBAA9", "\uAE08", "\uD1A0"];
@@ -22826,6 +23071,10 @@
       for (const s of segs) for (let e = s.startPoint; e < s.endPoint && e < typeAt.length; e++) typeAt[e] = s.type;
       const cuts = new Set(track.breaks.map((b) => b.afterPointIndex));
       for (const s of segs) if (isGap(s)) for (let e = s.startPoint; e < s.endPoint; e++) cuts.add(e);
+      for (let e = 0; e + 1 < track.points.length; e++) {
+        const t0 = Date.parse(track.points[e].time), t1 = Date.parse(track.points[e + 1].time);
+        if (t1 - t0 > 12e4) cuts.add(e);
+      }
       let cur = null;
       for (let e = 0; e < typeAt.length; e++) {
         if (cuts.has(e)) {
@@ -22871,10 +23120,112 @@
         south = Math.min(south, lat);
         north = Math.max(north, lat);
       }
-      lines.push({ type: part.type, coords: lngLat });
+      lines.push({ type: part.type, coords: lngLat, t0: Date.parse(points[part.start]?.time) || null, t1: Date.parse(points[part.end]?.time) || null });
+    }
+    if (!range && hasTime(activity)) {
+      const connected = /* @__PURE__ */ new Set();
+      const inferredLifts = new Set(activityTimeline(activity).filter((e) => e.estimated).map((e) => `${e.t0}/${e.t1}`));
+      const connector = (a, b) => {
+        if (!a || !b || ![a.lng, a.lat, b.lng, b.lat].every(Number.isFinite)) return;
+        const t0 = Date.parse(a.time), t1 = Date.parse(b.time);
+        if (!Number.isFinite(t0) || !Number.isFinite(t1) || t1 <= t0) return;
+        const key = `${t0}/${t1}`;
+        if (connected.has(key) || inferredLifts.has(key)) return;
+        connected.add(key);
+        const coords = [[a.lng, a.lat], [b.lng, b.lat]];
+        lines.push({ type: "UNKNOWN", coords, t0, t1, estimated: true });
+        for (const [lng, lat] of coords) {
+          west = Math.min(west, lng);
+          east = Math.max(east, lng);
+          south = Math.min(south, lat);
+          north = Math.max(north, lat);
+        }
+      };
+      for (const gap of activityTimeline(activity)) {
+        if (!gap.gap || gap.estimated || gap.trackIndex == null) continue;
+        const points = activity.tracks[gap.trackIndex]?.points;
+        connector(points?.[gap.startPoint], points?.[gap.endPoint]);
+      }
+      activity.tracks.forEach((track, index) => {
+        const cuts = new Set((track.breaks || []).map((b) => b.afterPointIndex));
+        for (let i = 0; i < track.points.length - 1; i++) {
+          const a = track.points[i], b = track.points[i + 1];
+          if (cuts.has(i) || Date.parse(b.time) - Date.parse(a.time) > 12e4) connector(a, b);
+        }
+        const next = activity.tracks[index + 1]?.points?.[0];
+        if (next) connector(track.points.at(-1), next);
+      });
     }
     if (!lines.length) return null;
-    return { lines, start: lines[0].coords[0], end: lines.at(-1).coords.at(-1), bounds: [[west, south], [east, north]] };
+    const first = range ? lines[0]?.coords[0] : activity.tracks.find((track) => track.points.length)?.points[0];
+    const last = range ? lines.at(-1)?.coords.at(-1) : [...activity.tracks].reverse().find((track) => track.points.length)?.points.at(-1);
+    return {
+      lines,
+      start: Array.isArray(first) ? first : [first.lng, first.lat],
+      end: Array.isArray(last) ? last : [last.lng, last.lat],
+      bounds: [[west, south], [east, north]]
+    };
+  }
+  function activityTimeline(activity) {
+    const out = [];
+    activity.segments.forEach((segment, index) => {
+      const points = activity.tracks[segment.trackIndex]?.points;
+      const t0 = Date.parse(points?.[segment.startPoint]?.time), t1 = Date.parse(points?.[segment.endPoint]?.time);
+      if (!Number.isFinite(t0) || !Number.isFinite(t1) || t1 < t0) return;
+      const method = segment.method || "";
+      const estimated = method.startsWith("lift_gap");
+      const gap = method.startsWith("gps_gap") || method.startsWith("recording_pause");
+      out.push({
+        index,
+        type: SEGMENT_STYLE[segment.type] ? segment.type : "UNKNOWN",
+        t0,
+        t1,
+        trackIndex: segment.trackIndex,
+        startPoint: segment.startPoint,
+        endPoint: segment.endPoint,
+        liftId: segment.liftId || null,
+        estimated,
+        gap,
+        measured: !estimated && !gap,
+        pause: method.startsWith("recording_pause")
+      });
+    });
+    out.sort((a, b) => a.t0 - b.t0);
+    for (let i = out.length - 1; i > 0; i--) if (out[i].t0 > out[i - 1].t1) {
+      out.splice(i, 0, { index: -1, type: "UNKNOWN", t0: out[i - 1].t1, t1: out[i].t0, estimated: false, gap: true, measured: false, pause: false });
+    }
+    return out;
+  }
+  function timelineAt(timeline, t) {
+    let lo = 0, hi = timeline.length - 1;
+    while (lo <= hi) {
+      const mid = lo + hi >> 1;
+      if (timeline[mid].t1 < t) lo = mid + 1;
+      else if (timeline[mid].t0 > t) hi = mid - 1;
+      else return timeline[mid];
+    }
+    return null;
+  }
+  function clipLiftLine(coordinates, from, to) {
+    if (!Array.isArray(coordinates) || coordinates.length < 2) return null;
+    const kx = Math.cos((from.lat + to.lat) / 2 * Math.PI / 180);
+    const along = [0];
+    for (let i = 1; i < coordinates.length; i++) along.push(along[i - 1] + Math.hypot((coordinates[i][0] - coordinates[i - 1][0]) * kx, coordinates[i][1] - coordinates[i - 1][1]));
+    const project = (q) => {
+      let best = { d: Infinity, s: 0, at: coordinates[0] };
+      for (let i = 1; i < coordinates.length; i++) {
+        const a = coordinates[i - 1], b = coordinates[i], vx = (b[0] - a[0]) * kx, vy = b[1] - a[1];
+        const t = Math.max(0, Math.min(1, ((q.lng - a[0]) * kx * vx + (q.lat - a[1]) * vy) / (vx * vx + vy * vy || 1)));
+        const px = a[0] + (b[0] - a[0]) * t, py = a[1] + (b[1] - a[1]) * t, d = Math.hypot((q.lng - px) * kx, q.lat - py);
+        if (d < best.d) best = { d, s: along[i - 1] + t * (along[i] - along[i - 1]), at: [px, py] };
+      }
+      return best;
+    };
+    const p0 = project(from), p1 = project(to);
+    const [lo, hi] = p0.s <= p1.s ? [p0, p1] : [p1, p0];
+    const middle = coordinates.filter((_, i) => along[i] > lo.s && along[i] < hi.s).map((c) => [c[0], c[1]]);
+    const line = [lo.at, ...middle, hi.at];
+    return p0.s <= p1.s ? line : line.reverse();
   }
   function sampleAt(series, t) {
     if (!series?.length || !Number.isFinite(t)) return null;
@@ -22888,6 +23239,26 @@
     }
     if (series[hi].gapBefore) return { sample: null, gap: true };
     return { sample: t - series[lo].x <= series[hi].x - t ? series[lo] : series[hi], gap: false };
+  }
+  function displayValueAt(series, key, t, { interpolate = false } = {}) {
+    if (!Number.isFinite(t) || !series?.length) return null;
+    let before = null, after = null;
+    for (const point of series) {
+      if (point[key] == null || !Number.isFinite(point[key])) continue;
+      if (point.x <= t) before = point;
+      if (point.x >= t) {
+        after = point;
+        break;
+      }
+    }
+    if (interpolate) {
+      if (!before || !after) return null;
+      if (before.x === after.x) return before[key];
+      return before[key] + (after[key] - before[key]) * (t - before.x) / (after.x - before.x);
+    }
+    if (!before) return after?.[key] ?? null;
+    if (!after) return before[key];
+    return t - before.x <= after.x - t ? before[key] : after[key];
   }
   function routeGeometry(activity, { w = 320, h = 180, p = 14, maxPoints = 1500 } = {}) {
     const pts = allPoints(activity);
@@ -23024,17 +23395,511 @@
     }
   }
 
+  // src/ride-activity-share-card.mjs
+  var CARD_W = 1080;
+  var CARD_H = 1920;
+  var PAD = 64;
+  var FONT = "Inter, 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif";
+  var ICON = "'Material Symbols Outlined'";
+  var CYAN = "#38BDF8";
+  var INK = "#F8FAFC";
+  var MUTED = "rgba(226, 232, 240, 0.78)";
+  var LINE = "rgba(148, 163, 184, 0.28)";
+  var LOGO_URL = "./assets/powderline-logo.png";
+  var font = (size, weight = 400, style = "") => `${style ? `${style} ` : ""}${weight} ${size}px ${FONT}`;
+  async function loadFonts() {
+    if (typeof document === "undefined" || !document.fonts?.load) return;
+    const wanted2 = [font(40, 400), font(40, 600), font(40, 700), font(120, 700, "italic"), `48px ${ICON}`];
+    await Promise.all(wanted2.map((f) => document.fonts.load(f, "POWDERLINE 0123 \uAC00\uB098").catch(() => null)));
+  }
+  async function loadImage(source) {
+    try {
+      if (source instanceof Blob) return await createImageBitmap(source);
+      const response = await fetch(source);
+      if (!response.ok) return null;
+      return await createImageBitmap(await response.blob());
+    } catch {
+      return null;
+    }
+  }
+  function ellipsize(ctx, text, maxWidth) {
+    if (ctx.measureText(text).width <= maxWidth) return text;
+    let s = text;
+    while (s.length > 1 && ctx.measureText(`${s}\u2026`).width > maxWidth) s = s.slice(0, -1);
+    return `${s.trimEnd()}\u2026`;
+  }
+  function wrap(ctx, text, maxWidth, maxLines) {
+    const out = [];
+    for (const paragraph of String(text).split("\n")) {
+      let line = "";
+      for (const token of paragraph.split(/(\s+)/)) {
+        const next = line + token;
+        if (ctx.measureText(next).width <= maxWidth) {
+          line = next;
+          continue;
+        }
+        if (line.trim()) out.push(line.trim());
+        line = token.trimStart();
+        while (ctx.measureText(line).width > maxWidth) {
+          let cut = line.length;
+          while (cut > 1 && ctx.measureText(line.slice(0, cut)).width > maxWidth) cut--;
+          out.push(line.slice(0, cut));
+          line = line.slice(cut);
+        }
+      }
+      if (line.trim()) out.push(line.trim());
+    }
+    if (out.length > maxLines) {
+      let last = out[maxLines - 1];
+      out.length = maxLines;
+      while (last.length > 1 && ctx.measureText(`${last}\u2026`).width > maxWidth) last = last.slice(0, -1);
+      out[maxLines - 1] = `${last.trimEnd()}\u2026`;
+    }
+    return out;
+  }
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function icon(ctx, name, x, y, size, color) {
+    ctx.save();
+    ctx.font = `${size}px ${ICON}`;
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.fillText(name, x, y);
+    ctx.restore();
+  }
+  var n0 = (v) => v == null || !Number.isFinite(Number(v)) ? null : v;
+  function hm(ms) {
+    if (n0(ms) == null) return null;
+    const m = Math.round(ms / 6e4);
+    return m >= 60 ? [[String(Math.floor(m / 60)), "h"], [String(m % 60).padStart(2, "0"), "min"]] : [[String(m), "min"]];
+  }
+  function seeded(seedText) {
+    let h = 2166136261;
+    for (const c of String(seedText)) {
+      h ^= c.charCodeAt(0);
+      h = Math.imul(h, 16777619);
+    }
+    return () => {
+      h ^= h << 13;
+      h ^= h >>> 17;
+      h ^= h << 5;
+      return (h >>> 0) % 1e4 / 1e4;
+    };
+  }
+  function ridge(ctx, rand, base, amp, step, fill, snow) {
+    const pts = [];
+    let y = base - amp * rand();
+    for (let x = -40; x <= CARD_W + 40; x += step) {
+      y = Math.min(base, Math.max(base - amp, y + (rand() - 0.5) * amp * 0.9));
+      pts.push([x, y]);
+    }
+    ctx.beginPath();
+    ctx.moveTo(-40, CARD_H);
+    for (const [x, py] of pts) ctx.lineTo(x, py);
+    ctx.lineTo(CARD_W + 40, CARD_H);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (snow) {
+      ctx.save();
+      ctx.clip();
+      const g = ctx.createLinearGradient(0, base - amp, 0, base - amp * 0.35);
+      g.addColorStop(0, "rgba(226, 238, 250, 0.55)");
+      g.addColorStop(1, "rgba(226, 238, 250, 0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, base - amp, CARD_W, amp);
+      ctx.restore();
+    }
+  }
+  function defaultBackground(ctx, seed) {
+    const sky = ctx.createLinearGradient(0, 0, 0, CARD_H);
+    sky.addColorStop(0, "#0B1626");
+    sky.addColorStop(0.35, "#16324F");
+    sky.addColorStop(0.62, "#21486D");
+    sky.addColorStop(1, "#0A1422");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, CARD_W, CARD_H);
+    const rand = seeded(seed);
+    ridge(ctx, rand, 880, 330, 90, "#2C5277", true);
+    ridge(ctx, rand, 1e3, 260, 70, "#1E3B58", true);
+    ridge(ctx, rand, 1120, 200, 55, "#132A42", false);
+  }
+  function photoBackground(ctx, img) {
+    const k = Math.max(CARD_W / img.width, CARD_H / img.height);
+    const w = img.width * k, h = img.height * k;
+    ctx.drawImage(img, (CARD_W - w) / 2, (CARD_H - h) * 0.4, w, h);
+  }
+  function overlays(ctx) {
+    const top = ctx.createLinearGradient(0, 0, 0, 410);
+    top.addColorStop(0, "rgba(6, 14, 26, 0.68)");
+    top.addColorStop(0.65, "rgba(6, 14, 26, 0.18)");
+    top.addColorStop(1, "rgba(6, 14, 26, 0)");
+    ctx.fillStyle = top;
+    ctx.fillRect(0, 0, CARD_W, 410);
+    const bottom = ctx.createLinearGradient(0, 1160, 0, CARD_H);
+    bottom.addColorStop(0, "rgba(6, 14, 26, 0)");
+    bottom.addColorStop(0.3, "rgba(6, 14, 26, 0.65)");
+    bottom.addColorStop(0.65, "rgba(6, 14, 26, 0.86)");
+    bottom.addColorStop(1, "rgba(6, 14, 26, 0.92)");
+    ctx.fillStyle = bottom;
+    ctx.fillRect(0, 1160, CARD_W, CARD_H - 1160);
+  }
+  function footerMountains(ctx) {
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    const rand = seeded("powderline-footer");
+    ridge(ctx, rand, 1880, 110, 46, "rgba(30, 58, 86, 0.75)", true);
+    ridge(ctx, rand, 1910, 70, 34, "rgba(10, 20, 34, 0.95)", false);
+    ctx.restore();
+  }
+  function drawTrack(ctx, box, activity, bearing) {
+    const fixes = (activity.tracks || []).flatMap((track) => track.points || []).filter((p) => Number.isFinite(p?.lng) && Number.isFinite(p?.lat));
+    if (fixes.length < 2) return false;
+    const elevated = fixes.filter((p) => Number.isFinite(p.elevationM));
+    const high = elevated.length ? elevated.reduce((best, p) => p.elevationM > best.elevationM ? p : best) : null;
+    const low = elevated.length ? elevated.reduce((best, p) => p.elevationM < best.elevationM ? p : best) : null;
+    const stride = Math.max(1, Math.ceil(fixes.length / 8e3));
+    const sampled = fixes.filter((p, i) => i % stride === 0 || i === fixes.length - 1 || p === high || p === low);
+    const lat0 = sampled.reduce((s, p) => s + p.lat, 0) / sampled.length;
+    const lng0 = sampled.reduce((s, p) => s + p.lng, 0) / sampled.length;
+    const cos = Math.cos(lat0 * Math.PI / 180), b = (bearing || 0) * Math.PI / 180;
+    const local = (p) => {
+      const x = (p.lng - lng0) * 111320 * cos, y = (p.lat - lat0) * 110540;
+      return [x * Math.cos(b) - y * Math.sin(b), x * Math.sin(b) + y * Math.cos(b)];
+    };
+    const projected = sampled.map(local);
+    const xs = projected.map((p) => p[0]), ys = projected.map((p) => p[1]);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const k = Math.min(box.w / Math.max(maxX - minX, 1), box.h / Math.max(maxY - minY, 1));
+    const ox = box.x + (box.w - (maxX - minX) * k) / 2, oy = box.y + (box.h - (maxY - minY) * k) / 2;
+    const toScreen = (p) => {
+      const [x, y] = local(p);
+      return [ox + (x - minX) * k, oy + (maxY - y) * k];
+    };
+    ctx.save();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    sampled.forEach((p, i) => {
+      const [x, y] = toScreen(p);
+      if (i) ctx.lineTo(x, y);
+      else ctx.moveTo(x, y);
+    });
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.27)";
+    ctx.lineWidth = 12;
+    ctx.shadowColor = CYAN;
+    ctx.shadowBlur = 15;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = CYAN;
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+    if (high && low) {
+      const marker = (p, fill) => {
+        const [x, y] = toScreen(p);
+        ctx.beginPath();
+        ctx.arc(x, y, 5, 0, Math.PI * 2);
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#0B1626";
+        ctx.stroke();
+      };
+      marker(low, "rgba(248, 250, 252, 0.85)");
+      if (high !== low) marker(high, CYAN);
+    }
+    ctx.restore();
+    return true;
+  }
+  function profilePieces(series, timeline) {
+    const value = (t, inferred) => displayValueAt(series, "elevation", t, { interpolate: inferred });
+    return timeline.map((e) => {
+      const inferred = Boolean(e.gap || e.estimated || !e.measured);
+      const samples = inferred ? [] : series.filter((p) => p.x > e.t0 && p.x < e.t1 && Number.isFinite(p.elevation));
+      const points = [{ x: e.t0, y: value(e.t0, inferred) }, ...samples.map((p) => ({ x: p.x, y: p.elevation })), { x: e.t1, y: value(e.t1, inferred) }].filter((p) => Number.isFinite(p.y));
+      return { type: e.type, inferred, points };
+    }).filter((p) => p.points.length > 1);
+  }
+  function drawProfile(ctx, box, series, timeline) {
+    const pieces = series?.length && timeline?.length ? profilePieces(series, timeline) : [];
+    const points = pieces.flatMap((p) => p.points).sort((a, b) => a.x - b.x);
+    if (points.length < 2) return false;
+    const x0 = points[0].x, x1 = points.at(-1).x;
+    const ys = points.map((p) => p.y);
+    let y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const step = [50, 100, 200, 250, 500].find((s) => (y1 - y0) / s <= 4) || 1e3;
+    y0 = Math.floor(y0 / step) * step;
+    y1 = Math.ceil(y1 / step) * step;
+    if (y1 - y0 < step) y1 = y0 + step;
+    const plot = box;
+    const X = (x) => plot.x + (x - x0) / Math.max(x1 - x0, 1) * plot.w, Y = (y) => plot.y + plot.h - (y - y0) / (y1 - y0) * plot.h;
+    ctx.save();
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.13)";
+    ctx.lineWidth = 1;
+    for (let v = y0; v <= y1 + 0.1; v += step) {
+      const y = Y(v);
+      ctx.beginPath();
+      ctx.moveTo(plot.x, y);
+      ctx.lineTo(plot.x + plot.w, y);
+      ctx.stroke();
+    }
+    const g = ctx.createLinearGradient(0, plot.y, 0, plot.y + plot.h);
+    g.addColorStop(0, "rgba(56, 189, 248, 0.26)");
+    g.addColorStop(1, "rgba(56, 189, 248, 0.02)");
+    ctx.beginPath();
+    ctx.moveTo(X(points[0].x), plot.y + plot.h);
+    for (const q of points) ctx.lineTo(X(q.x), Y(q.y));
+    ctx.lineTo(X(points.at(-1).x), plot.y + plot.h);
+    ctx.closePath();
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    points.forEach((q, i) => i ? ctx.lineTo(X(q.x), Y(q.y)) : ctx.moveTo(X(q.x), Y(q.y)));
+    ctx.strokeStyle = CYAN;
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+    ctx.restore();
+    return true;
+  }
+  async function renderShareCard(data, canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(CARD_W, CARD_H) : Object.assign(document.createElement("canvas"), { width: CARD_W, height: CARD_H })) {
+    await loadFonts();
+    const { activity: a, resort } = data;
+    const s = a.summary || {};
+    const ctx = canvas.getContext("2d");
+    ctx.textBaseline = "alphabetic";
+    const [photo, logo] = await Promise.all([data.photo ? loadImage(data.photo) : null, loadImage(LOGO_URL)]);
+    if (photo) photoBackground(ctx, photo);
+    else defaultBackground(ctx, a.id);
+    overlays(ctx);
+    if (logo) {
+      const h = 54, w = logo.width / logo.height * h;
+      ctx.drawImage(logo, PAD, 58, w, h);
+    } else {
+      ctx.font = font(40, 700, "italic");
+      ctx.fillStyle = INK;
+      ctx.fillText("POWDERLINE", PAD, 100);
+    }
+    ctx.font = font(54, 700);
+    const titleLines = wrap(ctx, data.title, CARD_W - PAD * 2, 2);
+    ctx.fillStyle = INK;
+    ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+    ctx.shadowBlur = 12;
+    titleLines.forEach((line, i) => ctx.fillText(line, PAD, 184 + i * 62));
+    ctx.shadowBlur = 0;
+    const date = dateLabel(a, { weekday: true });
+    const dateY = 184 + (titleLines.length - 1) * 62 + 40;
+    ctx.font = font(26, 500);
+    ctx.fillStyle = INK;
+    ctx.fillText(date, PAD, dateY);
+    if (resort?.name) {
+      const pinX = PAD + ctx.measureText(date).width + 20;
+      icon(ctx, "location_on", pinX, dateY - 9, 27, CYAN);
+      ctx.font = font(26, 500);
+      ctx.fillStyle = INK;
+      ctx.fillText(ellipsize(ctx, resort.name, CARD_W - PAD - pinX - 38), pinX + 35, dateY);
+    }
+    if (data.memo?.trim()) {
+      ctx.font = font(26, 400);
+      ctx.fillStyle = MUTED;
+      wrap(ctx, data.memo.trim(), CARD_W - PAD * 2, 2).forEach((line, i) => ctx.fillText(line, PAD, dateY + 42 + i * 34));
+    }
+    const panelH = 215, footerTop = 1840;
+    const panelY = footerTop - 18 - panelH;
+    const row2Y = panelY - 16 - 92, row1Y = row2Y - 20 - 108;
+    const stat = (x, w, top, iconName, label, value, unit, opts = {}) => {
+      const iconSize = opts.small ? 32 : 38;
+      icon(ctx, iconName, x, top + (opts.small ? 46 : 52), iconSize, INK);
+      const tx = x + iconSize + 8;
+      ctx.font = font(opts.small ? 20 : 22, 400);
+      ctx.fillStyle = MUTED;
+      ctx.fillText(label, tx, top + (opts.small ? 28 : 32));
+      const vy = top + (opts.small ? 69 : 82);
+      const parts = Array.isArray(value) ? value : [[value ?? "\u2014", value == null ? "" : unit]];
+      const room = x + w - tx - 8;
+      const widthAt = (size2) => parts.reduce((sum, [v, u]) => {
+        ctx.font = font(size2, 700, "italic");
+        let wv = ctx.measureText(String(v)).width + 8;
+        if (u) {
+          ctx.font = font(Math.round(size2 * 0.46), 400, "italic");
+          wv += ctx.measureText(u).width + 12;
+        }
+        return sum + wv;
+      }, 0);
+      let size = opts.small ? 38 : 52;
+      while (size > 22 && widthAt(size) > room) size -= 2;
+      let vx = tx;
+      for (const [v, u] of parts) {
+        ctx.font = font(size, 700, "italic");
+        ctx.fillStyle = opts.color && v !== "\u2014" ? opts.color : INK;
+        ctx.fillText(String(v), vx, vy);
+        vx += ctx.measureText(String(v)).width + 8;
+        if (u) {
+          ctx.font = font(Math.round(size * 0.46), 400, "italic");
+          ctx.fillStyle = INK;
+          ctx.fillText(u, vx, vy);
+          vx += ctx.measureText(u).width + 12;
+        }
+      }
+      if (opts.note) {
+        ctx.font = font(16, 600);
+        ctx.fillStyle = "#F59E0B";
+        ctx.fillText(opts.note, tx, vy + 21);
+      }
+    };
+    const colW = (CARD_W - PAD * 2) / 3;
+    stat(PAD, colW, row1Y, "conversion_path", "\uD65C\uC8FC \uAC70\uB9AC", km(s.runDistanceM), "km", { color: CYAN });
+    stat(PAD + colW, colW, row1Y, "speed", "\uCD5C\uACE0 \uC18D\uB3C4", kmh(s.maxSpeedMps), "km/h");
+    stat(PAD + colW * 2, colW, row1Y, "landscape", "\uCD5C\uACE0 \uACE0\uB3C4", whole(s.highestElevationM), "m");
+    ctx.strokeStyle = LINE;
+    ctx.lineWidth = 2;
+    for (const i of [1, 2]) {
+      ctx.beginPath();
+      ctx.moveTo(PAD + colW * i - 9, row1Y + 16);
+      ctx.lineTo(PAD + colW * i - 9, row1Y + 96);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(PAD, row2Y - 10);
+    ctx.lineTo(CARD_W - PAD, row2Y - 10);
+    ctx.stroke();
+    const col4 = (CARD_W - PAD * 2) / 4;
+    stat(PAD, col4, row2Y, "downhill_skiing", "\uB77C\uC774\uB529", n0(s.rideCount), "\uD68C", { small: true });
+    stat(PAD + col4, col4, row2Y, "gondola_lift", "\uB9AC\uD504\uD2B8", n0(s.liftCount), "\uD68C", { small: true, note: s.liftCountEstimated ? `\uCD94\uC815 ${s.liftCountEstimated}\uD68C \uD3EC\uD568` : "" });
+    stat(PAD + col4 * 2, col4, row2Y, "hiking", "\uD558\uC774\uD06C\uC5C5", hm(s.ascentDurationMs), "", { small: true });
+    stat(PAD + col4 * 3, col4, row2Y, "schedule", "\uCD1D \uC2DC\uAC04", hm(s.totalElapsedMs), "", { small: true });
+    for (const i of [1, 2, 3]) {
+      ctx.beginPath();
+      ctx.moveTo(PAD + col4 * i - 8, row2Y + 10);
+      ctx.lineTo(PAD + col4 * i - 8, row2Y + 82);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(PAD, row2Y + 92);
+    ctx.lineTo(CARD_W - PAD, row2Y + 92);
+    ctx.stroke();
+    const gap = 24, pw = (CARD_W - PAD * 2 + 40 - gap) / 2, px0 = PAD - 20;
+    for (const px of [px0, px0 + pw + gap]) {
+      roundRect(ctx, px, panelY, pw, panelH, 24);
+      ctx.fillStyle = "rgba(8, 16, 29, 0.68)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    const drewTrack = drawTrack(ctx, { x: px0 + 30, y: panelY + 22, w: pw - 60, h: panelH - 44 }, a, data.bearing);
+    if (!drewTrack) {
+      ctx.font = font(19, 400);
+      ctx.fillStyle = MUTED;
+      ctx.fillText("\uD45C\uC2DC\uD560 GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4", px0 + 24, panelY + 110);
+    }
+    const qx = px0 + pw + gap;
+    const drewProfile = drawProfile(ctx, { x: qx + 24, y: panelY + 26, w: pw - 48, h: panelH - 76 }, data.series, data.timeline);
+    if (!drewProfile) {
+      ctx.font = font(19, 400);
+      ctx.fillStyle = MUTED;
+      ctx.fillText("\uACE0\uB3C4 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4", qx + 24, panelY + 110);
+    }
+    if (n0(s.totalAscentM) != null) {
+      ctx.font = font(18, 500);
+      ctx.fillStyle = MUTED;
+      ctx.fillText("\u2197 \uC0C1\uC2B9\uACE0\uB3C4", qx + 24, panelY + panelH - 20);
+      ctx.font = font(23, 700);
+      ctx.fillStyle = CYAN;
+      ctx.fillText(`${whole(s.totalAscentM)} m`, qx + 130, panelY + panelH - 20);
+    }
+    footerMountains(ctx);
+    if (logo) {
+      const h = 40, w = logo.width / logo.height * h;
+      ctx.globalAlpha = 0.95;
+      ctx.drawImage(logo, (CARD_W - w) / 2, footerTop + 26, w, h);
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.font = font(30, 700);
+      ctx.fillStyle = INK;
+      ctx.textAlign = "center";
+      ctx.fillText("P O W D E R L I N E", CARD_W / 2, footerTop + 60);
+      ctx.textAlign = "left";
+    }
+    photo?.close?.();
+    logo?.close?.();
+    return canvas;
+  }
+  async function shareCardBlob(canvas) {
+    if (canvas.convertToBlob) return canvas.convertToBlob({ type: "image/png" });
+    return new Promise((resolve, reject) => canvas.toBlob((b) => b ? resolve(b) : reject(new Error("PNG export failed")), "image/png"));
+  }
+
+  // dist/ride-on-activity.mjs
+  var finiteOrNull = (value) => value == null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value);
+  var nonnegativeOrNull = (value) => {
+    const number = finiteOrNull(value);
+    return number !== null && number >= 0 ? number : null;
+  };
+  function convertRideOnRecording(recording, { name, finishedAt = (/* @__PURE__ */ new Date()).toISOString() } = {}) {
+    if (!recording?.id || !Array.isArray(recording.points) || !recording.points.length) return null;
+    const points = recording.points.map((point, index) => ({
+      sourceIndex: index,
+      sourceSegmentIndex: Number.isInteger(point.sourceSegmentIndex) && point.sourceSegmentIndex >= 0 ? point.sourceSegmentIndex : 0,
+      lat: point.lat,
+      lng: point.lng,
+      time: point.time ?? null,
+      elevationM: finiteOrNull(point.elevation ?? point.altitude),
+      accuracyM: nonnegativeOrNull(point.accuracy),
+      speedMps: nonnegativeOrNull(point.speed),
+      heartRateBpm: null,
+      distanceM: null
+    }));
+    const breaks = [];
+    for (let index = 1; index < points.length; index++) {
+      if (points[index].sourceSegmentIndex !== points[index - 1].sourceSegmentIndex) {
+        breaks.push({ afterPointIndex: index - 1, kind: "RECORDING_PAUSE", time: points[index].time });
+      }
+    }
+    return normalizeRideActivity({
+      schemaVersion: RIDE_ACTIVITY_SCHEMA_VERSION,
+      id: recording.id,
+      ownerId: recording.ownerId ?? null,
+      name: name || `RIDE ON ${recording.startedAt || points[0].time || ""}`.trim(),
+      source: { format: "RIDE_ON", fingerprint: rideOnFingerprint(recording.id), fileName: null },
+      startedAt: recording.startedAt ?? points[0].time,
+      endedAt: finishedAt,
+      regionId: recording.region ?? null,
+      linkedRouteId: recording.id,
+      tracks: [{ sourceTrackIndex: 0, points, breaks }],
+      segments: []
+    });
+  }
+  async function saveRideOnRecording(recording, details = {}, indexedDb = globalThis.indexedDB) {
+    const activity = convertRideOnRecording(recording, details);
+    return activity ? saveRideActivity(activity, indexedDb) : { status: "empty", activity: null };
+  }
+
   // src/ride-activity-map.mjs
   var LINE_SOURCE = "mr-ride-lines";
   var END_SOURCE = "mr-ride-ends";
+  var CURSOR_SOURCE = "mr-ride-cursor";
+  var onSelect = null;
   var map = null;
   var host = null;
   var ready = false;
+  var parking = typeof document === "undefined" ? null : document.createDocumentFragment();
   var wanted = null;
   var appliedKey = null;
   var creations = 0;
   var lineCount = 0;
   var lineTypes = [];
+  var cursorShown = false;
+  var hiddenLayers = [];
   var engine = () => typeof window !== "undefined" ? window.PowderlineMapEngine : null;
   var gl = () => typeof window !== "undefined" ? window.mapboxgl : null;
   function available() {
@@ -23047,12 +23912,24 @@
     }
   }
   var stats = () => ({
+    bearing: map ? Math.round(map.getBearing() * 10) / 10 : null,
+    autoBearing: wanted?.bearing ?? null,
     instances: map ? 1 : 0,
     creations,
     ready,
     key: appliedKey,
     lines: lineCount,
     types: lineTypes,
+    extras: wanted?.extras?.length ?? null,
+    style: (() => {
+      try {
+        return map?.isStyleLoaded?.() ? map.getStyle()?.name || null : null;
+      } catch {
+        return null;
+      }
+    })(),
+    hiddenLayers,
+    cursorShown,
     slot: host?.parentNode?.dataset?.mapSlot || null
   });
   var colorMatch = () => ["match", ["get", "type"], ...Object.entries(SEGMENT_STYLE).flatMap(([type, style]) => [type, style.color]), "#38BDF8"];
@@ -23060,6 +23937,7 @@
   function addLayers() {
     if (!map.getSource(LINE_SOURCE)) map.addSource(LINE_SOURCE, { type: "geojson", data: empty(), tolerance: 0.6 });
     if (!map.getSource(END_SOURCE)) map.addSource(END_SOURCE, { type: "geojson", data: empty() });
+    if (!map.getSource(CURSOR_SOURCE)) map.addSource(CURSOR_SOURCE, { type: "geojson", data: empty() });
     const add = (layer) => {
       if (!map.getLayer(layer.id)) map.addLayer(layer);
     };
@@ -23074,52 +23952,110 @@
       id: "mr-ride-line",
       type: "line",
       source: LINE_SOURCE,
-      filter: ["!=", ["get", "type"], "LIFT"],
+      filter: ["!=", ["get", "estimated"], true],
       layout: { "line-join": "round", "line-cap": "round" },
       paint: { "line-color": colorMatch(), "line-width": 3.2 }
     });
     add({
-      id: "mr-ride-lift",
+      id: "mr-ride-est",
       type: "line",
       source: LINE_SOURCE,
-      filter: ["==", ["get", "type"], "LIFT"],
-      paint: { "line-color": SEGMENT_STYLE.LIFT.color, "line-width": 2.6, "line-dasharray": [2, 1.4] }
+      filter: ["==", ["get", "estimated"], true],
+      paint: { "line-color": colorMatch(), "line-width": 3 }
     });
+    add({ id: "mr-ride-hit", type: "line", source: LINE_SOURCE, paint: { "line-color": "#000", "line-opacity": 0, "line-width": 18 } });
     add({
       id: "mr-ride-end",
       type: "circle",
       source: END_SOURCE,
       paint: { "circle-radius": 5, "circle-color": ["get", "color"], "circle-stroke-color": "#0F1418", "circle-stroke-width": 2 }
     });
+    add({
+      id: "mr-ride-cursor",
+      type: "circle",
+      source: CURSOR_SOURCE,
+      paint: { "circle-radius": 6, "circle-color": "#F8FAFC", "circle-stroke-color": "#0F1418", "circle-stroke-width": 2.5 }
+    });
+  }
+  var lineFeature = (line) => ({
+    type: "Feature",
+    properties: { type: line.type, t0: line.t0 ?? null, t1: line.t1 ?? null, estimated: Boolean(line.estimated) },
+    geometry: { type: "LineString", coordinates: line.coords }
+  });
+  function setLines() {
+    const lines = [...wanted.route?.lines || [], ...wanted.range ? [] : wanted.extras || []];
+    map.getSource(LINE_SOURCE)?.setData({ type: "FeatureCollection", features: lines.map(lineFeature) });
+    lineCount = lines.length;
+    lineTypes = [...new Set(lines.map((line) => line.type))];
+  }
+  function setExtras(activityId, extras) {
+    if (!wanted || wanted.activity.id !== activityId) return;
+    wanted.extras = extras;
+    if (map && ready) setLines();
+  }
+  function setCursor(lngLat) {
+    if (!map || !ready) return;
+    cursorShown = Boolean(lngLat);
+    map.getSource(CURSOR_SOURCE)?.setData(lngLat ? { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: lngLat } }] } : empty());
+  }
+  function setSelectHandler(handler) {
+    onSelect = handler;
+  }
+  function camera() {
+    if (!map) return null;
+    const center = map.getCenter();
+    return { center: [center.lng, center.lat], zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() };
+  }
+  function restoreCamera(view) {
+    if (map && view) map.jumpTo({ ...view, duration: 0 });
   }
   function apply({ animate = false } = {}) {
     if (!map || !ready || !wanted) return;
     if (appliedKey !== wanted.key) {
       const route = routeFeatures(wanted.activity, { range: wanted.range });
-      map.getSource(LINE_SOURCE)?.setData(route ? { type: "FeatureCollection", features: route.lines.map((line) => ({
-        type: "Feature",
-        properties: { type: line.type },
-        geometry: { type: "LineString", coordinates: line.coords }
-      })) } : empty());
+      wanted.route = route;
+      setLines();
+      setCursor(null);
       map.getSource(END_SOURCE)?.setData(route ? { type: "FeatureCollection", features: [
         { type: "Feature", properties: { color: "#10B981" }, geometry: { type: "Point", coordinates: route.start } },
         { type: "Feature", properties: { color: "#38BDF8" }, geometry: { type: "Point", coordinates: route.end } }
       ] } : empty());
       appliedKey = wanted.key;
-      lineCount = route?.lines.length || 0;
-      lineTypes = [...new Set(route?.lines.map((line) => line.type) || [])];
       wanted.bounds = route?.bounds || null;
+      wanted.bearing = autoBearing(wanted.activity, wanted.range);
     }
-    fit({ animate });
+    fit2({ animate });
   }
-  function fit({ animate = false } = {}) {
+  function autoBearing(activity, range) {
+    const calc = typeof window !== "undefined" ? window.PowderlineAutoBearing : null;
+    if (!calc) return 0;
+    const points = range ? (activity.tracks[range.trackIndex]?.points || []).slice(range.start, range.end + 1) : activity.tracks.flatMap((track) => track.points);
+    return calc.elevationBearing(points)?.bearing ?? 0;
+  }
+  function fit2({ animate = false } = {}) {
     if (!map || !wanted?.bounds) return;
     map.resize();
     const [[west, south], [east, north]] = wanted.bounds;
     const box = host.getBoundingClientRect();
     const pad2 = Math.max(16, Math.min(40, Math.round(Math.min(box.width, box.height) * 0.12)));
     try {
-      map.fitBounds([[west, south], [east, north]], { padding: pad2, pitch: 50, bearing: 0, maxZoom: 16, duration: animate ? 600 : 0 });
+      map.fitBounds([[west, south], [east, north]], { padding: pad2, pitch: 50, bearing: wanted.bearing ?? 0, maxZoom: 16, duration: animate ? 600 : 0 });
+    } catch {
+    }
+  }
+  function hideMapLiftsAndSlopes() {
+    for (const layer of map.getStyle()?.layers || []) {
+      if (layer.id.startsWith("mr-ride-")) continue;
+      if (/ski-run|piste|aerialway|ski-lift|lift-|-lift/i.test(`${layer.id} ${layer["source-layer"] || ""}`)) {
+        try {
+          map.setLayoutProperty(layer.id, "visibility", "none");
+          hiddenLayers.push(layer.id);
+        } catch {
+        }
+      }
+    }
+    try {
+      map.setConfigProperty("basemap", "showTransitLabels", false);
     } catch {
     }
   }
@@ -23146,7 +24082,18 @@
         engine().applyTerrain(map);
       } catch {
       }
+      hideMapLiftsAndSlopes();
       addLayers();
+      map.on("click", "mr-ride-hit", (event) => {
+        const feature = event.features?.[0];
+        if (feature && onSelect) onSelect(feature.properties);
+      });
+      map.on("mouseenter", "mr-ride-hit", () => {
+        map.getCanvas().style.cursor = "pointer";
+      });
+      map.on("mouseleave", "mr-ride-hit", () => {
+        map.getCanvas().style.cursor = "";
+      });
       ready = true;
       appliedKey = null;
       apply();
@@ -23168,9 +24115,17 @@
     }
     if (moved) slot.replaceChildren(host);
     const changed = wanted?.key !== key;
-    wanted = changed ? { activity, range, key } : wanted;
-    if (ready) changed ? apply() : moved ? fit() : map.resize();
+    wanted = changed ? { activity, range, key, extras: wanted?.activity?.id === activity.id ? wanted.extras : null } : wanted;
+    if (ready) changed ? apply() : moved ? fit2() : map.resize();
     return true;
+  }
+  function park() {
+    if (!host || !parking) return;
+    try {
+      map?.stop();
+    } catch {
+    }
+    parking.appendChild(host);
   }
   function destroy() {
     try {
@@ -23185,7 +24140,7 @@
   }
 
   // src/ride-activity-entry.mjs
-  var needsAnalysis = (activity) => Boolean(activity) && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== "unavailable");
+  var needsAnalysis = (activity) => Boolean(activity) && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== "unavailable" && !(activity.summary.liftReferenceStatus === "outside_known_regions" && resortOf(activity)) && !activity.segments.some((segment) => segment.type === "LIFT" && !segment.liftId));
   async function analyzeLocally(activity) {
     if (!needsAnalysis(activity)) return null;
     try {
@@ -23203,7 +24158,7 @@
   }
   var $ = (id) => document.getElementById(id);
   var esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  var icon = (name, extra = "") => `<span class="material-symbols-outlined${extra ? ` ${extra}` : ""}" aria-hidden="true">${name}</span>`;
+  var icon2 = (name, extra = "") => `<span class="material-symbols-outlined${extra ? ` ${extra}` : ""}" aria-hidden="true">${name}</span>`;
   var val = (value, unit) => value == null ? '<span class="mr-na">\u2014</span>' : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
   var MAX_FILE_BYTES2 = 100 * 1024 * 1024;
   var ALL_FILTERS = () => ({ query: "", order: "desc", year: "all" });
@@ -23217,7 +24172,19 @@
     returnFocus: null,
     sizes: /* @__PURE__ */ new Map(),
     runModal: null,
-    chart: null
+    gpsModal: false,
+    chart: null,
+    runChart: null,
+    folds: { runs: false, stats: false },
+    // 개별 라이딩 구간 / 라이딩 통계: folded by default
+    edits: /* @__PURE__ */ new Map(),
+    editsUser: void 0,
+    edit: null,
+    // edits: visible title / memo / photo per activity; edit: the open draft
+    share: null,
+    deleteConfirm: false,
+    deleting: false,
+    deleteError: null
   };
   var screen = null;
   function invalidate() {
@@ -23225,9 +24192,41 @@
     if (screen && !screen.hidden) void render({ focus: false });
     else void refreshEntry();
   }
+  var currentUserId = () => {
+    try {
+      return window.PowderlineAccount?.userId?.() || null;
+    } catch {
+      return null;
+    }
+  };
   async function loadActivities() {
-    if (!state.activities) state.activities = await listRideActivities();
+    const uid = currentUserId();
+    if (!state.activities || state.editsUser !== uid) {
+      state.activities = await listRideActivities();
+      revokePhotoUrls();
+      try {
+        state.edits = await listRideActivityEdits({ userId: uid });
+      } catch (error) {
+        console.warn("MY RIDE edits unavailable:", error?.name);
+        state.edits = /* @__PURE__ */ new Map();
+      }
+      state.editsUser = uid;
+    }
     return state.activities;
+  }
+  var editOf = (activity) => state.edits.get(activity?.id) || null;
+  var titleOf = (activity) => editOf(activity)?.title || activity.name;
+  var photoUrls = /* @__PURE__ */ new Map();
+  function photoUrl(activity, kind = "thumb") {
+    const edit = editOf(activity), blob = edit?.photo?.[kind];
+    if (!blob) return null;
+    const key = `${activity.id}:${kind}:${edit.updatedAt}`;
+    if (!photoUrls.has(key)) photoUrls.set(key, URL.createObjectURL(blob));
+    return photoUrls.get(key);
+  }
+  function revokePhotoUrls() {
+    photoUrls.forEach((url) => URL.revokeObjectURL(url));
+    photoUrls.clear();
   }
   function sizeOf(activity) {
     const key = `${activity.id}:${activity.summary?.analysisVersion ?? 0}:${activity.name}`;
@@ -23254,10 +24253,9 @@
     <div class="mr-header-left"><div><span class="mr-kicker">${esc(kicker)}</span><h1 id="mrTitle" class="mr-title" tabindex="-1">${esc(title)}</h1></div></div>
     <div class="mr-header-right">${actions}</div></div></header>`;
   }
-  var soon = (label, iconName) => `<button type="button" class="mr-round mr-soon" disabled aria-disabled="true" title="${esc(label)} \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5" aria-label="${esc(label)} (\uC900\uBE44 \uC911)">${icon(iconName)}</button>`;
   function routeSvg(activity, { w = 320, h = 180, cls = "mr-route", label = "GPS \uACBD\uB85C" } = {}) {
     const g = routeGeometry(activity, { w, h });
-    if (!g) return `<div class="${cls} mr-route-empty">${icon("location_off")}<span>\uD45C\uC2DC\uD560 GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4</span></div>`;
+    if (!g) return `<div class="${cls} mr-route-empty">${icon2("location_off")}<span>\uD45C\uC2DC\uD560 GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4</span></div>`;
     const lines = g.lines.map((line) => {
       const style = SEGMENT_STYLE[line.type] || { color: "#38BDF8", dash: null };
       const width = line.type === "RUN" || line.type == null ? 3 : 2.2;
@@ -23272,40 +24270,44 @@
     const types = SEGMENT_ORDER.filter((t) => counts[t] || t === "RUN" || t === "LIFT");
     return `<div class="mr-legend">${types.map((t) => `<span><i style="background:${SEGMENT_STYLE[t].color}"></i>${SEGMENT_STYLE[t].label}</span>`).join("")}</div>`;
   }
-  function chart(series, key, color, x0, x1, { fill = false } = {}) {
-    if (series.filter((p) => p[key] != null).length < 2) return '<div class="mr-chart-empty">\uB370\uC774\uD130 \uC5C6\uC74C</div>';
-    let y0 = Infinity, y1 = -Infinity;
-    for (const p of series) if (p[key] != null) {
-      y0 = Math.min(y0, p[key]);
-      y1 = Math.max(y1, p[key]);
-    }
+  function chart(series, key, x0, x1, timeline, activity, { fill = false } = {}) {
+    const span = Math.max(x1 - x0, 1);
+    const X = (x) => ((x - x0) / span * 300).toFixed(1);
+    const value = (t, estimated) => displayValueAt(series, key, t, { interpolate: estimated });
+    const pieces = timeline.map((e) => {
+      const inferred = e.gap || e.estimated || !e.measured;
+      const samples = inferred ? [] : series.filter((p) => p.x > e.t0 && p.x < e.t1 && Number.isFinite(p[key]));
+      const points = [
+        { x: e.t0, y: value(e.t0, inferred) },
+        ...samples.map((p) => ({ x: p.x, y: p[key] })),
+        { x: e.t1, y: value(e.t1, inferred) }
+      ].filter((p) => Number.isFinite(p.y));
+      return { type: e.type, points };
+    });
+    const values = series.filter((p) => Number.isFinite(p[key])).map((p) => p[key]).concat(pieces.flatMap((p) => p.points.map((q) => q.y)));
+    const strip = `<g class="mr-strip">${timeline.map((e) => `<rect x="${X(e.t0)}" y="86" width="${Math.max(0.4, (e.t1 - e.t0) / span * 300).toFixed(1)}" height="4" fill="${SEGMENT_STYLE[e.type].color}"${e.measured ? "" : ' fill-opacity="0.75"'}/>`).join("")}</g>`;
+    if (values.length < 2) return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${strip}</svg><div class="mr-chart-empty-in">\uCE21\uC815 \uB370\uC774\uD130 \uC5C6\uC74C</div><i class="mr-cursor" hidden></i></div>`;
+    let y0 = Math.min(...values), y1 = Math.max(...values);
     if (y1 - y0 < 1) {
       y0 -= 1;
       y1 += 1;
     }
-    const X = (x) => ((x - x0) / Math.max(x1 - x0, 1) * 300).toFixed(1), Y = (y) => (86 - (y - y0) / (y1 - y0) * 78).toFixed(1);
-    const parts = [];
-    let cur = [];
-    for (const p of series) {
-      if (p.gapBefore || p[key] == null) {
-        if (cur.length > 1) parts.push(cur);
-        cur = [];
-      }
-      if (p[key] != null) cur.push([X(p.x), Y(p[key])]);
-    }
-    if (cur.length > 1) parts.push(cur);
-    const areas = fill ? parts.map((c) => `<path d="M${c[0][0]},90 L${c.map((q) => q.join(",")).join(" L")} L${c.at(-1)[0]},90 Z" fill="${color}" fill-opacity="0.14"/>`).join("") : "";
-    return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${areas}${parts.map((c) => `<polyline points="${c.map((q) => q.join(",")).join(" ")}" stroke="${color}" stroke-width="2" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join("")}</svg>
+    const Y = (y) => (80 - (y - y0) / (y1 - y0) * 74).toFixed(1);
+    const lines = pieces.filter((piece) => piece.points.length > 1);
+    const color = (type) => SEGMENT_STYLE[type].color;
+    const areas = fill ? lines.map((c) => `<path d="M${X(c.points[0].x)},80 L${c.points.map((q) => `${X(q.x)},${Y(q.y)}`).join(" L")} L${X(c.points.at(-1).x)},80 Z" fill="${color(c.type)}" fill-opacity="0.12"/>`).join("") : "";
+    return `<div class="mr-chart-box" data-chart="${key}"><svg viewBox="0 0 300 90" class="mr-chart" preserveAspectRatio="none" aria-hidden="true">${areas}${lines.map((c) => `<polyline points="${c.points.map((q) => `${X(q.x)},${Y(q.y)}`).join(" ")}" stroke="${color(c.type)}" stroke-width="2" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join("")}${strip}</svg>
     <i class="mr-cursor" hidden></i></div>`;
   }
   function rideCard(activity) {
     const s = activity.summary || {};
     const resort = resortOf(activity);
     const status = activity.analysisState === "MISSING_TIME" ? '<span class="mr-badge">\uC2DC\uAC01 \uC815\uBCF4 \uC5C6\uC74C</span>' : needsAnalysis(activity) ? '<span class="mr-badge">\uBD84\uC11D \uB300\uAE30</span>' : "";
+    const thumb = photoUrl(activity, "thumb");
     return `<button type="button" class="mr-card mr-ride-card" data-action="open-detail" data-id="${esc(activity.id)}">
-    <div class="mr-ride-thumb">${routeSvg(activity, { w: 320, h: 160, cls: "mr-thumb-svg" })}
+    <div class="mr-ride-thumb">${thumb ? `<img class="mr-thumb-photo" src="${thumb}" alt="" loading="lazy" decoding="async">` : routeSvg(activity, { w: 320, h: 160, cls: "mr-thumb-svg" })}
       <div class="mr-thumb-tags"><span class="mr-source ${isExternal(activity) ? "mr-source-ext" : ""}">${esc(sourceLabel(activity))}</span>${status}</div>
-      <span class="mr-thumb-note">GPS \uACBD\uB85C \uC378\uB124\uC77C</span></div>
+      <span class="mr-thumb-note">${thumb ? "\uB77C\uC774\uB529 \uC0AC\uC9C4" : "GPS \uACBD\uB85C \uC378\uB124\uC77C"}</span></div>
     <div class="mr-ride-body">
       <div><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778")}</span><span class="mr-date">${dateLabel(activity)}</span></div>
       <h3 class="mr-ride-name">${esc(activity.name)}</h3></div>
@@ -23320,17 +24322,17 @@
     const f = state.filters;
     const years = yearsOf(all);
     if (f.year !== "all" && !years.includes(Number(f.year))) f.year = "all";
-    const shown = filterActivities(all, f);
+    const shown = filterActivities(all.map((a) => editOf(a)?.title ? { ...a, name: titleOf(a) } : a), f);
     const stats2 = seasonStats(shown);
     const isAll = !f.query.trim() && f.order === "desc" && f.year === "all";
     const scope = f.query.trim() ? `\uAC80\uC0C9 \uACB0\uACFC ${shown.length}\uAC74` : f.year !== "all" ? `${f.year}\uB144 ${shown.length}\uAC74` : `\uC804\uCCB4 ${all.length}\uAC74`;
     return `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D" })}
   <main class="mr-main">
     <section class="mr-card mr-stats-compact">
-      <div class="mr-row"><div class="mr-h2">${icon("analytics", "mr-accent")}<h2>\uB204\uC801 \uD1B5\uACC4</h2><span class="mr-scope">${scope}</span></div>
+      <div class="mr-row"><div class="mr-h2">${icon2("analytics", "mr-accent")}<h2>\uB204\uC801 \uD1B5\uACC4</h2><span class="mr-scope">${scope}</span></div>
         <div class="mr-filter">${years.length ? `<label class="mr-year${f.year !== "all" ? " is-on" : ""}"><select data-input="year" aria-label="\uC5F0\uB3C4 \uC120\uD0DD">
           <option value="all"${f.year === "all" ? " selected" : ""}>\uC5F0\uB3C4</option>${years.map((y) => `<option value="${y}"${String(y) === String(f.year) ? " selected" : ""}>${y}\uB144</option>`).join("")}
-        </select>${icon("expand_more")}</label>` : ""}
+        </select>${icon2("expand_more")}</label>` : ""}
         <button type="button" class="mr-chip ${isAll ? "is-on" : ""}" aria-pressed="${isAll}" data-action="all">\uC804\uCCB4</button></div></div>
       <div class="mr-stat-row">
         <div><span>\uB77C\uC774\uB529 \uC77C\uC218</span><b>${val(stats2.days, "\uC77C")}</b></div>
@@ -23340,19 +24342,19 @@
       </div>
     </section>
     <section class="mr-card mr-pad mr-import-banner">
-      <div class="mr-banner-text"><div class="mr-icon-box">${icon("upload_file")}</div>
+      <div class="mr-banner-text"><div class="mr-icon-box">${icon2("upload_file")}</div>
         <div><h3>\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30</h3><p>FIT \xB7 TCX \xB7 GPX \uD30C\uC77C\uC744 \uBD88\uB7EC\uC640 RIDE ON \uAE30\uB85D\uACFC \uB3D9\uC77C\uD558\uAC8C \uBD84\uC11D\uD569\uB2C8\uB2E4.</p></div></div>
-      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon("add")}<span>\uD30C\uC77C \uAC00\uC838\uC624\uAE30</span></button>
+      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon2("add")}<span>\uD30C\uC77C \uAC00\uC838\uC624\uAE30</span></button>
     </section>
     ${!all.length ? `<section class="mr-card mr-empty">
-      <div class="mr-empty-icon">${icon("route")}</div>
+      <div class="mr-empty-icon">${icon2("route")}</div>
       <h3>\uC544\uC9C1 \uC800\uC7A5\uB41C \uB77C\uC774\uB529 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4</h3>
       <p>\uC2AC\uB85C\uD504\uC5D0\uC11C RIDE ON\uC73C\uB85C \uC9C1\uC811 \uAE30\uB85D\uD558\uAC70\uB098, GPS \uC6CC\uCE58\xB7\uD0C0 \uC571\uC758 FIT, TCX, GPX \uD30C\uC77C\uC744 \uAC00\uC838\uC640 \uC0C1\uC138 \uBD84\uC11D\uC744 \uC2DC\uC791\uD558\uC138\uC694.</p>
-      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon("upload_file")}<span>\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30</span></button>
+      <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon2("upload_file")}<span>\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30</span></button>
     </section>` : `<section class="mr-controls">
       <div class="mr-search-row">
-        <label class="mr-search">${icon("search")}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="\uC2DC\uC98C(25/26), \uB0A0\uC9DC, \uC2A4\uD0A4\uC7A5\uBA85, \uC81C\uBAA9 \uAC80\uC0C9" aria-label="\uB77C\uC774\uB529 \uAE30\uB85D \uAC80\uC0C9"></label>
-        <button type="button" class="mr-tool" data-action="sort">${icon("swap_vert", "mr-accent")}<span>${f.order === "desc" ? "\uCD5C\uC2E0\uC21C" : "\uC624\uB798\uB41C \uC21C"}</span></button>
+        <label class="mr-search">${icon2("search")}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="\uC2DC\uC98C(25/26), \uB0A0\uC9DC, \uC2A4\uD0A4\uC7A5\uBA85, \uC81C\uBAA9 \uAC80\uC0C9" aria-label="\uB77C\uC774\uB529 \uAE30\uB85D \uAC80\uC0C9"></label>
+        <button type="button" class="mr-tool" data-action="sort">${icon2("swap_vert", "mr-accent")}<span>${f.order === "desc" ? "\uCD5C\uC2E0\uC21C" : "\uC624\uB798\uB41C \uC21C"}</span></button>
       </div>
     </section>
     <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join("") : '<p class="mr-none">\uC870\uAC74\uC5D0 \uB9DE\uB294 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</section>`}
@@ -23361,20 +24363,20 @@
   function importView() {
     const p = state.pending;
     let preview = "";
-    if (p?.error) preview = `<section class="mr-card mr-pad mr-alert" role="alert">${icon("error", "mr-err")}<div><b>${esc(p.fileName)}</b><p>${esc(p.error)}</p></div></section>`;
-    else if (p?.busy) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon("progress_activity", "mr-spin mr-accent")}<div><b>${esc(p.fileName)}</b><p>${esc(p.busy)}</p></div></section>`;
-    else if (p?.duplicate) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon("info", "mr-accent")}<div><b>${esc(p.fileName)}</b><p>\uC774\uBBF8 \uAC00\uC838\uC628 \uD30C\uC77C\uC785\uB2C8\uB2E4. (${esc(p.duplicate.name)})</p>
+    if (p?.error) preview = `<section class="mr-card mr-pad mr-alert" role="alert">${icon2("error", "mr-err")}<div><b>${esc(p.fileName)}</b><p>${esc(p.error)}</p></div></section>`;
+    else if (p?.busy) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon2("progress_activity", "mr-spin mr-accent")}<div><b>${esc(p.fileName)}</b><p>${esc(p.busy)}</p></div></section>`;
+    else if (p?.duplicate) preview = `<section class="mr-card mr-pad mr-alert" role="status">${icon2("info", "mr-accent")}<div><b>${esc(p.fileName)}</b><p>\uC774\uBBF8 \uAC00\uC838\uC628 \uD30C\uC77C\uC785\uB2C8\uB2E4. (${esc(p.duplicate.name)})</p>
       <button type="button" class="mr-link" data-action="open-detail" data-id="${esc(p.duplicate.id)}">\uAE30\uC874 \uAE30\uB85D \uC5F4\uAE30</button></div></section>`;
     else if (p?.activity) {
       const a = p.activity, s = a.summary || {}, resort = resortOf(a);
       preview = `<section class="mr-card mr-pad mr-stack mr-preview">
-      <div class="mr-row"><div class="mr-file">${icon("check_circle", "mr-ok")}<span>${esc(p.fileName)}</span></div><span class="mr-mono">${formatBytes(p.fileBytes)}</span></div>
+      <div class="mr-row"><div class="mr-file">${icon2("check_circle", "mr-ok")}<span>${esc(p.fileName)}</span></div><span class="mr-mono">${formatBytes(p.fileBytes)}</span></div>
       <div class="mr-sub mr-pad-sm mr-stack-sm">
         <div class="mr-row"><span class="mr-label mr-accent">${resort ? `${esc(resort.name)} \xB7 \uB0A0\uC9DC \uC790\uB3D9 \uC778\uC2DD\uB428` : "\uC2A4\uD0A4\uC7A5 \uBBF8\uC778\uC2DD \xB7 \uB0A0\uC9DC \uC790\uB3D9 \uC778\uC2DD\uB428"}</span><span class="mr-mono mr-warn">\uC678\uBD80 GPS</span></div>
         <label class="mr-field"><span>\uC790\uB3D9 \uC0DD\uC131\uB41C \uB77C\uC774\uB529 \uC81C\uBAA9 (\uC218\uC815 \uAC00\uB2A5)</span><input type="text" data-input="title" maxlength="80" value="${esc(p.title)}"></label>
         <span class="mr-small">${dateLabel(a, { weekday: true })} \xB7 GPS ${pointCount(a).toLocaleString("ko-KR")}\uC810</span>
       </div>
-      ${a.analysisState !== "READY" ? `<p class="mr-note">${icon("schedule")}\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\uC740 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>` : ""}
+      ${a.analysisState !== "READY" ? `<p class="mr-note">${icon2("schedule")}\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\uC740 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>` : ""}
       <div class="mr-stat-grid">
         <div class="mr-stat"><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(s.runDistanceM), "km")}</b></div>
         <div class="mr-stat"><span>\uCD5C\uACE0 \uC18D\uB3C4</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
@@ -23391,13 +24393,13 @@
       <div class="mr-row"><h2 class="mr-h2-text">\uD45C\uC900 GPS \uD30C\uC77C \uC120\uD0DD</h2><span class="mr-mono mr-accent">FIT \xB7 TCX \xB7 GPX</span></div>
       <label class="mr-drop${state.importing ? " is-disabled" : ""}">
         <input type="file" accept=".fit,.tcx,.gpx" class="mr-sr" data-input="file" ${state.importing || p?.busy ? "disabled" : ""}>
-        <span class="mr-drop-icon">${icon("upload_file")}</span>
+        <span class="mr-drop-icon">${icon2("upload_file")}</span>
         <b>\uAE30\uAE30\uC5D0\uC11C GPS \uD30C\uC77C \uC120\uD0DD\uD558\uAE30</b>
         <span>\uD2B9\uC815 \uC6CC\uCE58 \uC81C\uC870\uC0AC\uB098 \uC571\uC5D0 \uC885\uC18D\uB418\uC9C0 \uC54A\uC73C\uBA70, \uBAA8\uB4E0 \uD45C\uC900 FIT, TCX, GPX \uD30C\uC77C\uC744 \uC9C0\uC6D0\uD569\uB2C8\uB2E4. (\uCD5C\uB300 100 MB)</span>
       </label>
     </section>
     ${preview}
-    <section class="mr-card-low mr-pad mr-info">${icon("layers", "mr-accent")}
+    <section class="mr-card-low mr-pad mr-info">${icon2("layers", "mr-accent")}
       <div><b>RIDE ON \uAE30\uB85D\uACFC \uB3D9\uC77C\uD55C \uD1B5\uD569 \uAD00\uB9AC</b>
       <p>\uAC00\uC838\uC628 \uC678\uBD80 GPS \uAE30\uB85D\uC740 \uC774 \uAE30\uAE30 \uB0B4\uBD80(IndexedDB)\uC5D0\uB9CC \uC800\uC7A5\uB418\uBA70, RIDE ON \uC9C1\uC811 \uAE30\uB85D\uACFC \uB3D9\uC77C\uD558\uAC8C \uAD6C\uAC04 \uBD84\uC11D\uACFC \uC0C1\uC138 \uD1B5\uACC4\uB97C \uC81C\uACF5\uD569\uB2C8\uB2E4. 3D \uB9AC\uD50C\uB808\uC774, \uC0AC\uC9C4 \uC568\uBC94, SNS \uACF5\uC720 \uCE74\uB4DC\uB294 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5\uB429\uB2C8\uB2E4.</p></div>
     </section>
@@ -23412,7 +24414,8 @@
     const key = `${a.id}:${a.summary?.analysisVersion ?? 0}:${a.segments.length}`;
     if (!derivedCache.has(key)) {
       if (derivedCache.size > 4) derivedCache.delete(derivedCache.keys().next().value);
-      derivedCache.set(key, { runs: runList(a), series: telemetrySeries(a, { maxPoints: 600 }) });
+      const fixes = a.tracks.flatMap((track) => track.points).map((q) => ({ t: Date.parse(q.time), lng: q.lng, lat: q.lat })).filter((q) => Number.isFinite(q.t)).sort((x, y) => x.t - y.t);
+      derivedCache.set(key, { runs: runList(a), series: telemetrySeries(a, { maxPoints: 600 }), timeline: activityTimeline(a), fixes, extras: null });
     }
     return derivedCache.get(key);
   }
@@ -23423,24 +24426,27 @@
     const range = elevationRange(a);
     const hr = heartRate(a);
     const shares = timeShares(a.summary);
-    const { runs, series } = derived(a);
+    const { runs, series, timeline } = derived(a);
     const xs = series.map((p) => p.x);
     const x0 = Math.min(...xs), x1 = Math.max(...xs);
-    state.chart = untimed || !series.length ? null : { series, x0, x1 };
+    state.chart = untimed || !series.length ? null : { series, x0, x1, timeline, activity: a, root: ".mr-gps-dialog" };
     const openRun2 = state.runModal != null ? runs[state.runModal] : null;
+    const editable = canEditRideActivity(a, currentUserId());
+    const photo = photoUrl(a, "blob"), memo = editOf(a)?.memo;
     const stat = (label, value, cls = "", hl = false) => `<div class="mr-stat${hl ? " mr-stat-hl" : ""}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
     const time = (ms) => esc(formatDuration(ms));
-    const notice = untimed ? `<p class="mr-note">${icon("schedule")}\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\xB7\uB9AC\uD50C\uB808\uC774\uB294 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>` : needsAnalysis(a) ? `<p class="mr-note">${icon("progress_activity", "mr-spin")}\uAD6C\uAC04 \uBD84\uC11D \uC911\uC785\uB2C8\uB2E4\u2026</p>` : s.liftReferenceStatus && s.liftReferenceStatus !== "available" ? `<p class="mr-note">${icon("info")}\uB9AC\uD504\uD2B8 \uB370\uC774\uD130\uAC00 \uC5C6\uB294 \uC9C0\uC5ED\uC774\uB77C \uB9AC\uD504\uD2B8\uB294 \uC774\uB3D9 \uD328\uD134\uC73C\uB85C\uB9CC \uAD6C\uBD84\uD588\uC2B5\uB2C8\uB2E4.</p>` : "";
+    const notice = untimed ? `<p class="mr-note">${icon2("schedule")}\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\xB7\uB9AC\uD50C\uB808\uC774\uB294 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>` : needsAnalysis(a) ? `<p class="mr-note">${icon2("progress_activity", "mr-spin")}\uAD6C\uAC04 \uBD84\uC11D \uC911\uC785\uB2C8\uB2E4\u2026</p>` : s.liftReferenceStatus && s.liftReferenceStatus !== "available" ? `<p class="mr-note">${icon2("info")}\uB9AC\uD504\uD2B8 \uB370\uC774\uD130\uAC00 \uC5C6\uB294 \uC9C0\uC5ED\uC774\uB77C \uB9AC\uD504\uD2B8\uB294 \uC774\uB3D9 \uD328\uD134\uC73C\uB85C\uB9CC \uAD6C\uBD84\uD588\uC2B5\uB2C8\uB2E4.</p>` : "";
     return `${header({
       kicker: "RIDE DETAILS",
       title: "\uB77C\uC774\uB529 \uC0C1\uC138 \uBD84\uC11D",
-      actions: `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="\uD3B8\uC9D1 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon("edit")}<span>\uD3B8\uC9D1</span></button>${soon("\uAE30\uB85D \uAD00\uB9AC \uBA54\uB274", "more_vert")}`
+      actions: `${editable ? `<button type="button" class="mr-pill" data-action="edit">${icon2("edit")}<span>\uD3B8\uC9D1</span></button>` : `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="\uB2E4\uB978 \uACC4\uC815\uC758 \uAE30\uB85D\uC740 \uD3B8\uC9D1\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4">${icon2("edit")}<span>\uD3B8\uC9D1</span></button>`}${editable ? `<button type="button" class="mr-round" data-action="share" title="SNS \uACF5\uC720 \uCE74\uB4DC" aria-label="SNS \uACF5\uC720 \uCE74\uB4DC">${icon2("share")}</button><button type="button" class="mr-round" data-action="delete" title="\uB77C\uC774\uB529 \uAE30\uB85D \uC0AD\uC81C" aria-label="\uB77C\uC774\uB529 \uAE30\uB85D \uC0AD\uC81C">${icon2("delete")}</button>` : ""}`
     })}
-  <main class="mr-main mr-main-dock">
+  <main class="mr-main">
     <section class="mr-card mr-hero-lite">
       <div class="mr-row"><div class="mr-ride-meta"><span class="mr-resort">${esc(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778")}</span><span class="mr-date">${dateLabel(a, { weekday: true })}</span></div>
         <span class="mr-source ${isExternal(a) ? "mr-source-ext" : ""}">${a.source.format === "RIDE_ON" ? "RIDE ON" : esc(sourceLabel(a))}</span></div>
-      <h2>${esc(a.name)}</h2>
+      ${photo ? `<img class="mr-hero-photo" src="${photo}" alt="\uB77C\uC774\uB529 \uC0AC\uC9C4" decoding="async">` : ""}
+      <h2>${esc(titleOf(a))}</h2>
       ${untimed ? "" : `<div class="mr-key-stats">
         <div><span>\uD65C\uC8FC \uAC70\uB9AC</span><b class="mr-accent">${val(km(s.runDistanceM), "km")}</b></div>
         <div><span>\uCD5C\uACE0 \uACE0\uB3C4</span><b>${val(whole(s.highestElevationM), "m")}</b></div>
@@ -23450,16 +24456,13 @@
       </div>`}
     </section>
     ${notice}
-    <section class="mr-card mr-map-card">
-      <div class="mr-card-head"><div class="mr-h2">${icon("terrain", "mr-accent")}<h3>GPS \uACBD\uB85C</h3></div>${legend(a)}</div>
-      <div class="mr-map-slot" data-map-slot="ride">${routeSvg(a, { w: 400, h: 240 })}</div>
-      <div class="mr-map-foot"><span class="mr-chip-mono">${range ? `PEAK ${whole(range.max)}m \u2192 BASE ${whole(range.min)}m` : "\uACE0\uB3C4 \uC815\uBCF4 \uC5C6\uC74C"}</span>
-        <button type="button" class="mr-tool" data-action="map-fit" title="\uAE30\uB85D \uC804\uCCB4\uAC00 \uBCF4\uC774\uB3C4\uB85D \uC9C0\uB3C4 \uC704\uCE58 \uCD08\uAE30\uD654">${icon("fit_screen", "mr-accent")}<span>\uC804\uCCB4 \uBCF4\uAE30</span></button>
-        <button type="button" class="mr-btn mr-btn-primary mr-soon" disabled aria-disabled="true" title="3D \uB9AC\uD50C\uB808\uC774 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon("play_arrow", "mr-fill")}<span>\uB9AC\uD50C\uB808\uC774 \uC900\uBE44 \uC911</span></button></div>
-    </section>
-    ${untimed ? "" : `<section class="mr-card mr-pad mr-stack">
-      <div class="mr-row"><h3 class="mr-h2-text">\uB77C\uC774\uB529 \uD1B5\uACC4 (TELEMETRY)</h3>${hr ? '<span class="mr-label mr-ok">\uC2EC\uBC15 \uB370\uC774\uD130 \uAE30\uB85D\uB428</span>' : ""}</div>
-      <div class="mr-stat-grid mr-stat-4">
+    <section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon2("terrain", "mr-accent")}<h3>GPS \uACBD\uB85C</h3></div>
+      <button type="button" class="mr-fold-btn" data-action="open-gps" aria-haspopup="dialog">\uC0C1\uC138\uBCF4\uAE30${icon2("open_in_full")}</button></div></section>
+    ${untimed ? "" : `${fold("runs", "\uAC1C\uBCC4 \uB77C\uC774\uB529 \uAD6C\uAC04", `\uCD1D ${runs.length}\uD68C`, `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
+        <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} \uCD9C\uBC1C` : `\uD65C\uC8FC ${r.index}`}</b>
+          <span class="mr-small">\uAC70\uB9AC ${km(r.distanceM) ?? "\u2014"}km \xB7 \uD558\uAC15 ${whole(r.dropM) ?? "\u2014"}m \xB7 ${formatDuration(r.durationMs)}</span></div></div>
+        <div class="mr-right"><b class="mr-accent mr-block">${kmh(r.maxSpeedMps) ?? "\u2014"} km/h</b><span class="mr-small">\uCD5C\uACE0 \uC18D\uB3C4</span></div></button>`).join("") : '<p class="mr-small">\uBD84\uC11D\uB41C \uD65C\uC8FC \uAD6C\uAC04\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>`)}
+    ${fold("stats", "\uB77C\uC774\uB529 \uD1B5\uACC4", hr ? "\uC2EC\uBC15 \uB370\uC774\uD130 \uAE30\uB85D\uB428" : "", `<div class="mr-stat-grid mr-stat-4">
         ${stat("\uCD1D \uC774\uB3D9 \uAC70\uB9AC", val(km(s.totalDistanceM), "km"), "mr-mid")}
         ${stat("\uC2E4\uC81C \uD65C\uC8FC \uAC70\uB9AC", val(km(s.runDistanceM), "km"), "mr-mid mr-accent", true)}
         ${stat("\uCD5C\uACE0 \uC18D\uB3C4", val(kmh(s.maxSpeedMps), "km/h"), "mr-mid")}
@@ -23467,45 +24470,330 @@
         ${stat("\uB204\uC801 \uD558\uAC15 \uACE0\uB3C4", val(whole(s.descentM), "m"), "mr-mid mr-accent")}
         ${stat("\uCD5C\uACE0 \uACE0\uB3C4", val(whole(s.highestElevationM), "m"), "mr-mid")}
         ${stat("\uB77C\uC774\uB529 \uD69F\uC218", val(s.rideCount, "\uD68C"), "mr-mid")}
-        ${stat("\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uD69F\uC218", val(s.liftCount, "\uD68C"), "mr-mid mr-warn")}
+        ${stat("\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uD69F\uC218", `${val(s.liftCount, "\uD68C")}${s.liftCountEstimated ? `<small class="mr-est" title="GPS \uAE30\uB85D\uC774 \uB04A\uAE34 \uAD6C\uAC04\uC744 \uB9AC\uD504\uD2B8 \uC2B9\uAC15\uC7A5 \uC704\uCE58\uB85C \uCD94\uC815\uD55C \uD0D1\uC2B9">\uCD94\uC815 ${esc(s.liftCountEstimated)}</small>` : ""}`, "mr-mid mr-warn")}
         ${stat("\uC804\uCCB4 \uC774\uC6A9 \uC2DC\uAC04", time(s.totalElapsedMs), "mr-time")}
         ${stat("\uC2E4\uC81C \uD65C\uC8FC \uC2DC\uAC04", time(s.runDurationMs), "mr-time mr-accent")}
-        ${stat("\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uC2DC\uAC04", time(s.liftDurationMs), "mr-time mr-warn")}
+        ${stat(`\uB9AC\uD504\uD2B8 \uD0D1\uC2B9 \uC2DC\uAC04${s.liftEstimatedDurationMs ? `<small class="mr-est" title="GPS \uAE30\uB85D\uC774 \uB04A\uAE34 \uAD6C\uAC04\uC744 \uB9AC\uD504\uD2B8 \uC2B9\uAC15\uC7A5 \uC704\uCE58\uB85C \uCD94\uC815\uD55C \uD0D1\uC2B9 \uC2DC\uAC04 ${esc(formatDuration(s.liftEstimatedDurationMs))}">${s.liftEstimatedDurationMs >= s.liftDurationMs ? "\uCD94\uC815" : "\uC77C\uBD80 \uCD94\uC815"}</small>` : ""}`, time(s.liftDurationMs), "mr-time mr-warn")}
         ${stat("\uD558\uC774\uD06C\uC5C5 \uC2DC\uAC04", time(s.ascentDurationMs), "mr-time mr-ok")}
-        ${stat("\uC815\uC9C0 \uBC0F \uD734\uC2DD \uC2DC\uAC04", time(s.stopDurationMs), "mr-time mr-muted")}
-        ${stat("\uBBF8\uBD84\uB958 \uC2DC\uAC04", time(s.unknownDurationMs), "mr-time mr-unknown")}
+        ${stat("\uD734\uC2DD \uC2DC\uAC04", time(s.stopDurationMs), "mr-time mr-rest")}
+        ${stat("\uBBF8\uD655\uC778 \uC2DC\uAC04", time(s.unknownDurationMs), "mr-time mr-unknown")}
         ${stat("\uC77C\uC2DC\uC815\uC9C0 \uC2DC\uAC04", time(s.pauseDurationMs), "mr-time mr-muted")}
-        ${stat("GPS \uB2E8\uC808 \uC2DC\uAC04", time(s.gpsGapDurationMs), "mr-time mr-gap")}
+        ${stat("\uAE30\uB85D \uACF5\uBC31 \uC2DC\uAC04", time(s.gpsGapDurationMs), "mr-time mr-gap")}
       </div>
-      ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon("favorite", "mr-err mr-fill")}<div><b class="mr-block">\uC2EC\uBC15\uC218 (HEART RATE)</b><span class="mr-small">\uAE30\uB85D \uD30C\uC77C\uC758 \uC2EC\uBC15 \uB370\uC774\uD130</span></div></div>
+      ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon2("favorite", "mr-err mr-fill")}<div><b class="mr-block">\uC2EC\uBC15\uC218 (HEART RATE)</b><span class="mr-small">\uAE30\uB85D \uD30C\uC77C\uC758 \uC2EC\uBC15 \uB370\uC774\uD130</span></div></div>
         <div class="mr-right"><b class="mr-block">\uD3C9\uADE0 ${hr.avg} bpm</b><span class="mr-small">\uCD5C\uB300 ${hr.max} bpm</span></div></div>` : ""}
-    </section>
-    <section class="mr-card mr-pad mr-stack-lg">
-      <div><div class="mr-row"><h3 class="mr-h2-text">\uC2DC\uAC04 \uBE44\uC728 \uBD84\uC11D</h3><span class="mr-mono">${shares ? `TOTAL ${formatShortDuration(shares.total)}` : ""}</span></div>
+      <div class="mr-sub mr-pad-sm"><div class="mr-row"><b class="mr-h3-sm">\uC2DC\uAC04 \uBE44\uC728 \uBD84\uC11D</b><span class="mr-mono">${shares ? `TOTAL ${formatShortDuration(shares.total)}` : ""}</span></div>
         ${shares ? `<div class="mr-ratio">${shares.items.filter((i) => i.ms > 0).map((i) => `<div style="width:${i.pct}%;background:${SEGMENT_STYLE[i.type].color}" title="${SEGMENT_STYLE[i.type].label} ${i.pct}%"></div>`).join("")}</div>
-        <div class="mr-ratio-legend">${shares.items.filter((i) => i.ms > 0).map((i) => `<span><i style="background:${SEGMENT_STYLE[i.type].color}"></i>${SEGMENT_STYLE[i.type].label} ${i.pct}%</span>`).join("")}</div>` : '<p class="mr-small">\uAD6C\uAC04 \uBD84\uC11D \uACB0\uACFC\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>
-      <div class="mr-readout" data-readout aria-live="polite">\uADF8\uB798\uD504\uB97C \uD130\uCE58\uD558\uAC70\uB098 \uB4DC\uB798\uADF8\uD558\uBA74 \uC2DC\uAC01\uBCC4 \uACE0\uB3C4\uC640 \uC18D\uB3C4\uB97C \uD45C\uC2DC\uD569\uB2C8\uB2E4.</div>
-      <div class="mr-chart-grid">
-        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>\uACE0\uB3C4 \uBCC0\uD654 \uADF8\uB798\uD504</b><span class="mr-mono mr-accent">${range ? `${whole(range.min)}m \u2013 ${whole(range.max)}m` : "\u2014"}</span></div>${chart(series, "elevation", "#38BDF8", x0, x1, { fill: true })}</div>
-        <div class="mr-sub mr-pad-sm"><div class="mr-row"><b>\uC18D\uB3C4 \uBCC0\uD654 \uADF8\uB798\uD504</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${kmh(s.maxSpeedMps)} km/h` : "\u2014"}</span></div>${chart(series, "speed", "#10B981", x0, x1)}</div>
-      </div>
-    </section>
-    <section class="mr-card mr-pad mr-stack">
-      <div class="mr-row"><h3 class="mr-h2-text">\uAC1C\uBCC4 \uB77C\uC774\uB529 \uAD6C\uAC04 (RUNS)</h3><span class="mr-mono">\uCD1D ${runs.length}\uAC1C \uAD6C\uAC04</span></div>
-      <div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
-        <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} \uCD9C\uBC1C` : `\uD65C\uC8FC ${r.index}`}</b>
-          <span class="mr-small">\uAC70\uB9AC ${km(r.distanceM) ?? "\u2014"}km \xB7 \uD558\uAC15 ${whole(r.dropM) ?? "\u2014"}m \xB7 ${formatDuration(r.durationMs)}</span></div></div>
-        <div class="mr-right"><b class="mr-accent mr-block">${kmh(r.maxSpeedMps) ?? "\u2014"} km/h</b><span class="mr-small">\uCD5C\uACE0 \uC18D\uB3C4</span></div></button>`).join("") : '<p class="mr-small">\uBD84\uC11D\uB41C \uD65C\uC8FC \uAD6C\uAC04\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>
-    </section>`}
+        <div class="mr-ratio-legend">${shares.items.filter((i) => i.ms > 0).map((i) => `<span><i style="background:${SEGMENT_STYLE[i.type].color}"></i>${SEGMENT_STYLE[i.type].label}${i.type === "LIFT" && s.liftEstimatedDurationMs ? s.liftEstimatedDurationMs >= s.liftDurationMs ? "(\uCD94\uC815)" : "(\uCD94\uC815 \uD3EC\uD568)" : ""} ${i.pct}%</span>`).join("")}</div>
+        ${s.gpsGapDurationMs ? `<p class="mr-small mr-gap-note">\uAE30\uB85D \uACF5\uBC31\uC740 GPS \uC704\uCE58\uAC00 \uC800\uC7A5\uB418\uC9C0 \uC54A\uC740 \uC2DC\uAC04\uC73C\uB85C, \uD734\uC2DD\xB7\uB300\uAE30\xB7\uAE30\uB85D \uC911\uB2E8 \uB4F1\uC774 \uD3EC\uD568\uB420 \uC218 \uC788\uC2B5\uB2C8\uB2E4.</p>` : ""}` : '<p class="mr-small">\uAD6C\uAC04 \uBD84\uC11D \uACB0\uACFC\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}</div>`)}`}
     <section class="mr-card mr-pad mr-stack-sm">
-      <div class="mr-row"><h3 class="mr-h2-text">\uB77C\uC774\uB529 \uBA54\uBAA8</h3><button type="button" class="mr-link mr-soon" disabled aria-disabled="true" title="\uBA54\uBAA8 \uC218\uC815 \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">\uBA54\uBAA8 \uC218\uC815 (\uC900\uBE44 \uC911)</button></div>
-      <p class="mr-small">\uB4F1\uB85D\uB41C \uBA54\uBAA8\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</p>
+      <div class="mr-row"><h3 class="mr-h2-text">\uB77C\uC774\uB529 \uBA54\uBAA8</h3>${editable ? `<button type="button" class="mr-link" data-action="edit" data-focus-field="memo">${memo ? "\uBA54\uBAA8 \uC218\uC815" : "\uBA54\uBAA8 \uCD94\uAC00"}</button>` : ""}</div>
+      ${memo ? `<p class="mr-memo">${esc(memo)}</p>` : '<p class="mr-small">\uB4F1\uB85D\uB41C \uBA54\uBAA8\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</p>'}
     </section>
   </main>
-  <footer class="mr-dock mr-dock-4">
-    ${[["photo_library", "\uC0AC\uC9C4 \uC568\uBC94"], ["edit_note", "\uB77C\uC774\uB529 \uBA54\uBAA8"], ["3d_rotation", "3D \uB9AC\uD50C\uB808\uC774"], ["share", "SNS \uACF5\uC720"]].map(([i, l]) => `<button type="button" class="mr-dock-item mr-soon" disabled aria-disabled="true" title="${l} \xB7 \uB2E4\uC74C \uB2E8\uACC4\uC5D0\uC11C \uC81C\uACF5">${icon(i)}<span>${l}</span><small>\uC900\uBE44 \uC911</small></button>`).join("")}
-  </footer>
-  ${openRun2 ? runModal(openRun2) : ""}`;
+  ${openRun2 ? runModal(openRun2) : state.gpsModal ? gpsModal(a, resort, range) : ""}
+  ${state.deleteConfirm ? `<div class="mr-modal mr-delete-overlay" data-modal="delete" data-backdrop role="presentation">
+    <section class="mr-dialog mr-delete-dialog" role="alertdialog" aria-modal="true" aria-labelledby="mrDeleteTitle" aria-describedby="mrDeleteMessage">
+      <h2 id="mrDeleteTitle">\uC774 \uB77C\uC774\uB529 \uAE30\uB85D\uC744 \uC0AD\uC81C\uD560\uAE4C\uC694?</h2>
+      <p id="mrDeleteMessage">\uC0AD\uC81C\uD55C \uAE30\uB85D\uC740 \uB418\uB3CC\uB9B4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.</p>
+      ${state.deleteError ? `<p class="mr-err" role="alert">${esc(state.deleteError)}</p>` : ""}
+      <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="delete-cancel" ${state.deleting ? "disabled" : ""}>\uCDE8\uC18C</button>
+      <button type="button" class="mr-btn mr-btn-danger" data-action="delete-confirm" ${state.deleting ? "disabled" : ""}>${state.deleting ? "\uC0AD\uC81C \uC911\u2026" : "\uC0AD\uC81C"}</button></div>
+    </section></div>` : ""}`;
+  }
+  function editView(a) {
+    const d = state.edit;
+    const preview = d.photo ? d.photoUrl ||= URL.createObjectURL(d.photo.blob) : null;
+    return `${header({ kicker: "EDIT RIDE", title: "\uB77C\uC774\uB529 \uD3B8\uC9D1" })}
+  <main class="mr-main mr-main-dock mr-edit">
+    ${d.error ? `<section class="mr-card mr-pad mr-alert" role="alert">${icon2("error", "mr-err")}<div><b>\uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4</b><p>${esc(d.error)}</p></div></section>` : ""}
+    <section class="mr-card mr-pad mr-stack-sm">
+      <label class="mr-field"><span>\uB77C\uC774\uB529 \uC81C\uBAA9</span><input type="text" id="mrEditTitle" data-input="edit-title" maxlength="${RIDE_EDIT_LIMITS.title}" value="${esc(d.title)}" placeholder="${esc(a.name)}" autocomplete="off"></label>
+      <p class="mr-small">\uBE44\uC6CC \uB450\uBA74 \uC6D0\uB798 \uC81C\uBAA9(${esc(a.name)})\uC744 \uC0AC\uC6A9\uD569\uB2C8\uB2E4.</p>
+    </section>
+    <section class="mr-card mr-pad mr-stack-sm">
+      <div class="mr-row"><span class="mr-label mr-muted-label">\uC0AC\uC9C4</span><span class="mr-mono">${d.photo ? `${d.photo.width}\xD7${d.photo.height} \xB7 ${esc(formatBytes(d.photo.bytes))}` : "1\uC7A5"}</span></div>
+      <div class="mr-edit-photo">${preview ? `<img src="${preview}" alt="\uB77C\uC774\uB529 \uC0AC\uC9C4 \uBBF8\uB9AC\uBCF4\uAE30">` : `<div class="mr-edit-photo-empty">${icon2(d.photoBusy ? "progress_activity" : "add_photo_alternate", d.photoBusy ? "mr-spin" : "")}<span>${d.photoBusy ? "\uC0AC\uC9C4 \uC555\uCD95 \uC911\u2026" : "\uB4F1\uB85D\uB41C \uC0AC\uC9C4\uC774 \uC5C6\uC2B5\uB2C8\uB2E4"}</span></div>`}</div>
+      <div class="mr-edit-actions">
+        <label class="mr-btn mr-btn-ghost${d.photoBusy ? " is-disabled" : ""}">${icon2(d.photo ? "swap_horiz" : "add_photo_alternate")}<span>${d.photo ? "\uC0AC\uC9C4 \uAD50\uCCB4" : "\uC0AC\uC9C4 \uCD94\uAC00"}</span>
+          <input type="file" accept="image/*" class="mr-sr" data-input="edit-photo" ${d.photoBusy ? "disabled" : ""}></label>
+        ${d.photo ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="photo-remove" ${d.photoBusy ? "disabled" : ""}>${icon2("delete")}<span>\uC0AC\uC9C4 \uC0AD\uC81C</span></button>` : ""}
+      </div>
+      <p class="mr-small">\uAE34 \uBCC0 1920px \xB7 500KB \uC774\uD558\uB85C \uC555\uCD95\uD574 \uC774 \uAE30\uAE30\uC5D0\uB9CC \uC800\uC7A5\uD569\uB2C8\uB2E4.</p>
+    </section>
+    <section class="mr-card mr-pad mr-stack-sm">
+      <label class="mr-field"><span class="mr-row">\uB77C\uC774\uB529 \uBA54\uBAA8<span class="mr-mono" data-memo-count>${d.memo.length}/${RIDE_EDIT_LIMITS.memo}</span></span>
+      <textarea id="mrEditMemo" data-input="edit-memo" maxlength="${RIDE_EDIT_LIMITS.memo}" rows="6" placeholder="\uC124\uC9C8, \uD568\uAED8 \uD0C4 \uC0AC\uB78C, \uAE30\uC5B5\uD560 \uB0B4\uC6A9\uC744 \uC801\uC5B4 \uB450\uC138\uC694.">${esc(d.memo)}</textarea></label>
+    </section>
+  </main>
+  <footer class="mr-dock mr-dock-2">
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="back" ${d.saving ? "disabled" : ""}>\uCDE8\uC18C</button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="save-edit" ${d.saving || d.photoBusy ? "disabled" : ""}>${d.saving ? "\uC800\uC7A5 \uC911\u2026" : "\uC800\uC7A5"}</button>
+  </footer>`;
+  }
+  function openEdit(field) {
+    const a = state.mapActivity;
+    if (state.view !== "detail" || !a || !canEditRideActivity(a, currentUserId())) return;
+    const e = editOf(a);
+    state.edit = {
+      activityId: a.id,
+      title: e?.title || "",
+      memo: e?.memo || "",
+      photo: e?.photo || null,
+      photoUrl: null,
+      dirty: false,
+      saving: false,
+      photoBusy: false,
+      error: null,
+      focus: field || "title"
+    };
+    state.detailScroll = screen.scrollTop;
+    go("edit");
+  }
+  function dropEdit() {
+    if (state.edit?.photoUrl) URL.revokeObjectURL(state.edit.photoUrl);
+    state.edit = null;
+  }
+  async function choosePhoto(file) {
+    const d = state.edit;
+    if (!d || !file) return;
+    d.photoBusy = true;
+    d.error = null;
+    await render({ focus: false });
+    try {
+      const photo = await compressRidePhoto(file);
+      if (state.edit !== d) return;
+      if (d.photoUrl) URL.revokeObjectURL(d.photoUrl);
+      d.photo = photo;
+      d.photoUrl = null;
+      d.dirty = true;
+    } catch (error) {
+      if (state.edit === d) d.error = error?.code ? error.message : "\uC0AC\uC9C4\uC744 \uCC98\uB9AC\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.";
+    } finally {
+      if (state.edit === d) {
+        d.photoBusy = false;
+        await render({ focus: false });
+      }
+    }
+  }
+  async function saveEdit() {
+    const d = state.edit;
+    if (!d || d.saving || d.photoBusy) return;
+    d.saving = true;
+    d.error = null;
+    await render({ focus: false });
+    try {
+      await saveRideActivityEdit(d.activityId, { title: d.title, memo: d.memo, photo: d.photo }, { userId: currentUserId() });
+      dropEdit();
+      state.activities = null;
+      state.view = "detail";
+      await render({ focus: false });
+      screen.scrollTop = state.detailScroll ?? 0;
+      screen.querySelector('[data-action="edit"]')?.focus({ preventScroll: true });
+    } catch (error) {
+      console.warn("MY RIDE edit save failed:", error?.name || "unknown");
+      if (state.edit !== d) return;
+      d.saving = false;
+      d.error = error?.name === "NotAllowedError" ? "\uB2E4\uB978 \uACC4\uC815\uC758 \uAE30\uB85D\uC740 \uD3B8\uC9D1\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." : error?.name === "QuotaExceededError" ? "\uAE30\uAE30 \uC800\uC7A5 \uACF5\uAC04\uC774 \uBD80\uC871\uD569\uB2C8\uB2E4." : "\uAE30\uAE30 \uC800\uC7A5\uC18C\uC5D0 \uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.";
+      await render({ focus: false });
+    }
+  }
+  function leaveEdit() {
+    const d = state.edit;
+    if (d?.saving || d?.photoBusy) return true;
+    if (d?.dirty && !window.confirm("\uC800\uC7A5\uD558\uC9C0 \uC54A\uC740 \uBCC0\uACBD \uC0AC\uD56D\uC774 \uC788\uC2B5\uB2C8\uB2E4. \uD3B8\uC9D1\uC744 \uC885\uB8CC\uD560\uAE4C\uC694?")) return true;
+    dropEdit();
+    state.view = "detail";
+    void render({ focus: false }).then(() => {
+      screen.scrollTop = state.detailScroll ?? 0;
+      screen.querySelector('[data-action="edit"]')?.focus({ preventScroll: true });
+    });
+    return true;
+  }
+  function shareView() {
+    const c = state.share;
+    return `${header({ kicker: "SHARE CARD", title: "SNS \uACF5\uC720 \uCE74\uB4DC" })}
+  <main class="mr-main mr-main-dock mr-share">
+    <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="\uACF5\uC720 \uCE74\uB4DC \uBBF8\uB9AC\uBCF4\uAE30 (1080\xD71920)">` : `<div class="mr-share-wait">${icon2(c.error ? "error" : "progress_activity", c.error ? "mr-err" : "mr-spin")}<span>${esc(c.error || "\uACF5\uC720 \uCE74\uB4DC\uB97C \uB9CC\uB4DC\uB294 \uC911\u2026")}</span></div>`}</figure>
+    <p class="mr-small mr-share-note" role="status">${esc(c.status || "\uCE74\uB4DC\uB294 \uC774 \uAE30\uAE30\uC5D0\uC11C\uB9CC \uB9CC\uB4E4\uC5B4\uC9C0\uBA70 \uC11C\uBC84\uC5D0 \uC62C\uB77C\uAC00\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.")}</p>
+  </main>
+  <footer class="mr-dock mr-dock-2">
+    <button type="button" class="mr-btn mr-btn-ghost" data-action="card-save" ${c.url && !c.busy ? "" : "disabled"}>${icon2("download")}<span>\uC774\uBBF8\uC9C0 \uC800\uC7A5</span></button>
+    <button type="button" class="mr-btn mr-btn-primary" data-action="card-share" ${c.url && !c.busy ? "" : "disabled"}>${icon2("share")}<span>\uACF5\uC720</span></button>
+  </footer>`;
+  }
+  var nativePlugins = {};
+  function nativePlugin(name) {
+    const cap = typeof window !== "undefined" ? window.Capacitor : null;
+    if (!cap?.isNativePlatform?.()) return null;
+    nativePlugins[name] ||= cap.registerPlugin ? cap.registerPlugin(name) : cap.Plugins?.[name] || null;
+    return nativePlugins[name];
+  }
+  var blobBase64 = (blob) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  function cardFileName(a) {
+    const d = new Date(activityDate(a));
+    const day = Number.isFinite(d.getTime()) ? `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}` : "ride";
+    return `powderline-ride-${day}-${String(a.id).replace(/[^a-z0-9]/gi, "").slice(-6) || "card"}.png`;
+  }
+  async function openShare() {
+    const a = state.mapActivity;
+    if (state.view !== "detail" || !a || !canEditRideActivity(a, currentUserId())) return;
+    state.detailScroll = screen.scrollTop;
+    const c = { activityId: a.id, blob: null, url: null, busy: true, error: null, status: null, fileName: cardFileName(a) };
+    state.share = c;
+    go("share");
+    try {
+      const d = derived(a);
+      const extras = await loadEstimatedLifts(a).catch(() => []);
+      const points = a.tracks.flatMap((track) => track.points);
+      const edit = editOf(a);
+      const canvas = await renderShareCard({
+        activity: a,
+        title: titleOf(a),
+        memo: edit?.memo || null,
+        photo: edit?.photo?.blob || null,
+        resort: resortOf(a),
+        series: d.series,
+        timeline: d.timeline,
+        extras,
+        bearing: window.PowderlineAutoBearing?.elevationBearing(points)?.bearing ?? 0
+      });
+      const blob = await shareCardBlob(canvas);
+      if (state.share !== c) return;
+      Object.assign(c, { blob, url: URL.createObjectURL(blob), busy: false });
+    } catch (error) {
+      console.warn("MY RIDE share card failed:", error?.name || "unknown");
+      if (state.share === c) Object.assign(c, { busy: false, error: "\uACF5\uC720 \uCE74\uB4DC\uB97C \uB9CC\uB4E4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." });
+    }
+    if (state.share === c && state.view === "share") void render({ focus: false });
+  }
+  function dropShare() {
+    if (state.share?.url) URL.revokeObjectURL(state.share.url);
+    state.share = null;
+  }
+  function leaveShare() {
+    dropShare();
+    state.view = "detail";
+    void render({ focus: false }).then(() => {
+      screen.scrollTop = state.detailScroll ?? 0;
+      screen.querySelector('[data-action="share"]')?.focus({ preventScroll: true });
+    });
+    return true;
+  }
+  function shareStatus(text) {
+    if (!state.share) return;
+    state.share.status = text;
+    const el = screen.querySelector(".mr-share-note");
+    if (el) el.textContent = text;
+  }
+  function downloadCard(c) {
+    const link = Object.assign(document.createElement("a"), { href: c.url, download: c.fileName });
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+  async function saveCard() {
+    const c = state.share;
+    if (!c?.blob || c.busy) return;
+    const fs = nativePlugin("Filesystem");
+    try {
+      if (fs) {
+        c.busy = true;
+        await fs.requestPermissions?.().catch(() => null);
+        await fs.writeFile({ path: `POWDERLINE/${c.fileName}`, data: await blobBase64(c.blob), directory: "DOCUMENTS", recursive: true });
+        shareStatus(`\uBB38\uC11C/POWDERLINE \uD3F4\uB354\uC5D0 \uC800\uC7A5\uD588\uC2B5\uB2C8\uB2E4. (${c.fileName})`);
+      } else {
+        downloadCard(c);
+        shareStatus("\uC774\uBBF8\uC9C0\uB97C \uB2E4\uC6B4\uB85C\uB4DC\uD588\uC2B5\uB2C8\uB2E4.");
+      }
+    } catch (error) {
+      console.warn("MY RIDE card save failed:", error?.message || error?.name || "unknown");
+      shareStatus("\uC774\uBBF8\uC9C0\uB97C \uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
+    } finally {
+      c.busy = false;
+    }
+  }
+  async function sendCard() {
+    const c = state.share;
+    if (!c?.blob || c.busy) return;
+    const share = nativePlugin("Share"), fs = nativePlugin("Filesystem");
+    const title = "POWDERLINE MY RIDING";
+    try {
+      if (share && fs) {
+        c.busy = true;
+        const written = await fs.writeFile({ path: c.fileName, data: await blobBase64(c.blob), directory: "CACHE" });
+        await share.share({ title, dialogTitle: "\uACF5\uC720 \uCE74\uB4DC \uBCF4\uB0B4\uAE30", files: [written.uri] });
+        return;
+      }
+      const file = new File([c.blob], c.fileName, { type: "image/png" });
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title });
+        return;
+      }
+      downloadCard(c);
+      shareStatus("\uC774 \uBE0C\uB77C\uC6B0\uC800\uB294 \uC774\uBBF8\uC9C0 \uACF5\uC720\uB97C \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uC544 \uC774\uBBF8\uC9C0\uB97C \uB2E4\uC6B4\uB85C\uB4DC\uD588\uC2B5\uB2C8\uB2E4.");
+    } catch (error) {
+      if (error?.name === "AbortError" || /cancel/i.test(error?.message || "")) return;
+      console.warn("MY RIDE card share failed:", error?.message || error?.name || "unknown");
+      shareStatus("\uACF5\uC720\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
+    } finally {
+      c.busy = false;
+    }
+  }
+  function fold(key, title, meta, body) {
+    const open2 = state.folds[key];
+    return `<section class="mr-card mr-pad mr-stack-sm mr-fold" data-fold="${key}">
+    <div class="mr-row"><div class="mr-h2"><h3 class="mr-h2-text">${esc(title)}</h3>${meta ? `<span class="mr-mono">${esc(meta)}</span>` : ""}</div>
+      <button type="button" class="mr-fold-btn" data-action="fold" data-fold-key="${key}" aria-expanded="${open2}" aria-controls="mrFold-${key}">${open2 ? "\uC811\uAE30" : "\uC0C1\uC138\uBCF4\uAE30"}${icon2(open2 ? "expand_less" : "expand_more")}</button></div>
+    <div class="mr-fold-body mr-stack" id="mrFold-${key}"${open2 ? "" : " hidden"}>${body}</div>
+  </section>`;
+  }
+  function toggleFold(button) {
+    const key = button.dataset.foldKey, open2 = !state.folds[key];
+    state.folds[key] = open2;
+    screen.querySelector(`#mrFold-${key}`).hidden = !open2;
+    button.setAttribute("aria-expanded", String(open2));
+    button.innerHTML = `${open2 ? "\uC811\uAE30" : "\uC0C1\uC138\uBCF4\uAE30"}${icon2(open2 ? "expand_less" : "expand_more")}`;
+  }
+  function chartsBlock(c, s, range) {
+    return `<div class="mr-charts" data-charts>
+    <div class="mr-readout" data-readout aria-live="polite">\uC2DC\uAC01 \xB7 \uACE0\uB3C4 \xB7 \uC18D\uB3C4</div>
+    <div class="mr-chart-grid">
+      <div class="mr-chart-row"><div class="mr-row"><b>\uACE0\uB3C4</b><span class="mr-mono mr-accent">${range ? `${whole(range.min)}m \u2013 ${whole(range.max)}m` : "\u2014"}</span></div>${chart(c.series, "elevation", c.x0, c.x1, c.timeline, c.activity, { fill: true })}</div>
+      <div class="mr-chart-row"><div class="mr-row"><b>\uC18D\uB3C4</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${kmh(s.maxSpeedMps)} km/h` : "\u2014"}</span></div>${chart(c.series, "speed", c.x0, c.x1, c.timeline, c.activity)}</div>
+    </div></div>`;
+  }
+  function gpsArea(activity, { slot, chartContext, summary, range, place }) {
+    return `<div class="mr-gps-area">
+    <div class="mr-map-slot" data-map-slot="${slot}">${routeSvg(activity, { w: 400, h: 220 })}</div>
+    <div class="mr-gps-location"><span>${esc(place || "\uC704\uCE58 \uBBF8\uD655\uC778")}${range ? ` \xB7 PEAK ${whole(range.max)}m \u2192 BASE ${whole(range.min)}m` : ""}</span>
+      <button type="button" class="mr-dialog-close" data-action="map-fit" aria-label="\uACBD\uB85C \uC804\uCCB4 \uBCF4\uAE30" title="\uACBD\uB85C \uC804\uCCB4 \uBCF4\uAE30">${icon2("fit_screen")}</button></div>
+    ${chartContext ? chartsBlock(chartContext, summary, range) : ""}
+  </div>`;
+  }
+  function gpsModal(activity, resort, range) {
+    return `<div class="mr-modal mr-gps-overlay" data-backdrop data-modal="gps" role="presentation">
+    <section class="mr-dialog mr-gps-dialog" role="dialog" aria-modal="true" aria-labelledby="mrGpsTitle">
+      <header class="mr-dialog-head"><h2 id="mrGpsTitle" tabindex="-1">GPS \uACBD\uB85C</h2></header>
+      ${legend(activity)}
+      ${gpsArea(activity, { slot: "ride", chartContext: state.chart, summary: activity.summary || {}, range, place: resort?.name })}
+    </section></div>`;
+  }
+  function runSlice(a, r) {
+    const { trackIndex, start, end } = r.range, track = a.tracks[trackIndex];
+    const points = track.points.slice(start, end + 1);
+    const breaks = track.breaks.filter((b) => b.afterPointIndex >= start && b.afterPointIndex < end).map((b) => ({ ...b, afterPointIndex: b.afterPointIndex - start }));
+    return {
+      ...a,
+      id: `${a.id}#run${r.index}`,
+      tracks: [{ ...track, points, breaks }],
+      segments: [{ type: "RUN", trackIndex: 0, startPoint: 0, endPoint: points.length - 1, method: "descent_merge_v4", liftId: null }]
+    };
   }
   var compactDuration = (ms) => {
     if (ms == null || !Number.isFinite(ms)) return "\u2014";
@@ -23514,12 +24802,21 @@
   };
   function runModal(r) {
     const tile = (label, value, cls = "") => `<div><span>${label}</span><b class="${cls}">${value}</b></div>`;
-    return `<div class="mr-modal" data-backdrop role="presentation">
-    <section class="mr-dialog" role="dialog" aria-modal="true" aria-labelledby="mrRunTitle">
-      <header class="mr-dialog-head"><h2 id="mrRunTitle" tabindex="-1"><span class="mr-run-no">R${r.index}</span>${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} \uCD9C\uBC1C` : `\uD65C\uC8FC ${r.index}`}</h2>
-        <span class="mr-dialog-actions"><button type="button" class="mr-dialog-close" data-action="map-fit" aria-label="\uAD6C\uAC04 \uC804\uCCB4 \uBCF4\uAE30" title="\uAD6C\uAC04 \uC804\uCCB4 \uBCF4\uAE30">${icon("fit_screen")}</button>
-        <button type="button" class="mr-dialog-close" data-action="close-run" aria-label="\uB2EB\uAE30">${icon("close")}</button></span></header>
-      <div class="mr-map-slot mr-map-slot-run" data-map-slot="run"><div class="mr-route-empty">${icon("map")}<span>3D \uC9C0\uB3C4\uB97C \uD45C\uC2DC\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4</span></div></div>
+    const slice = runSlice(state.mapActivity, r);
+    const d = derived(slice);
+    const xs = d.series.map((p) => p.x);
+    state.runChart = d.series.length ? { series: d.series, x0: Math.min(...xs), x1: Math.max(...xs), timeline: d.timeline, activity: slice, root: ".mr-run-dialog" } : null;
+    const z = slice.tracks[0].points.map((q) => q.elevationM).filter((v) => v != null && Number.isFinite(v));
+    return `<div class="mr-modal mr-gps-overlay" data-backdrop data-modal="run" role="presentation">
+    <section class="mr-dialog mr-gps-dialog mr-run-dialog" role="dialog" aria-modal="true" aria-labelledby="mrRunTitle">
+      <header class="mr-dialog-head"><h2 id="mrRunTitle" tabindex="-1"><span class="mr-run-no">R${r.index}</span>${r.startedAt ? `${new Date(r.startedAt).toTimeString().slice(0, 5)} \uCD9C\uBC1C` : `\uD65C\uC8FC ${r.index}`}</h2></header>
+      ${gpsArea(slice, {
+      slot: "run",
+      chartContext: state.runChart,
+      summary: { maxSpeedMps: r.maxSpeedMps },
+      range: z.length ? { min: Math.min(...z), max: Math.max(...z) } : null,
+      place: resortOf(state.mapActivity)?.name
+    })}
       <div class="mr-key-stats mr-run-stats">
         ${tile("\uAC70\uB9AC", val(km(r.distanceM), "km"), "mr-accent")}
         ${tile("\uC18C\uC694 \uC2DC\uAC04", esc(compactDuration(r.durationMs)))}
@@ -23534,7 +24831,21 @@
     let html;
     try {
       if (state.view === "import") html = importView();
-      else if (state.view === "detail") {
+      else if (state.view === "share") {
+        if (!state.share) {
+          state.view = "detail";
+          return render({ focus });
+        }
+        html = shareView();
+      } else if (state.view === "edit") {
+        const activity = state.edit && ((await loadActivities()).find((a) => a.id === state.edit.activityId) || await getRideActivity(state.edit.activityId));
+        if (!activity) {
+          dropEdit();
+          state.view = "list";
+          return render({ focus });
+        }
+        html = editView(activity);
+      } else if (state.view === "detail") {
         const activity = (await loadActivities()).find((a) => a.id === state.detailId) || await getRideActivity(state.detailId);
         if (!activity) {
           state.view = "list";
@@ -23550,10 +24861,11 @@
       }
     } catch (error) {
       console.warn("MY RIDE render failed:", error);
-      html = `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D" })}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon("error", "mr-err")}<div><b>\uAE30\uAE30 \uC800\uC7A5\uC18C\uB97C \uC5F4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.</b><p>\uBE0C\uB77C\uC6B0\uC800 \uC800\uC7A5 \uACF5\uAC04 \uC124\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694.</p></div></section></main>`;
+      html = `${header({ kicker: "MY RIDE", title: "\uB0B4 \uB77C\uC774\uB529 \uAE30\uB85D" })}<main class="mr-main"><section class="mr-card mr-pad mr-alert" role="alert">${icon2("error", "mr-err")}<div><b>\uAE30\uAE30 \uC800\uC7A5\uC18C\uB97C \uC5F4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.</b><p>\uBE0C\uB77C\uC6B0\uC800 \uC800\uC7A5 \uACF5\uAC04 \uC124\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694.</p></div></section></main>`;
     }
     if (screen.hidden) return;
     const searching = document.activeElement?.dataset?.input === "query";
+    const previousScroll = screen.scrollTop;
     screen.innerHTML = html;
     screen.dataset.view = state.view;
     placeMap();
@@ -23562,10 +24874,15 @@
       q?.focus();
       q?.setSelectionRange(q.value.length, q.value.length);
     } else if (state.runModal != null) screen.querySelector("#mrRunTitle")?.focus({ preventScroll: true });
-    else if (focus) {
+    else if (state.gpsModal) screen.querySelector("#mrGpsTitle")?.focus({ preventScroll: true });
+    else if (focus && state.view === "edit") {
+      screen.scrollTop = 0;
+      screen.querySelector(state.edit?.focus === "memo" ? "#mrEditMemo" : "#mrEditTitle")?.focus({ preventScroll: false });
+    } else if (focus) {
       screen.scrollTop = 0;
       screen.querySelector("#mrTitle")?.focus({ preventScroll: true });
     }
+    if (!focus && (state.view === "detail" || state.view === "edit")) screen.scrollTop = previousScroll;
     void refreshEntry();
   }
   function placeMap() {
@@ -23573,34 +24890,118 @@
     const runSlot = screen.querySelector('[data-map-slot="run"]');
     const run = runSlot && state.runModal != null ? derived(state.mapActivity).runs[state.runModal] : null;
     if (run) show(runSlot, state.mapActivity, { range: run.range });
-    else show(screen.querySelector('[data-map-slot="ride"]'), state.mapActivity);
+    else if (state.gpsModal && show(screen.querySelector('[data-map-slot="ride"]'), state.mapActivity)) {
+      const activity = state.mapActivity;
+      void loadEstimatedLifts(activity).then((extras) => {
+        setExtras(activity.id, extras);
+        if (state.gpsModal && state.runModal == null && state.lastCursor?.c === state.chart && state.mapActivity?.id === activity.id)
+          showAt(state.lastCursor.t, { c: state.chart });
+      });
+    }
   }
+  var hm2 = (t) => new Date(t).toTimeString().slice(0, 8);
+  function showAt(t, { exact = false, c = activeChart() } = {}) {
+    if (!c || !Number.isFinite(t)) return;
+    state.lastCursor = { t, c };
+    const entry = timelineAt(c.timeline, t);
+    const hit = sampleAt(c.series, t);
+    const measured = Boolean(entry?.measured && hit?.sample && !hit.gap);
+    const x = measured && !exact ? hit.sample.x : t;
+    const at = Math.min(1, Math.max(0, (x - c.x0) / Math.max(c.x1 - c.x0, 1)));
+    const root = screen.querySelector(c.root) || screen;
+    root.querySelectorAll(".mr-chart-box .mr-cursor").forEach((cursor) => {
+      cursor.hidden = false;
+      cursor.style.left = `${(at * 100).toFixed(2)}%`;
+      cursor.style.borderLeftColor = SEGMENT_STYLE[entry?.type || "UNKNOWN"].color;
+    });
+    const out = root.querySelector("[data-readout]");
+    if (out && entry) {
+      const style = SEGMENT_STYLE[entry.type];
+      const inferred = !measured;
+      const kind = inferred ? '<em class="mr-kind is-est">\uCD94\uC815 \uC704\uCE58\xB7\uAC12</em>' : '<em class="mr-kind">\uC2E4\uC81C \uAE30\uB85D</em>';
+      const z = inferred ? displayValueAt(c.series, "elevation", t, { interpolate: true }) : hit.sample.elevation;
+      const speed = inferred ? displayValueAt(c.series, "speed", t, { interpolate: true }) : hit.sample.speed;
+      const values = `<span>${esc(hm2(t))}</span><span>\uACE0\uB3C4 <b>${z == null ? "\u2014" : `${esc(whole(z))} m`}</b></span><span>\uC18D\uB3C4 <b>${speed == null ? "\u2014" : `${esc(kmh(speed))} km/h`}</b></span>`;
+      out.innerHTML = `<b class="mr-seg"><i style="background:${style.color}"></i>${esc(style.label)}</b>${kind}
+      <span class="mr-seg-time">${esc(hm2(entry.t0))}\u2013${esc(hm2(entry.t1))} \xB7 ${esc(formatDuration(entry.t1 - entry.t0))}</span>${values}`;
+    }
+    const fixes = derived(c.activity).fixes;
+    let position = null;
+    if (measured) {
+      let lo = 0, hi = fixes.length - 1;
+      while (hi - lo > 1) {
+        const mid = lo + hi >> 1;
+        if (fixes[mid].t <= x) lo = mid;
+        else hi = mid;
+      }
+      const f = Math.abs(fixes[lo].t - x) <= Math.abs(fixes[hi].t - x) ? fixes[lo] : fixes[hi];
+      if (f && Math.abs(f.t - x) <= 12e4) position = [f.lng, f.lat];
+    } else if (entry) {
+      const part = entry.estimated && derived(c.activity).extras?.find((e) => e.t0 === entry.t0 && e.t1 === entry.t1);
+      if (part?.coords?.length > 1) {
+        const coords = part.coords, lengths = [0];
+        for (let i2 = 1; i2 < coords.length; i2++) lengths.push(lengths[i2 - 1] + meters2({ lng: coords[i2 - 1][0], lat: coords[i2 - 1][1] }, { lng: coords[i2][0], lat: coords[i2][1] }));
+        const target = lengths.at(-1) * Math.max(0, Math.min(1, (t - entry.t0) / Math.max(1, entry.t1 - entry.t0)));
+        let i = 1;
+        while (i < lengths.length - 1 && lengths[i] < target) i++;
+        const f = (target - lengths[i - 1]) / Math.max(1e-9, lengths[i] - lengths[i - 1]);
+        position = coords[i - 1].map((v, axis) => v + (coords[i][axis] - v) * f).slice(0, 2);
+      } else if (!entry.estimated) {
+        const before = [...fixes].reverse().find((f) => f.t <= entry.t0), after = fixes.find((f) => f.t >= entry.t1);
+        if (before && after && entry.t1 > entry.t0) {
+          const f = Math.max(0, Math.min(1, (t - entry.t0) / (entry.t1 - entry.t0)));
+          position = [before.lng + (after.lng - before.lng) * f, before.lat + (after.lat - before.lat) * f];
+        }
+      }
+    }
+    if (!position) {
+      const last = [...fixes].reverse().find((f) => f.t <= t);
+      if (last) position = [last.lng, last.lat];
+    }
+    setCursor(position);
+  }
+  var activeChart = () => state.runModal != null ? state.runChart : state.gpsModal ? state.chart : null;
   function moveCursor(box, clientX) {
-    const c = state.chart;
+    const c = box.closest(".mr-run-dialog") ? state.runChart : state.chart;
     if (!c) return;
     const rect = box.getBoundingClientRect();
     const f = Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(rect.width, 1)));
-    const hit = sampleAt(c.series, c.x0 + f * (c.x1 - c.x0));
-    if (!hit) return;
-    const at = hit.sample ? (hit.sample.x - c.x0) / Math.max(c.x1 - c.x0, 1) : f;
-    screen.querySelectorAll(".mr-chart-box .mr-cursor").forEach((cursor) => {
-      cursor.hidden = false;
-      cursor.style.left = `${(at * 100).toFixed(2)}%`;
-      cursor.classList.toggle("is-gap", hit.gap);
-    });
-    const out = screen.querySelector("[data-readout]");
-    if (!out) return;
-    if (hit.gap) {
-      out.innerHTML = `<b>${icon("signal_disconnected")}GPS \uB2E8\uC808 \xB7 \uC77C\uC2DC\uC815\uC9C0 \uAD6C\uAC04</b><span>\uAE30\uB85D\uB41C \uAC12\uC774 \uC5C6\uC2B5\uB2C8\uB2E4</span>`;
-      return;
+    showAt(c.x0 + f * (c.x1 - c.x0), { c });
+  }
+  setSelectHandler((properties) => {
+    const t0 = Number(properties.t0), t1 = Number(properties.t1);
+    if (Number.isFinite(t0) && Number.isFinite(t1)) showAt((t0 + t1) / 2, { exact: properties.estimated === true || properties.estimated === "true" });
+  });
+  async function loadEstimatedLifts(a) {
+    const d = derived(a);
+    if (d.extras) return d.extras;
+    const rides = d.timeline.filter((e) => e.estimated && e.liftId);
+    if (!rides.length) {
+      d.extras = [];
+      return d.extras;
     }
-    const q = hit.sample;
-    out.innerHTML = `<b>${esc(new Date(q.x).toTimeString().slice(0, 8))}</b><span>\uACE0\uB3C4 <b>${q.elevation == null ? "\u2014" : `${esc(whole(q.elevation))} m`}</b></span><span>\uC18D\uB3C4 <b>${q.speed == null ? "\u2014" : `${esc(kmh(q.speed))} km/h`}</b></span>`;
+    let features = [];
+    try {
+      features = (await loadLiftReference(a)).liftGeojson?.features || [];
+    } catch {
+    }
+    const byId = new Map(features.map((feature) => [String(feature.properties?.id), feature]));
+    d.extras = rides.map((e) => {
+      const geometry = byId.get(e.liftId)?.geometry;
+      const coordinates = geometry?.type === "LineString" ? geometry.coordinates : geometry?.type === "MultiLineString" ? geometry.coordinates.reduce((x, y) => y.length > x.length ? y : x, []) : null;
+      const points = a.tracks[e.trackIndex].points;
+      const coords = coordinates && clipLiftLine(coordinates, points[e.startPoint], points[e.endPoint]);
+      return coords && coords.length > 1 ? { type: "LIFT", coords, t0: e.t0, t1: e.t1, estimated: true } : null;
+    }).filter(Boolean);
+    return d.extras;
   }
   function openRun(index) {
     const run = state.mapActivity && derived(state.mapActivity).runs[index];
     if (!run || state.view !== "detail") return;
     screen.querySelector(".mr-modal")?.remove();
+    state.detailScroll = screen.scrollTop;
+    state.beforeRunCamera = camera();
+    state.beforeRunCursor = state.lastCursor?.c === state.chart ? state.lastCursor.t : null;
     state.runModal = index;
     screen.insertAdjacentHTML("beforeend", runModal(run));
     placeMap();
@@ -23610,9 +25011,36 @@
     if (state.runModal == null) return false;
     const index = state.runModal;
     state.runModal = null;
+    state.runChart = null;
+    setCursor(null);
+    park();
     screen.querySelector(".mr-modal")?.remove();
-    placeMap();
+    restoreCamera(state.beforeRunCamera);
+    state.beforeRunCamera = null;
+    if (state.gpsModal && state.beforeRunCursor != null) showAt(state.beforeRunCursor, { c: state.chart });
+    state.beforeRunCursor = null;
+    screen.scrollTop = state.detailScroll;
     screen.querySelector(`[data-run="${index}"]`)?.focus({ preventScroll: true });
+    return true;
+  }
+  function openGps() {
+    if (state.view !== "detail" || !state.mapActivity || state.gpsModal) return;
+    state.detailScroll = screen.scrollTop;
+    state.gpsModal = true;
+    const activity = state.mapActivity;
+    screen.insertAdjacentHTML("beforeend", gpsModal(activity, resortOf(activity), elevationRange(activity)));
+    placeMap();
+    if (state.lastCursor?.c === state.chart) showAt(state.lastCursor.t, { c: state.chart });
+    screen.querySelector("#mrGpsTitle")?.focus({ preventScroll: true });
+  }
+  function closeGps() {
+    if (!state.gpsModal) return false;
+    state.gpsModal = false;
+    setCursor(null);
+    park();
+    screen.querySelector('.mr-modal[data-modal="gps"]')?.remove();
+    screen.scrollTop = state.detailScroll;
+    screen.querySelector('[data-action="open-gps"]')?.focus({ preventScroll: true });
     return true;
   }
   var analysing = /* @__PURE__ */ new Set();
@@ -23640,22 +25068,82 @@
     screen.hidden = true;
     destroy();
     state.runModal = null;
+    state.gpsModal = false;
     state.mapActivity = null;
     state.chart = null;
     screen.replaceChildren();
     state.pending = null;
+    state.deleteConfirm = false;
+    state.deleting = false;
+    state.deleteError = null;
+    dropEdit();
+    dropShare();
+    revokePhotoUrls();
+    state.activities = null;
     document.body.classList.remove("my-ride-open");
     state.returnFocus?.focus?.({ preventScroll: true });
     void refreshEntry();
   }
   function go(view, extra = {}) {
-    Object.assign(state, { runModal: null }, extra, { view });
+    Object.assign(state, { runModal: null, gpsModal: false }, extra, { view });
     void render();
+  }
+  async function openDeleteConfirm() {
+    if (state.view !== "detail" || state.deleteConfirm) return;
+    const activity = await getRideActivity(state.detailId);
+    if (!activity || !canEditRideActivity(activity, currentUserId()) || state.view !== "detail" || state.detailId !== activity.id) return;
+    state.deleteConfirm = true;
+    state.deleteError = null;
+    await render({ focus: false });
+    screen.querySelector('[data-action="delete-cancel"]')?.focus({ preventScroll: true });
+  }
+  function closeDeleteConfirm() {
+    if (!state.deleteConfirm || state.deleting) return false;
+    state.deleteConfirm = false;
+    state.deleteError = null;
+    void render({ focus: false }).then(() => screen.querySelector('[data-action="delete"]')?.focus({ preventScroll: true }));
+    return true;
+  }
+  async function confirmDelete() {
+    if (!state.deleteConfirm || state.deleting || state.view !== "detail") return;
+    const id = state.detailId;
+    state.deleting = true;
+    state.deleteError = null;
+    await render({ focus: false });
+    try {
+      const activity = await getRideActivity(id);
+      if (!activity || !canEditRideActivity(activity, currentUserId())) throw new Error("\uC0AD\uC81C\uD560 \uC218 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4.");
+      await deleteRideActivity(id);
+      state.activities = null;
+      state.edits.delete(id);
+      for (const key of derivedCache.keys()) if (key.startsWith(`${id}:`)) derivedCache.delete(key);
+      revokePhotoUrls();
+      destroy();
+      state.mapActivity = null;
+      state.chart = null;
+      state.deleteConfirm = false;
+      state.deleting = false;
+      state.detailId = null;
+      go("list");
+    } catch (error) {
+      console.warn("MY RIDE delete failed:", error?.name || "unknown");
+      state.deleting = false;
+      state.deleteError = "\uAE30\uB85D\uC744 \uC0AD\uC81C\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.";
+      await render({ focus: false });
+      screen.querySelector('[data-action="delete-cancel"]')?.focus({ preventScroll: true });
+    }
   }
   function handleBack() {
     if (!screen || screen.hidden) return false;
     if (state.importing) return true;
+    if (state.deleteConfirm) {
+      closeDeleteConfirm();
+      return true;
+    }
     if (closeRun()) return true;
+    if (closeGps()) return true;
+    if (state.view === "edit") return leaveEdit();
+    if (state.view === "share") return leaveShare();
     if (state.view === "list") close();
     else go("list", { pending: null });
     return true;
@@ -23722,7 +25210,8 @@
   function bind() {
     screen.addEventListener("click", (event) => {
       if (event.target.matches?.(".mr-modal[data-backdrop]")) {
-        closeRun();
+        if (event.target.dataset.modal === "delete") closeDeleteConfirm();
+        else if (!closeRun()) closeGps();
         return;
       }
       const el = event.target.closest("[data-action]");
@@ -23733,8 +25222,9 @@
       else if (action === "open-import") go("import", { pending: null });
       else if (action === "open-detail") go("detail", { detailId: id, pending: null });
       else if (action === "open-run") openRun(Number(el.dataset.run));
-      else if (action === "close-run") closeRun();
-      else if (action === "map-fit") fit({ animate: true });
+      else if (action === "open-gps") openGps();
+      else if (action === "map-fit") fit2({ animate: true });
+      else if (action === "fold") toggleFold(el);
       else if (action === "all") {
         state.filters = ALL_FILTERS();
         void render({ focus: false });
@@ -23742,6 +25232,19 @@
         state.filters.order = state.filters.order === "desc" ? "asc" : "desc";
         void render({ focus: false });
       } else if (action === "save-import") void saveImport();
+      else if (action === "edit") openEdit(el.dataset.focusField);
+      else if (action === "share") void openShare();
+      else if (action === "delete") void openDeleteConfirm();
+      else if (action === "delete-cancel") closeDeleteConfirm();
+      else if (action === "delete-confirm") void confirmDelete();
+      else if (action === "card-save") void saveCard();
+      else if (action === "card-share") void sendCard();
+      else if (action === "save-edit") void saveEdit();
+      else if (action === "photo-remove" && state.edit) {
+        if (state.edit.photoUrl) URL.revokeObjectURL(state.edit.photoUrl);
+        Object.assign(state.edit, { photo: null, photoUrl: null, dirty: true, error: null });
+        void render({ focus: false });
+      }
     });
     screen.addEventListener("input", (event) => {
       const input = event.target;
@@ -23752,12 +25255,24 @@
           void render({ focus: false });
         }, 200);
       } else if (input.dataset.input === "title" && state.pending) state.pending.title = input.value;
+      else if (state.edit && (input.dataset.input === "edit-title" || input.dataset.input === "edit-memo")) {
+        state.edit[input.dataset.input === "edit-title" ? "title" : "memo"] = input.value;
+        state.edit.dirty = true;
+        const count = screen.querySelector("[data-memo-count]");
+        if (count && input.dataset.input === "edit-memo") count.textContent = `${input.value.length}/${RIDE_EDIT_LIMITS.memo}`;
+      }
     });
     screen.addEventListener("change", (event) => {
       const input = event.target;
       if (input.dataset.input === "year") {
         state.filters.year = input.value;
         void render({ focus: false });
+        return;
+      }
+      if (input.dataset.input === "edit-photo") {
+        const photo = input.files?.[0];
+        input.value = "";
+        void choosePhoto(photo);
         return;
       }
       if (input.dataset.input !== "file") return;
