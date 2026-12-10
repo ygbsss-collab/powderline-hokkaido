@@ -1,13 +1,13 @@
 {
   "android": {
-    "versionCode": 9,
-    "versionName": "1.4.2",
+    "versionCode": 10,
+    "versionName": "1.4.3",
     "apkUrl": "https://github.com/ygbsss-collab/powderline-hokkaido/releases/latest/download/POWDERLINE.apk",
     "releaseNotes": [
-      "RIDE ON / PARTY RIDE GPS 경로 자동 기록",
-      "라이딩 종료로 기록 종료 및 MY RIDE 저장",
-      "MY RIDE GPX 경로 내보내기 (저장 / 공유)",
-      "GPS 기록 시작 실패 시 다시 시도"
+      "라이딩 종료 후 MY RIDE 저장 및 저장 완료 안내",
+      "라이딩 종료 시 '저장 없이 종료' 선택 가능",
+      "라이딩 종료 / 저장 완료 팝업 디자인 개선",
+      "MY RIDE 구간 분석 백그라운드 처리 및 GPS 기반 리프트 추정"
     ]
   }
 }
