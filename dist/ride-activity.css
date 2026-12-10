@@ -547,6 +547,8 @@
 .mr-gpx-export .mr-h2 { display: flex; align-items: center; }
 .mr-gpx-chevron { color: var(--mr-on-var); }
 .mr-gpx-dialog .mr-gpx-file { word-break: break-all; }
+.mr-gpx-dialog .mr-gpx-done { display: grid; gap: 6px; margin: 4px 0 2px; }
+.mr-gpx-dialog .mr-gpx-note { margin: 2px 0 4px; color: var(--mr-on-var); line-height: 1.5; }
 .mr-delete-actions [data-action="gpx-cancel"] { color: var(--mr-on-var) !important; }
 .mr-delete-actions [data-action="gpx-share"], .mr-delete-actions [data-action="gpx-save"] { color: var(--mr-cyan) !important; }
 .mr-modal.mr-gps-overlay { inset: 0; padding: calc(6px + env(safe-area-inset-top)) 6px calc(6px + env(safe-area-inset-bottom)); }

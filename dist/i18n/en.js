@@ -1381,5 +1381,15 @@ window.PowderlineI18n?.addPhrases('en', {
  "저장 없이 종료": "End without saving",
  "현재 라이딩 기록이 삭제됩니다.": "The current ride recording will be deleted.",
  "저장하지 않고 종료하시겠습니까?": "End the ride without saving?",
- "라이딩을 종료했습니다. 기록은 저장하지 않았습니다.": "Ride ended. The recording was not saved."
+ "라이딩을 종료했습니다. 기록은 저장하지 않았습니다.": "Ride ended. The recording was not saved.",
+ "GPX 파일을 저장했습니다.": "GPX file saved.",
+ "위치": "Location",
+ "크기": "Size",
+ "다운로드/POWDERLINE": "Download/POWDERLINE",
+ "선택한 저장 위치": "Selected location",
+ "카드 데이터를 준비하는 중…": "Preparing card data…",
+ "카드 이미지를 그리는 중…": "Drawing the card…",
+ "PNG 이미지를 만드는 중…": "Creating the PNG image…",
+ "이 브라우저에서는 GPX 파일 공유를 지원하지 않습니다. 다운로드 후 공유해 주세요.": "This browser cannot share GPX files. Please download the file and share it.",
+ "공유를 시작하지 못했습니다. 다시 시도해 주세요.": "Could not start sharing. Please try again."
 });

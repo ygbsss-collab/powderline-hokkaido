@@ -2,7 +2,7 @@ import {convertRideFile, RideImportError} from '../dist/ride-activity-import.mjs
 import {listRideActivities, getRideActivity, getRideActivityByFingerprint, fingerprintFile, saveRideActivity, deleteRideActivity,
   listRideActivityEdits, saveRideActivityEdit, canEditRideActivity, RIDE_EDIT_LIMITS} from '../dist/ride-activity-store.mjs';
 import {compressRidePhoto} from './ride-activity-photo.mjs';
-import {renderShareCard, shareCardBlob} from './ride-activity-share-card.mjs';
+import {preloadShareCardAssets, renderShareCard, shareCardBlob} from './ride-activity-share-card.mjs';
 import {saveRideOnRecording} from '../dist/ride-on-activity.mjs';
 import {GPS_LIFT_METHOD, loadLiftReference, RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs'; // loadLiftReference: lift lines drawn on the map
 import {cancelAnalysisJob, runAnalysisInWorker} from './ride-analysis-runner.mjs';
@@ -638,7 +638,7 @@ function shareView() {
   return `${header({kicker: 'SHARE CARD', title: 'SNS 공유 카드'})}
   <main class="mr-main mr-main-dock mr-share">
     <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="${L('공유 카드 미리보기 (1080×1920)')}">`
-      : `<div class="mr-share-wait">${icon(c.error ? 'error' : 'progress_activity', c.error ? 'mr-err' : 'mr-spin')}<span>${esc(L(c.error || '공유 카드를 만드는 중…'))}</span></div>`}</figure>
+      : `<div class="mr-share-wait">${icon(c.error ? 'error' : 'progress_activity', c.error ? 'mr-err' : 'mr-spin')}<span>${esc(L(c.error || c.progress || '공유 카드를 만드는 중…'))}</span></div>`}</figure>
     <p class="mr-small mr-share-note" role="status">${esc(L(c.status || '카드는 이 기기에서만 만들어지며 서버에 올라가지 않습니다.'))}</p>
   </main>
   <footer class="mr-dock mr-dock-2">
@@ -667,24 +667,53 @@ function cardFileName(a) {
   return `powderline-ride-${day}-${String(a.id).replace(/[^a-z0-9]/gi, '').slice(-6) || 'card'}.png`;
 }
 
+// Progress text inside the preview placeholder while the card is made (updated in place, no re-render).
+function shareProgress(text) {
+  if (!state.share) return;
+  state.share.progress = text;
+  const el = screen?.querySelector('.mr-share-wait span');
+  if (el) el.textContent = L(text);
+}
+// Step durations of the last card (ms, numbers only; no GPS or personal data): prepare, fonts, track, profile, compose,
+// png, total. Read with PowderlineMyRide.shareCardTiming().
+let lastShareTiming = null;
+const nextFrame = () => new Promise(resolve => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => resolve()) : setTimeout(resolve, 0)));
+
 async function openShare() {
   const a = state.mapActivity;
   if (state.view !== 'detail' || !a || !canEditRideActivity(a, currentUserId())) return; // never another account's record
+  if (state.share) return; // a card is already being made / shown (double tap)
   state.detailScroll = screen.scrollTop;
-  const c = {activityId: a.id, blob: null, url: null, busy: true, error: null, status: null, fileName: cardFileName(a)};
+  const c = {activityId: a.id, blob: null, url: null, busy: true, error: null, status: null, progress: '카드 데이터를 준비하는 중…',
+    fileName: cardFileName(a), base64: null, cacheUri: null};
   state.share = c;
   go('share');
+  const started = performance.now();
+  const timing = {};
   try {
+    await nextFrame(); // let the progress screen paint first
+    // stored analysis and the detail screen's cached series only: no lift-data request (the card draws no lift lines)
     const d = derived(a);
-    const extras = await loadEstimatedLifts(a).catch(() => []);
     const points = a.tracks.flatMap(track => track.points);
     const edit = editOf(a);
-    const canvas = await renderShareCard({activity: a, title: shownTitle(a), memo: edit?.memo || null, photo: edit?.photo?.blob || null,
-      resort: V.resortOf(a), series: d.series, timeline: d.timeline, extras,
-      bearing: window.PowderlineAutoBearing?.elevationBearing(points)?.bearing ?? 0});
-    const blob = await shareCardBlob(canvas);
+    const data = {activity: a, title: shownTitle(a), memo: edit?.memo || null, photo: edit?.photo?.blob || null,
+      resort: V.resortOf(a), series: d.series, timeline: d.timeline,
+      bearing: window.PowderlineAutoBearing?.elevationBearing(points)?.bearing ?? 0};
+    timing.prepare = Math.round(performance.now() - started);
+    shareProgress('카드 이미지를 그리는 중…');
+    await nextFrame();
+    const canvas = await renderShareCard(data, undefined, timing);
     if (state.share !== c) return;
-    Object.assign(c, {blob, url: URL.createObjectURL(blob), busy: false});
+    shareProgress('PNG 이미지를 만드는 중…');
+    await nextFrame();
+    const pngStart = performance.now();
+    const blob = await shareCardBlob(canvas);
+    timing.png = Math.round(performance.now() - pngStart);
+    timing.total = Math.round(performance.now() - started);
+    lastShareTiming = {...timing};
+    console.info('MY RIDE share card ms', JSON.stringify(timing));
+    if (state.share !== c) return;
+    Object.assign(c, {blob, url: URL.createObjectURL(blob), busy: false, progress: null});
   } catch (error) {
     console.warn('MY RIDE share card failed:', error?.name || 'unknown');
     if (state.share === c) Object.assign(c, {busy: false, error: '공유 카드를 만들지 못했습니다.'});
@@ -721,9 +750,10 @@ async function saveCard() {
   const fs = nativePlugin('Filesystem');
   try {
     if (fs) {
-      c.busy = true;
+      c.busy = true; setShareButtonsBusy(true);
       await fs.requestPermissions?.().catch(() => null); // Android 9 and older ask for storage; newer versions need none
-      await fs.writeFile({path: `POWDERLINE/${c.fileName}`, data: await blobBase64(c.blob), directory: 'DOCUMENTS', recursive: true});
+      c.base64 ||= await blobBase64(c.blob); // made once per card, reused by 공유
+      await fs.writeFile({path: `POWDERLINE/${c.fileName}`, data: c.base64, directory: 'DOCUMENTS', recursive: true});
       shareStatus(`문서/POWDERLINE 폴더에 저장했습니다. (${c.fileName})`);
     } else {
       downloadCard(c);
@@ -732,7 +762,11 @@ async function saveCard() {
   } catch (error) {
     console.warn('MY RIDE card save failed:', error?.message || error?.name || 'unknown');
     shareStatus('이미지를 저장하지 못했습니다.');
-  } finally { c.busy = false; }
+  } finally { c.busy = false; setShareButtonsBusy(false); }
+}
+// 이미지 저장 / 공유 buttons off while one of them runs (no second write / share sheet from a double tap)
+function setShareButtonsBusy(busy) {
+  screen?.querySelectorAll('[data-action="card-save"], [data-action="card-share"]').forEach(button => { button.disabled = busy || !state.share?.url; });
 }
 // 공유: APK -> system share sheet with the PNG (Share + a cache copy); browsers -> Web Share with the file when
 // supported, else the image is downloaded instead.
@@ -743,9 +777,12 @@ async function sendCard() {
   const title = 'POWDERLINE MY RIDING';
   try {
     if (share && fs) {
-      c.busy = true;
-      const written = await fs.writeFile({path: c.fileName, data: await blobBase64(c.blob), directory: 'CACHE'});
-      await share.share({title, dialogTitle: L('공유 카드 보내기'), files: [written.uri]});
+      c.busy = true; setShareButtonsBusy(true);
+      if (!c.cacheUri) { // the PNG is written to the cache once per card; sharing again reuses it
+        c.base64 ||= await blobBase64(c.blob);
+        c.cacheUri = (await fs.writeFile({path: c.fileName, data: c.base64, directory: 'CACHE'})).uri;
+      }
+      await share.share({title, dialogTitle: L('공유 카드 보내기'), files: [c.cacheUri]});
       return;
     }
     const file = new File([c.blob], c.fileName, {type: 'image/png'});
@@ -759,7 +796,7 @@ async function sendCard() {
     if (error?.name === 'AbortError' || /cancel/i.test(error?.message || '')) return; // the user closed the share sheet
     console.warn('MY RIDE card share failed:', error?.message || error?.name || 'unknown');
     shareStatus('공유하지 못했습니다.');
-  } finally { c.busy = false; }
+  } finally { c.busy = false; setShareButtonsBusy(false); }
 }
 
 // A folded card: title, a short count, 상세보기 / 접기 (toggled in place, no re-render, so the map is not moved).
@@ -1058,6 +1095,7 @@ function open(origin, detailId = null) {
   state.view = detailId ? 'detail' : 'list';
   if (detailId) Object.assign(state, {detailId, pending: null});
   state.openedView = document.body.dataset.mobileView;
+  preloadShareCardAssets(); // fonts + logo for the share card, once (cached)
   screen.hidden = false;
   document.body.classList.add('my-ride-open');
   void render();
@@ -1084,15 +1122,29 @@ function go(view, extra = {}) { Object.assign(state, {runModal: null, gpsModal: 
 // ---- GPX 경로 내보내기 (detail): one sheet in the app and the PWA. 파일 저장 = Android system save dialog (the same
 // native GpxFileSaver as 내 코스 GPX) / browser download; 공유 = Android share sheet / Web Share with the file. ----
 const GPX_TYPE = 'application/gpx+xml';
+const kbText = bytes => !Number.isFinite(Number(bytes)) ? '' : Number(bytes) < 1024 * 1024
+  ? `${Math.max(0.1, Number(bytes) / 1024).toFixed(1)} KB` : `${(Number(bytes) / 1024 / 1024).toFixed(1)} MB`;
 function gpxSheet(g) {
   const busy = Boolean(g.busy);
+  if (g.done) { // written and confirmed by the app: name, where, size
+    return `<div class="mr-modal mr-delete-overlay" data-modal="gpx" data-backdrop role="presentation">
+    <section class="mr-dialog mr-delete-dialog mr-gpx-dialog" role="dialog" aria-modal="true" aria-labelledby="mrGpxTitle" aria-describedby="mrGpxDone">
+      <h2 id="mrGpxTitle">${L('GPX 파일을 저장했습니다.')}</h2>
+      <div id="mrGpxDone" class="mr-gpx-done" role="status">
+        <p class="mr-gpx-file">${esc(g.done.fileName)}</p>
+        <p class="mr-small">${L('위치')}: ${esc(L(g.done.location))}${g.done.bytes ? ` · ${L('크기')}: ${esc(kbText(g.done.bytes))}` : ''}</p>
+      </div>
+      <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost mr-gpx-save" data-action="gpx-cancel">${L('확인')}</button></div>
+    </section></div>`;
+  }
   return `<div class="mr-modal mr-delete-overlay" data-modal="gpx" data-backdrop role="presentation">
     <section class="mr-dialog mr-delete-dialog mr-gpx-dialog" role="dialog" aria-modal="true" aria-labelledby="mrGpxTitle" aria-describedby="mrGpxFile">
       <h2 id="mrGpxTitle">${L('GPX 경로 내보내기')}</h2>
       <p id="mrGpxFile" class="mr-gpx-file">${esc(g.fileName)}</p>
       ${g.error ? `<p class="mr-err" role="alert">${esc(L(g.error))}</p>` : ''}
+      ${g.ready && g.shareMode === 'none' ? `<p class="mr-small mr-gpx-note">${esc(L(GPX_WEB_SHARE_UNSUPPORTED))}</p>` : ''}
       <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="gpx-cancel" ${busy ? 'disabled' : ''}>${L('취소')}</button>
-      ${g.canShare ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="gpx-share" ${busy ? 'disabled' : ''}>${L('공유')}</button>` : ''}
+      ${g.ready ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="gpx-share" ${busy || g.shareMode === 'none' ? 'disabled aria-disabled="true"' : ''}>${L('공유')}</button>` : ''}
       <button type="button" class="mr-btn mr-btn-ghost mr-gpx-save" data-action="gpx-save" ${busy ? 'disabled' : ''}>${L(busy ? '처리 중…' : '파일 저장')}</button></div>
     </section></div>`;
 }
@@ -1101,15 +1153,33 @@ async function gpxForDetail() {
   if (!activity) return null;
   const title = shownTitle(activity);
   const content = rideActivityToGpx(activity, {title});
-  return content ? {content, fileName: rideGpxFileName(title, activity.startedAt || activity.importedAt)} : null;
+  if (!content) return null;
+  // share copies get an ASCII-safe name (some apps drop attachments with other names); the GPX inside keeps the title
+  const d = new Date(V.activityDate(activity));
+  const day = Number.isFinite(d.getTime()) ? `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}` : 'ride';
+  const shareName = `powderline-ride-${day}-${String(activity.id).replace(/[^a-z0-9]/gi, '').slice(-6) || 'gpx'}.gpx`;
+  return {content, fileName: rideGpxFileName(title, activity.startedAt || activity.importedAt), shareName};
 }
+// A method this app build does not have yet (older APK): fall back to the previous path.
+const unimplemented = error => error?.code === 'UNIMPLEMENTED' || /not implemented/i.test(error?.message || '');
+const GPX_WEB_SHARE_UNSUPPORTED = '이 브라우저에서는 GPX 파일 공유를 지원하지 않습니다. 다운로드 후 공유해 주세요.';
+// Share mode of the sheet: 'native' (Android app: GpxFileSaver / Share plugins), 'web' (the browser can share this very
+// GPX File: iOS / macOS Safari, ...), 'none' (e.g. Chrome on Android / Windows, whose Web Share does not take .gpx).
+// The web File is built once here, so 공유 can call navigator.share() at once inside the tap (no await before it:
+// waiting for IndexedDB / rendering first used up the tap's user activation -> NotAllowedError).
 async function openGpxExport() {
   if (state.view !== 'detail' || state.gpx) return;
   const file = await gpxForDetail();
-  const native = Boolean(nativePlugin('Share') && nativePlugin('Filesystem'));
-  let webShare = false;
-  try { webShare = !native && Boolean(navigator.canShare?.({files: [new File([''], 'ride.gpx', {type: GPX_TYPE})]})); } catch { webShare = false; }
-  state.gpx = {fileName: file?.fileName || rideGpxFileName('POWDERLINE'), canShare: Boolean(file) && (native || webShare), busy: false,
+  const native = Boolean(nativePlugin('GpxFileSaver') || (nativePlugin('Share') && nativePlugin('Filesystem')));
+  let webFile = null, shareMode = 'none';
+  if (native) shareMode = 'native';
+  else if (file && typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File === 'function') {
+    try {
+      const candidate = new File([file.content], file.fileName, {type: GPX_TYPE});
+      if (navigator.canShare?.({files: [candidate]})) { webFile = candidate; shareMode = 'web'; }
+    } catch { shareMode = 'none'; }
+  }
+  state.gpx = {fileName: file?.fileName || rideGpxFileName('POWDERLINE'), shareMode, webFile, busy: false,
     error: file ? null : '내보낼 GPS 좌표가 없습니다.', ready: Boolean(file)};
   await render({focus: false});
   screen.querySelector('[data-action="gpx-save"]')?.focus({preventScroll: true});
@@ -1120,9 +1190,34 @@ function closeGpxExport() {
   void render({focus: false}).then(() => screen.querySelector('[data-action="export-gpx"]')?.focus({preventScroll: true}));
   return true;
 }
+// 공유 in a browser: navigator.share() is called synchronously in the tap, before anything is awaited.
+async function shareGpxOnWeb(g) {
+  if (g.shareMode !== 'web' || !g.webFile) return;
+  let sharing;
+  try { sharing = navigator.share({files: [g.webFile]}); } // no title / text: the file only
+  catch (error) { sharing = Promise.reject(error); }
+  g.busy = true; g.error = null;
+  void render({focus: false});
+  try {
+    await sharing;
+    state.gpx = null; // shared: back to the ride details
+  } catch (error) {
+    if (state.gpx !== g) return;
+    g.busy = false;
+    if (error?.name === 'AbortError') { /* the user closed the share sheet: no error */ }
+    else if (error?.name === 'NotAllowedError') g.error = '공유를 시작하지 못했습니다. 다시 시도해 주세요.';
+    else if (error?.name === 'TypeError' || error?.name === 'NotSupportedError' || error?.name === 'DataError') {
+      g.shareMode = 'none'; // this browser refused the file after all: show the download hint instead
+    } else g.error = '공유하지 못했습니다.';
+    console.warn('MY RIDE GPX web share:', error?.name || 'unknown');
+  }
+  await render({focus: false});
+}
+
 async function runGpxExport(kind) {
   const g = state.gpx;
   if (!g || g.busy || !g.ready) return;
+  if (kind === 'share' && g.shareMode !== 'native') return void shareGpxOnWeb(g); // 'none': the button is disabled
   g.busy = true; g.error = null;
   await render({focus: false});
   try {
@@ -1131,8 +1226,19 @@ async function runGpxExport(kind) {
     if (kind === 'save') {
       const saver = nativePlugin('GpxFileSaver');
       if (saver?.saveGpx) {
-        const result = await saver.saveGpx({content: file.content, fileName: file.fileName});
-        if (result?.saved !== true) { g.busy = false; return void render({focus: false}); } // save dialog closed: stay on the sheet
+        // Android 10+: straight to Download/POWDERLINE; older Android (or an older app build): the system save dialog
+        let result = null;
+        try { result = await saver.saveGpxToDownloads({content: file.content, fileName: file.fileName}); }
+        catch (error) { if (!unimplemented(error)) throw error; result = {unsupported: true}; }
+        if (result?.unsupported) {
+          result = await saver.saveGpx({content: file.content, fileName: file.fileName});
+          if (result?.saved !== true) { g.busy = false; return void render({focus: false}); } // save dialog closed: stay on the sheet
+          result = {saved: true, fileName: file.fileName, location: '선택한 저장 위치', bytes: result.bytesWritten};
+        }
+        if (result?.saved !== true) throw new Error('not saved');
+        Object.assign(g, {busy: false, done: {fileName: result.fileName || file.fileName,
+          location: result.location === 'Download/POWDERLINE' ? '다운로드/POWDERLINE' : (result.location || '다운로드/POWDERLINE'), bytes: result.bytes}});
+        return void render({focus: false});
       } else {
         const url = URL.createObjectURL(new Blob([file.content], {type: `${GPX_TYPE};charset=utf-8`}));
         const link = Object.assign(document.createElement('a'), {href: url, download: file.fileName});
@@ -1140,10 +1246,16 @@ async function runGpxExport(kind) {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } else {
-      const share = nativePlugin('Share'), fs = nativePlugin('Filesystem');
-      if (share && fs) {
-        const written = await fs.writeFile({path: file.fileName, data: file.content, directory: 'CACHE', encoding: 'utf8'});
-        await share.share({title: file.fileName, dialogTitle: L('GPX 경로 내보내기'), files: [written.uri]});
+      const saver = nativePlugin('GpxFileSaver'), share = nativePlugin('Share'), fs = nativePlugin('Filesystem');
+      let sharedNatively = false;
+      if (saver) { // GPX as a file with its own MIME type and an ASCII name; the sheet only opens once the file is complete
+        try { await saver.shareGpx({content: file.content, shareName: file.shareName, dialogTitle: L('GPX 경로 내보내기')}); sharedNatively = true; }
+        catch (error) { if (!unimplemented(error)) throw error; }
+      }
+      if (sharedNatively) { /* done */ }
+      else if (share && fs) {
+        const written = await fs.writeFile({path: file.shareName, data: file.content, directory: 'CACHE', encoding: 'utf8'});
+        await share.share({dialogTitle: L('GPX 경로 내보내기'), files: [written.uri]});
       } else {
         await navigator.share({files: [new File([file.content], file.fileName, {type: GPX_TYPE})], title: file.fileName});
       }
@@ -1386,7 +1498,8 @@ if (typeof window !== 'undefined') {
   window.PowderlineRideActivity = Object.freeze({saveRideOnRecording: saveAndAnalyzeRideOn});
   window.PowderlineMyRide = Object.freeze({open, close, handleBack, isOpen: () => Boolean(screen && !screen.hidden),
     openDetail: id => { if (!screen || !id) return false; if (!screen.hidden) go('detail', {detailId: id, pending: null}); else open(null, id); return true; },
-    mapStats: RideMap.stats}); // diagnostics: the one shared map (instances / creations / shown lines)
+    mapStats: RideMap.stats, // diagnostics: the one shared map (instances / creations / shown lines)
+    shareCardTiming: () => (lastShareTiming ? {...lastShareTiming} : null)}); // last share card step times (ms)
 }
 if (typeof document !== 'undefined') {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize, {once: true});

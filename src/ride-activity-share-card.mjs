@@ -17,11 +17,22 @@ const font = (size, weight = 400, style = '') => `${style ? `${style} ` : ''}${w
 const tr = text => globalThis.PowderlineI18n?.tr ? globalThis.PowderlineI18n.tr(text) : text;
 const trIn = (context, text) => globalThis.PowderlineI18n?.trIn ? globalThis.PowderlineI18n.trIn(context, text) : text; // card labels / units
 
-async function loadFonts() {
-  if (typeof document === 'undefined' || !document.fonts?.load) return;
+// Fonts and the logo are loaded once and reused (MY RIDE preloads them when it opens). A card never waits for a font
+// longer than FONT_WAIT_MS: if one is still loading (slow / offline network) the card is drawn with the fallback font.
+const FONT_WAIT_MS = 1500;
+let fontsPromise = null, logoPromise = null;
+function loadFonts() {
+  if (typeof document === 'undefined' || !document.fonts?.load) return Promise.resolve();
   const wanted = [font(40, 400), font(40, 600), font(40, 700), font(120, 700, 'italic'), `48px ${ICON}`];
-  await Promise.all(wanted.map(f => document.fonts.load(f, 'POWDERLINE 0123 가나').catch(() => null)));
+  fontsPromise ||= Promise.all(wanted.map(f => document.fonts.load(f, 'POWDERLINE 0123 가나').catch(() => null)));
+  return fontsPromise;
 }
+const within = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(resolve, ms))]);
+function loadLogo() {
+  logoPromise ||= loadImage(LOGO_URL).then(bitmap => { if (!bitmap) logoPromise = null; return bitmap; }); // a failed load is tried again next time
+  return logoPromise;
+}
+export function preloadShareCardAssets() { void loadFonts(); void loadLogo(); }
 
 async function loadImage(source) {
   try {
@@ -143,35 +154,79 @@ function footerMountains(ctx) {
 }
 
 // ---- GPS track (one display-only line through recorded fixes; higher ground up) ----
+// Douglas-Peucker on screen coordinates: drops only points closer than `tolerance` px to the simplified line, so the
+// drawn shape (and every visible turn) stays the same at the card's resolution. Iterative: no recursion depth limit.
+function simplify(points, tolerance) {
+  if (points.length <= 2) return points;
+  const keep = new Uint8Array(points.length);
+  keep[0] = keep[points.length - 1] = 1;
+  const stack = [[0, points.length - 1]];
+  const t2 = tolerance * tolerance;
+  while (stack.length) {
+    const [first, last] = stack.pop();
+    const [ax, ay] = points[first], [bx, by] = points[last];
+    const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    let worst = -1, worstD = t2;
+    for (let i = first + 1; i < last; i++) {
+      const [px, py] = points[i];
+      let t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = ax + t * dx - px, ey = ay + t * dy - py, d = ex * ex + ey * ey;
+      if (d > worstD) { worstD = d; worst = i; }
+    }
+    if (worst > 0) { keep[worst] = 1; stack.push([first, worst], [worst, last]); }
+  }
+  return points.filter((_, i) => keep[i]);
+}
+const TRACK_TOLERANCE_PX = 0.6;
+const SPLIT_KINDS_IGNORED = new Set(['LAP']); // laps are not gaps (same rule as the GPX export)
+
 function drawTrack(ctx, box, activity, bearing) {
-  const fixes = (activity.tracks || []).flatMap(track => track.points || [])
-    .filter(p => Number.isFinite(p?.lng) && Number.isFinite(p?.lat));
+  // one sub-path per stored track and per recording break: a gap is never drawn as a line across it
+  const runs = [];
+  for (const track of activity.tracks || []) {
+    const after = new Set((track.breaks || []).filter(b => !SPLIT_KINDS_IGNORED.has(b?.kind) && Number.isInteger(b?.afterPointIndex)).map(b => b.afterPointIndex));
+    let run = [];
+    (track.points || []).forEach((p, i) => {
+      if (Number.isFinite(p?.lng) && Number.isFinite(p?.lat)) run.push(p);
+      if (after.has(i) && run.length) { runs.push(run); run = []; }
+    });
+    if (run.length) runs.push(run);
+  }
+  const fixes = runs.flat();
   if (fixes.length < 2) return false;
   const elevated = fixes.filter(p => Number.isFinite(p.elevationM));
   const high = elevated.length ? elevated.reduce((best, p) => p.elevationM > best.elevationM ? p : best) : null;
   const low = elevated.length ? elevated.reduce((best, p) => p.elevationM < best.elevationM ? p : best) : null;
-  const stride = Math.max(1, Math.ceil(fixes.length / 8000));
-  const sampled = fixes.filter((p, i) => i % stride === 0 || i === fixes.length - 1 || p === high || p === low);
-  const lat0 = sampled.reduce((s, p) => s + p.lat, 0) / sampled.length;
-  const lng0 = sampled.reduce((s, p) => s + p.lng, 0) / sampled.length;
+  let lat0 = 0, lng0 = 0;
+  for (const p of fixes) { lat0 += p.lat; lng0 += p.lng; }
+  lat0 /= fixes.length; lng0 /= fixes.length;
   const cos = Math.cos(lat0 * Math.PI / 180), b = (bearing || 0) * Math.PI / 180;
   // metres east / north from the centre, then turned so `bearing` (low -> high) points up the card
   const local = p => {
     const x = (p.lng - lng0) * 111320 * cos, y = (p.lat - lat0) * 110540;
     return [x * Math.cos(b) - y * Math.sin(b), x * Math.sin(b) + y * Math.cos(b)];
   };
-  const projected = sampled.map(local);
-  const xs = projected.map(p => p[0]), ys = projected.map(p => p[1]);
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const projectedRuns = runs.map(run => run.map(local));
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const run of projectedRuns) for (const [x, y] of run) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
   const k = Math.min(box.w / Math.max(maxX - minX, 1), box.h / Math.max(maxY - minY, 1));
   const ox = box.x + (box.w - (maxX - minX) * k) / 2, oy = box.y + (box.h - (maxY - minY) * k) / 2;
-  const toScreen = p => { const [x, y] = local(p); return [ox + (x - minX) * k, oy + (maxY - y) * k]; };
+  const screenOf = ([x, y]) => [ox + (x - minX) * k, oy + (maxY - y) * k];
+  const toScreen = p => screenOf(local(p));
+  const paths = projectedRuns.map(run => simplify(run.map(screenOf), TRACK_TOLERANCE_PX));
   ctx.save();
   ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   ctx.beginPath();
-  sampled.forEach((p, i) => { const [x, y] = toScreen(p); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.27)'; ctx.lineWidth = 16; ctx.shadowColor = CYAN; ctx.shadowBlur = 18; ctx.stroke();
-  ctx.shadowBlur = 0; ctx.strokeStyle = CYAN; ctx.lineWidth = 5; ctx.stroke();
+  for (const path of paths) {
+    path.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    if (path.length === 1) ctx.lineTo(path[0][0] + 0.01, path[0][1]); // a lone fix still shows as a dot
+  }
+  // glow: translucent strokes widening outwards (same look as the former 18 px shadow, without the costly blur)
+  for (const [width, alpha] of [[32, 0.05], [24, 0.09], [16, 0.2]]) { ctx.strokeStyle = `rgba(56, 189, 248, ${alpha})`; ctx.lineWidth = width; ctx.stroke(); }
+  ctx.strokeStyle = CYAN; ctx.lineWidth = 5; ctx.stroke();
   if (high && low) {
     const marker = (p, fill) => { const [x, y] = toScreen(p); ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#0B1626'; ctx.stroke(); };
     marker(low, 'rgba(248, 250, 252, 0.85)');
@@ -226,13 +281,20 @@ function drawProfile(ctx, box, series, timeline) {
 
 // ---- card ----
 // data: {activity, title, memo, photo (Blob|null), resort ({id, name}|null), series, timeline, extras, bearing}
-export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(CARD_W, CARD_H) : Object.assign(document.createElement('canvas'), {width: CARD_W, height: CARD_H}))) {
-  await loadFonts();
+// timing (optional): filled with the duration in ms of each step (fonts, track, profile, compose); numbers only.
+export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(CARD_W, CARD_H) : Object.assign(document.createElement('canvas'), {width: CARD_W, height: CARD_H})), timing = null) {
+  const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  let mark = now();
+  const lap = key => { const t = now(); if (timing) timing[key] = Math.round(t - mark); mark = t; };
+  await within(loadFonts(), FONT_WAIT_MS);
+  lap('fonts');
+  const composeStart = now();
+  let trackMs = 0, profileMs = 0;
   const {activity: a, resort} = data;
   const s = a.summary || {};
   const ctx = canvas.getContext('2d');
   ctx.textBaseline = 'alphabetic';
-  const [photo, logo] = await Promise.all([data.photo ? loadImage(data.photo) : null, loadImage(LOGO_URL)]);
+  const [photo, logo] = await Promise.all([data.photo ? loadImage(data.photo) : null, loadLogo()]);
   if (photo) photoBackground(ctx, photo); else defaultBackground(ctx, a.id);
   overlays(ctx);
 
@@ -336,10 +398,14 @@ export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !==
   };
   panelTitle('GPS ROUTE', px0);
   panelTitle('ELEVATION PROFILE', px0 + pw + gap);
+  let t0 = now();
   const drewTrack = drawTrack(ctx, {x: px0 + 32, y: panelY + TITLE_BAND, w: pw - 64, h: panelH - TITLE_BAND - 28}, a, data.bearing);
+  trackMs = now() - t0;
   if (!drewTrack) { ctx.font = font(23, 400); ctx.fillStyle = MUTED; ctx.fillText(tr('표시할 GPS 좌표가 없습니다'), px0 + 24, panelY + 140); }
   const qx = px0 + pw + gap;
+  t0 = now();
   const drewProfile = drawProfile(ctx, {x: qx + 24, y: panelY + TITLE_BAND, w: pw - 48, h: panelH - TITLE_BAND - 70}, data.series, data.timeline);
+  profileMs = now() - t0;
   if (!drewProfile) { ctx.font = font(23, 400); ctx.fillStyle = MUTED; ctx.fillText(tr('고도 기록이 없습니다'), qx + 24, panelY + 140); }
   if (n0(s.totalAscentM) != null) {
     const ay = panelY + panelH - 24;
@@ -353,7 +419,9 @@ export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !==
 
   // footer: low ridge strip only (no logo)
   footerMountains(ctx);
-  photo?.close?.(); logo?.close?.();
+  photo?.close?.(); // the logo bitmap stays cached for the next card
+  if (timing) Object.assign(timing, {track: Math.round(trackMs), profile: Math.round(profileMs),
+    compose: Math.round(now() - composeStart - trackMs - profileMs)});
   return canvas;
 }
 

@@ -22983,10 +22983,26 @@
   var font = (size, weight = 400, style = "") => `${style ? `${style} ` : ""}${weight} ${size}px ${FONT}`;
   var tr = (text) => globalThis.PowderlineI18n?.tr ? globalThis.PowderlineI18n.tr(text) : text;
   var trIn = (context, text) => globalThis.PowderlineI18n?.trIn ? globalThis.PowderlineI18n.trIn(context, text) : text;
-  async function loadFonts() {
-    if (typeof document === "undefined" || !document.fonts?.load) return;
+  var FONT_WAIT_MS = 1500;
+  var fontsPromise = null;
+  var logoPromise = null;
+  function loadFonts() {
+    if (typeof document === "undefined" || !document.fonts?.load) return Promise.resolve();
     const wanted2 = [font(40, 400), font(40, 600), font(40, 700), font(120, 700, "italic"), `48px ${ICON}`];
-    await Promise.all(wanted2.map((f) => document.fonts.load(f, "POWDERLINE 0123 \uAC00\uB098").catch(() => null)));
+    fontsPromise ||= Promise.all(wanted2.map((f) => document.fonts.load(f, "POWDERLINE 0123 \uAC00\uB098").catch(() => null)));
+    return fontsPromise;
+  }
+  var within = (promise, ms) => Promise.race([promise, new Promise((resolve) => setTimeout(resolve, ms))]);
+  function loadLogo() {
+    logoPromise ||= loadImage(LOGO_URL).then((bitmap) => {
+      if (!bitmap) logoPromise = null;
+      return bitmap;
+    });
+    return logoPromise;
+  }
+  function preloadShareCardAssets() {
+    void loadFonts();
+    void loadLogo();
   }
   async function loadImage(source) {
     try {
@@ -23136,45 +23152,93 @@
     ridge(ctx, rand, CARD_H, 24, 34, "rgba(10, 20, 34, 0.95)", false);
     ctx.restore();
   }
+  function simplify(points, tolerance) {
+    if (points.length <= 2) return points;
+    const keep = new Uint8Array(points.length);
+    keep[0] = keep[points.length - 1] = 1;
+    const stack = [[0, points.length - 1]];
+    const t2 = tolerance * tolerance;
+    while (stack.length) {
+      const [first, last] = stack.pop();
+      const [ax, ay] = points[first], [bx, by] = points[last];
+      const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+      let worst = -1, worstD = t2;
+      for (let i = first + 1; i < last; i++) {
+        const [px, py] = points[i];
+        let t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const ex = ax + t * dx - px, ey = ay + t * dy - py, d = ex * ex + ey * ey;
+        if (d > worstD) {
+          worstD = d;
+          worst = i;
+        }
+      }
+      if (worst > 0) {
+        keep[worst] = 1;
+        stack.push([first, worst], [worst, last]);
+      }
+    }
+    return points.filter((_, i) => keep[i]);
+  }
+  var TRACK_TOLERANCE_PX = 0.6;
+  var SPLIT_KINDS_IGNORED = /* @__PURE__ */ new Set(["LAP"]);
   function drawTrack(ctx, box, activity, bearing) {
-    const fixes = (activity.tracks || []).flatMap((track) => track.points || []).filter((p) => Number.isFinite(p?.lng) && Number.isFinite(p?.lat));
+    const runs = [];
+    for (const track of activity.tracks || []) {
+      const after = new Set((track.breaks || []).filter((b2) => !SPLIT_KINDS_IGNORED.has(b2?.kind) && Number.isInteger(b2?.afterPointIndex)).map((b2) => b2.afterPointIndex));
+      let run = [];
+      (track.points || []).forEach((p, i) => {
+        if (Number.isFinite(p?.lng) && Number.isFinite(p?.lat)) run.push(p);
+        if (after.has(i) && run.length) {
+          runs.push(run);
+          run = [];
+        }
+      });
+      if (run.length) runs.push(run);
+    }
+    const fixes = runs.flat();
     if (fixes.length < 2) return false;
     const elevated = fixes.filter((p) => Number.isFinite(p.elevationM));
     const high = elevated.length ? elevated.reduce((best, p) => p.elevationM > best.elevationM ? p : best) : null;
     const low = elevated.length ? elevated.reduce((best, p) => p.elevationM < best.elevationM ? p : best) : null;
-    const stride = Math.max(1, Math.ceil(fixes.length / 8e3));
-    const sampled = fixes.filter((p, i) => i % stride === 0 || i === fixes.length - 1 || p === high || p === low);
-    const lat0 = sampled.reduce((s, p) => s + p.lat, 0) / sampled.length;
-    const lng0 = sampled.reduce((s, p) => s + p.lng, 0) / sampled.length;
+    let lat0 = 0, lng0 = 0;
+    for (const p of fixes) {
+      lat0 += p.lat;
+      lng0 += p.lng;
+    }
+    lat0 /= fixes.length;
+    lng0 /= fixes.length;
     const cos = Math.cos(lat0 * Math.PI / 180), b = (bearing || 0) * Math.PI / 180;
     const local = (p) => {
       const x = (p.lng - lng0) * 111320 * cos, y = (p.lat - lat0) * 110540;
       return [x * Math.cos(b) - y * Math.sin(b), x * Math.sin(b) + y * Math.cos(b)];
     };
-    const projected = sampled.map(local);
-    const xs = projected.map((p) => p[0]), ys = projected.map((p) => p[1]);
-    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const projectedRuns = runs.map((run) => run.map(local));
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const run of projectedRuns) for (const [x, y] of run) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
     const k = Math.min(box.w / Math.max(maxX - minX, 1), box.h / Math.max(maxY - minY, 1));
     const ox = box.x + (box.w - (maxX - minX) * k) / 2, oy = box.y + (box.h - (maxY - minY) * k) / 2;
-    const toScreen = (p) => {
-      const [x, y] = local(p);
-      return [ox + (x - minX) * k, oy + (maxY - y) * k];
-    };
+    const screenOf = ([x, y]) => [ox + (x - minX) * k, oy + (maxY - y) * k];
+    const toScreen = (p) => screenOf(local(p));
+    const paths = projectedRuns.map((run) => simplify(run.map(screenOf), TRACK_TOLERANCE_PX));
     ctx.save();
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     ctx.beginPath();
-    sampled.forEach((p, i) => {
-      const [x, y] = toScreen(p);
-      if (i) ctx.lineTo(x, y);
-      else ctx.moveTo(x, y);
-    });
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.27)";
-    ctx.lineWidth = 16;
-    ctx.shadowColor = CYAN;
-    ctx.shadowBlur = 18;
-    ctx.stroke();
-    ctx.shadowBlur = 0;
+    for (const path of paths) {
+      path.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      if (path.length === 1) ctx.lineTo(path[0][0] + 0.01, path[0][1]);
+    }
+    for (const [width, alpha] of [[32, 0.05], [24, 0.09], [16, 0.2]]) {
+      ctx.strokeStyle = `rgba(56, 189, 248, ${alpha})`;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    }
     ctx.strokeStyle = CYAN;
     ctx.lineWidth = 5;
     ctx.stroke();
@@ -23247,13 +23311,23 @@
     ctx.restore();
     return true;
   }
-  async function renderShareCard(data, canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(CARD_W, CARD_H) : Object.assign(document.createElement("canvas"), { width: CARD_W, height: CARD_H })) {
-    await loadFonts();
+  async function renderShareCard(data, canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(CARD_W, CARD_H) : Object.assign(document.createElement("canvas"), { width: CARD_W, height: CARD_H }), timing = null) {
+    const now = () => typeof performance !== "undefined" ? performance.now() : Date.now();
+    let mark = now();
+    const lap = (key) => {
+      const t = now();
+      if (timing) timing[key] = Math.round(t - mark);
+      mark = t;
+    };
+    await within(loadFonts(), FONT_WAIT_MS);
+    lap("fonts");
+    const composeStart = now();
+    let trackMs = 0, profileMs = 0;
     const { activity: a, resort } = data;
     const s = a.summary || {};
     const ctx = canvas.getContext("2d");
     ctx.textBaseline = "alphabetic";
-    const [photo, logo] = await Promise.all([data.photo ? loadImage(data.photo) : null, loadImage(LOGO_URL)]);
+    const [photo, logo] = await Promise.all([data.photo ? loadImage(data.photo) : null, loadLogo()]);
     if (photo) photoBackground(ctx, photo);
     else defaultBackground(ctx, a.id);
     overlays(ctx);
@@ -23406,14 +23480,18 @@
     };
     panelTitle("GPS ROUTE", px0);
     panelTitle("ELEVATION PROFILE", px0 + pw + gap);
+    let t0 = now();
     const drewTrack = drawTrack(ctx, { x: px0 + 32, y: panelY + TITLE_BAND, w: pw - 64, h: panelH - TITLE_BAND - 28 }, a, data.bearing);
+    trackMs = now() - t0;
     if (!drewTrack) {
       ctx.font = font(23, 400);
       ctx.fillStyle = MUTED;
       ctx.fillText(tr("\uD45C\uC2DC\uD560 GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4"), px0 + 24, panelY + 140);
     }
     const qx = px0 + pw + gap;
+    t0 = now();
     const drewProfile = drawProfile(ctx, { x: qx + 24, y: panelY + TITLE_BAND, w: pw - 48, h: panelH - TITLE_BAND - 70 }, data.series, data.timeline);
+    profileMs = now() - t0;
     if (!drewProfile) {
       ctx.font = font(23, 400);
       ctx.fillStyle = MUTED;
@@ -23437,7 +23515,11 @@
     }
     footerMountains(ctx);
     photo?.close?.();
-    logo?.close?.();
+    if (timing) Object.assign(timing, {
+      track: Math.round(trackMs),
+      profile: Math.round(profileMs),
+      compose: Math.round(now() - composeStart - trackMs - profileMs)
+    });
     return canvas;
   }
   async function shareCardBlob(canvas) {
@@ -23909,7 +23991,7 @@
   }
 
   // src/ride-activity-gpx.mjs
-  var SPLIT_KINDS_IGNORED = /* @__PURE__ */ new Set(["LAP"]);
+  var SPLIT_KINDS_IGNORED2 = /* @__PURE__ */ new Set(["LAP"]);
   var xml = (value) => String(value).replace(/[<>&"']/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[c]);
   var finite2 = (value) => value != null && value !== "" && Number.isFinite(Number(value));
   function isoTime(value) {
@@ -23920,7 +24002,7 @@
   function splitPoints(track) {
     const after = /* @__PURE__ */ new Set();
     for (const b of track.breaks || []) {
-      if (!SPLIT_KINDS_IGNORED.has(b?.kind) && Number.isInteger(b?.afterPointIndex)) after.add(b.afterPointIndex);
+      if (!SPLIT_KINDS_IGNORED2.has(b?.kind) && Number.isInteger(b?.afterPointIndex)) after.add(b.afterPointIndex);
     }
     return after;
   }
@@ -24603,7 +24685,7 @@
     const c = state.share;
     return `${header({ kicker: "SHARE CARD", title: "SNS \uACF5\uC720 \uCE74\uB4DC" })}
   <main class="mr-main mr-main-dock mr-share">
-    <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="${L("\uACF5\uC720 \uCE74\uB4DC \uBBF8\uB9AC\uBCF4\uAE30 (1080\xD71920)")}">` : `<div class="mr-share-wait">${icon2(c.error ? "error" : "progress_activity", c.error ? "mr-err" : "mr-spin")}<span>${esc(L(c.error || "\uACF5\uC720 \uCE74\uB4DC\uB97C \uB9CC\uB4DC\uB294 \uC911\u2026"))}</span></div>`}</figure>
+    <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="${L("\uACF5\uC720 \uCE74\uB4DC \uBBF8\uB9AC\uBCF4\uAE30 (1080\xD71920)")}">` : `<div class="mr-share-wait">${icon2(c.error ? "error" : "progress_activity", c.error ? "mr-err" : "mr-spin")}<span>${esc(L(c.error || c.progress || "\uACF5\uC720 \uCE74\uB4DC\uB97C \uB9CC\uB4DC\uB294 \uC911\u2026"))}</span></div>`}</figure>
     <p class="mr-small mr-share-note" role="status">${esc(L(c.status || "\uCE74\uB4DC\uB294 \uC774 \uAE30\uAE30\uC5D0\uC11C\uB9CC \uB9CC\uB4E4\uC5B4\uC9C0\uBA70 \uC11C\uBC84\uC5D0 \uC62C\uB77C\uAC00\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4."))}</p>
   </main>
   <footer class="mr-dock mr-dock-2">
@@ -24629,19 +24711,41 @@
     const day = Number.isFinite(d.getTime()) ? `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}` : "ride";
     return `powderline-ride-${day}-${String(a.id).replace(/[^a-z0-9]/gi, "").slice(-6) || "card"}.png`;
   }
+  function shareProgress(text) {
+    if (!state.share) return;
+    state.share.progress = text;
+    const el = screen?.querySelector(".mr-share-wait span");
+    if (el) el.textContent = L(text);
+  }
+  var lastShareTiming = null;
+  var nextFrame = () => new Promise((resolve) => typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => resolve()) : setTimeout(resolve, 0));
   async function openShare() {
     const a = state.mapActivity;
     if (state.view !== "detail" || !a || !canEditRideActivity(a, currentUserId())) return;
+    if (state.share) return;
     state.detailScroll = screen.scrollTop;
-    const c = { activityId: a.id, blob: null, url: null, busy: true, error: null, status: null, fileName: cardFileName(a) };
+    const c = {
+      activityId: a.id,
+      blob: null,
+      url: null,
+      busy: true,
+      error: null,
+      status: null,
+      progress: "\uCE74\uB4DC \uB370\uC774\uD130\uB97C \uC900\uBE44\uD558\uB294 \uC911\u2026",
+      fileName: cardFileName(a),
+      base64: null,
+      cacheUri: null
+    };
     state.share = c;
     go("share");
+    const started = performance.now();
+    const timing = {};
     try {
+      await nextFrame();
       const d = derived(a);
-      const extras = await loadEstimatedLifts(a).catch(() => []);
       const points = a.tracks.flatMap((track) => track.points);
       const edit = editOf(a);
-      const canvas = await renderShareCard({
+      const data = {
         activity: a,
         title: shownTitle(a),
         memo: edit?.memo || null,
@@ -24649,12 +24753,23 @@
         resort: resortOf(a),
         series: d.series,
         timeline: d.timeline,
-        extras,
         bearing: window.PowderlineAutoBearing?.elevationBearing(points)?.bearing ?? 0
-      });
-      const blob = await shareCardBlob(canvas);
+      };
+      timing.prepare = Math.round(performance.now() - started);
+      shareProgress("\uCE74\uB4DC \uC774\uBBF8\uC9C0\uB97C \uADF8\uB9AC\uB294 \uC911\u2026");
+      await nextFrame();
+      const canvas = await renderShareCard(data, void 0, timing);
       if (state.share !== c) return;
-      Object.assign(c, { blob, url: URL.createObjectURL(blob), busy: false });
+      shareProgress("PNG \uC774\uBBF8\uC9C0\uB97C \uB9CC\uB4DC\uB294 \uC911\u2026");
+      await nextFrame();
+      const pngStart = performance.now();
+      const blob = await shareCardBlob(canvas);
+      timing.png = Math.round(performance.now() - pngStart);
+      timing.total = Math.round(performance.now() - started);
+      lastShareTiming = { ...timing };
+      console.info("MY RIDE share card ms", JSON.stringify(timing));
+      if (state.share !== c) return;
+      Object.assign(c, { blob, url: URL.createObjectURL(blob), busy: false, progress: null });
     } catch (error) {
       console.warn("MY RIDE share card failed:", error?.name || "unknown");
       if (state.share === c) Object.assign(c, { busy: false, error: "\uACF5\uC720 \uCE74\uB4DC\uB97C \uB9CC\uB4E4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." });
@@ -24693,8 +24808,10 @@
     try {
       if (fs) {
         c.busy = true;
+        setShareButtonsBusy(true);
         await fs.requestPermissions?.().catch(() => null);
-        await fs.writeFile({ path: `POWDERLINE/${c.fileName}`, data: await blobBase64(c.blob), directory: "DOCUMENTS", recursive: true });
+        c.base64 ||= await blobBase64(c.blob);
+        await fs.writeFile({ path: `POWDERLINE/${c.fileName}`, data: c.base64, directory: "DOCUMENTS", recursive: true });
         shareStatus(`\uBB38\uC11C/POWDERLINE \uD3F4\uB354\uC5D0 \uC800\uC7A5\uD588\uC2B5\uB2C8\uB2E4. (${c.fileName})`);
       } else {
         downloadCard(c);
@@ -24705,7 +24822,13 @@
       shareStatus("\uC774\uBBF8\uC9C0\uB97C \uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
     } finally {
       c.busy = false;
+      setShareButtonsBusy(false);
     }
+  }
+  function setShareButtonsBusy(busy) {
+    screen?.querySelectorAll('[data-action="card-save"], [data-action="card-share"]').forEach((button) => {
+      button.disabled = busy || !state.share?.url;
+    });
   }
   async function sendCard() {
     const c = state.share;
@@ -24715,8 +24838,12 @@
     try {
       if (share && fs) {
         c.busy = true;
-        const written = await fs.writeFile({ path: c.fileName, data: await blobBase64(c.blob), directory: "CACHE" });
-        await share.share({ title, dialogTitle: L("\uACF5\uC720 \uCE74\uB4DC \uBCF4\uB0B4\uAE30"), files: [written.uri] });
+        setShareButtonsBusy(true);
+        if (!c.cacheUri) {
+          c.base64 ||= await blobBase64(c.blob);
+          c.cacheUri = (await fs.writeFile({ path: c.fileName, data: c.base64, directory: "CACHE" })).uri;
+        }
+        await share.share({ title, dialogTitle: L("\uACF5\uC720 \uCE74\uB4DC \uBCF4\uB0B4\uAE30"), files: [c.cacheUri] });
         return;
       }
       const file = new File([c.blob], c.fileName, { type: "image/png" });
@@ -24732,6 +24859,7 @@
       shareStatus("\uACF5\uC720\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.");
     } finally {
       c.busy = false;
+      setShareButtonsBusy(false);
     }
   }
   function fold(key, title, meta, body) {
@@ -25038,6 +25166,7 @@
     state.view = detailId ? "detail" : "list";
     if (detailId) Object.assign(state, { detailId, pending: null });
     state.openedView = document.body.dataset.mobileView;
+    preloadShareCardAssets();
     screen.hidden = false;
     document.body.classList.add("my-ride-open");
     void render();
@@ -25069,15 +25198,28 @@
     void render();
   }
   var GPX_TYPE = "application/gpx+xml";
+  var kbText = (bytes) => !Number.isFinite(Number(bytes)) ? "" : Number(bytes) < 1024 * 1024 ? `${Math.max(0.1, Number(bytes) / 1024).toFixed(1)} KB` : `${(Number(bytes) / 1024 / 1024).toFixed(1)} MB`;
   function gpxSheet(g) {
     const busy = Boolean(g.busy);
+    if (g.done) {
+      return `<div class="mr-modal mr-delete-overlay" data-modal="gpx" data-backdrop role="presentation">
+    <section class="mr-dialog mr-delete-dialog mr-gpx-dialog" role="dialog" aria-modal="true" aria-labelledby="mrGpxTitle" aria-describedby="mrGpxDone">
+      <h2 id="mrGpxTitle">${L("GPX \uD30C\uC77C\uC744 \uC800\uC7A5\uD588\uC2B5\uB2C8\uB2E4.")}</h2>
+      <div id="mrGpxDone" class="mr-gpx-done" role="status">
+        <p class="mr-gpx-file">${esc(g.done.fileName)}</p>
+        <p class="mr-small">${L("\uC704\uCE58")}: ${esc(L(g.done.location))}${g.done.bytes ? ` \xB7 ${L("\uD06C\uAE30")}: ${esc(kbText(g.done.bytes))}` : ""}</p>
+      </div>
+      <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost mr-gpx-save" data-action="gpx-cancel">${L("\uD655\uC778")}</button></div>
+    </section></div>`;
+    }
     return `<div class="mr-modal mr-delete-overlay" data-modal="gpx" data-backdrop role="presentation">
     <section class="mr-dialog mr-delete-dialog mr-gpx-dialog" role="dialog" aria-modal="true" aria-labelledby="mrGpxTitle" aria-describedby="mrGpxFile">
       <h2 id="mrGpxTitle">${L("GPX \uACBD\uB85C \uB0B4\uBCF4\uB0B4\uAE30")}</h2>
       <p id="mrGpxFile" class="mr-gpx-file">${esc(g.fileName)}</p>
       ${g.error ? `<p class="mr-err" role="alert">${esc(L(g.error))}</p>` : ""}
+      ${g.ready && g.shareMode === "none" ? `<p class="mr-small mr-gpx-note">${esc(L(GPX_WEB_SHARE_UNSUPPORTED))}</p>` : ""}
       <div class="mr-delete-actions"><button type="button" class="mr-btn mr-btn-ghost" data-action="gpx-cancel" ${busy ? "disabled" : ""}>${L("\uCDE8\uC18C")}</button>
-      ${g.canShare ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="gpx-share" ${busy ? "disabled" : ""}>${L("\uACF5\uC720")}</button>` : ""}
+      ${g.ready ? `<button type="button" class="mr-btn mr-btn-ghost" data-action="gpx-share" ${busy || g.shareMode === "none" ? 'disabled aria-disabled="true"' : ""}>${L("\uACF5\uC720")}</button>` : ""}
       <button type="button" class="mr-btn mr-btn-ghost mr-gpx-save" data-action="gpx-save" ${busy ? "disabled" : ""}>${L(busy ? "\uCC98\uB9AC \uC911\u2026" : "\uD30C\uC77C \uC800\uC7A5")}</button></div>
     </section></div>`;
   }
@@ -25086,21 +25228,35 @@
     if (!activity) return null;
     const title = shownTitle(activity);
     const content = rideActivityToGpx(activity, { title });
-    return content ? { content, fileName: rideGpxFileName(title, activity.startedAt || activity.importedAt) } : null;
+    if (!content) return null;
+    const d = new Date(activityDate(activity));
+    const day = Number.isFinite(d.getTime()) ? `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}` : "ride";
+    const shareName = `powderline-ride-${day}-${String(activity.id).replace(/[^a-z0-9]/gi, "").slice(-6) || "gpx"}.gpx`;
+    return { content, fileName: rideGpxFileName(title, activity.startedAt || activity.importedAt), shareName };
   }
+  var unimplemented = (error) => error?.code === "UNIMPLEMENTED" || /not implemented/i.test(error?.message || "");
+  var GPX_WEB_SHARE_UNSUPPORTED = "\uC774 \uBE0C\uB77C\uC6B0\uC800\uC5D0\uC11C\uB294 GPX \uD30C\uC77C \uACF5\uC720\uB97C \uC9C0\uC6D0\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. \uB2E4\uC6B4\uB85C\uB4DC \uD6C4 \uACF5\uC720\uD574 \uC8FC\uC138\uC694.";
   async function openGpxExport() {
     if (state.view !== "detail" || state.gpx) return;
     const file = await gpxForDetail();
-    const native = Boolean(nativePlugin("Share") && nativePlugin("Filesystem"));
-    let webShare = false;
-    try {
-      webShare = !native && Boolean(navigator.canShare?.({ files: [new File([""], "ride.gpx", { type: GPX_TYPE })] }));
-    } catch {
-      webShare = false;
+    const native = Boolean(nativePlugin("GpxFileSaver") || nativePlugin("Share") && nativePlugin("Filesystem"));
+    let webFile = null, shareMode = "none";
+    if (native) shareMode = "native";
+    else if (file && typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof File === "function") {
+      try {
+        const candidate = new File([file.content], file.fileName, { type: GPX_TYPE });
+        if (navigator.canShare?.({ files: [candidate] })) {
+          webFile = candidate;
+          shareMode = "web";
+        }
+      } catch {
+        shareMode = "none";
+      }
     }
     state.gpx = {
       fileName: file?.fileName || rideGpxFileName("POWDERLINE"),
-      canShare: Boolean(file) && (native || webShare),
+      shareMode,
+      webFile,
       busy: false,
       error: file ? null : "\uB0B4\uBCF4\uB0BC GPS \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.",
       ready: Boolean(file)
@@ -25114,9 +25270,36 @@
     void render({ focus: false }).then(() => screen.querySelector('[data-action="export-gpx"]')?.focus({ preventScroll: true }));
     return true;
   }
+  async function shareGpxOnWeb(g) {
+    if (g.shareMode !== "web" || !g.webFile) return;
+    let sharing;
+    try {
+      sharing = navigator.share({ files: [g.webFile] });
+    } catch (error) {
+      sharing = Promise.reject(error);
+    }
+    g.busy = true;
+    g.error = null;
+    void render({ focus: false });
+    try {
+      await sharing;
+      state.gpx = null;
+    } catch (error) {
+      if (state.gpx !== g) return;
+      g.busy = false;
+      if (error?.name === "AbortError") {
+      } else if (error?.name === "NotAllowedError") g.error = "\uACF5\uC720\uB97C \uC2DC\uC791\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694.";
+      else if (error?.name === "TypeError" || error?.name === "NotSupportedError" || error?.name === "DataError") {
+        g.shareMode = "none";
+      } else g.error = "\uACF5\uC720\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.";
+      console.warn("MY RIDE GPX web share:", error?.name || "unknown");
+    }
+    await render({ focus: false });
+  }
   async function runGpxExport(kind) {
     const g = state.gpx;
     if (!g || g.busy || !g.ready) return;
+    if (kind === "share" && g.shareMode !== "native") return void shareGpxOnWeb(g);
     g.busy = true;
     g.error = null;
     await render({ focus: false });
@@ -25126,11 +25309,28 @@
       if (kind === "save") {
         const saver = nativePlugin("GpxFileSaver");
         if (saver?.saveGpx) {
-          const result = await saver.saveGpx({ content: file.content, fileName: file.fileName });
-          if (result?.saved !== true) {
-            g.busy = false;
-            return void render({ focus: false });
+          let result = null;
+          try {
+            result = await saver.saveGpxToDownloads({ content: file.content, fileName: file.fileName });
+          } catch (error) {
+            if (!unimplemented(error)) throw error;
+            result = { unsupported: true };
           }
+          if (result?.unsupported) {
+            result = await saver.saveGpx({ content: file.content, fileName: file.fileName });
+            if (result?.saved !== true) {
+              g.busy = false;
+              return void render({ focus: false });
+            }
+            result = { saved: true, fileName: file.fileName, location: "\uC120\uD0DD\uD55C \uC800\uC7A5 \uC704\uCE58", bytes: result.bytesWritten };
+          }
+          if (result?.saved !== true) throw new Error("not saved");
+          Object.assign(g, { busy: false, done: {
+            fileName: result.fileName || file.fileName,
+            location: result.location === "Download/POWDERLINE" ? "\uB2E4\uC6B4\uB85C\uB4DC/POWDERLINE" : result.location || "\uB2E4\uC6B4\uB85C\uB4DC/POWDERLINE",
+            bytes: result.bytes
+          } });
+          return void render({ focus: false });
         } else {
           const url = URL.createObjectURL(new Blob([file.content], { type: `${GPX_TYPE};charset=utf-8` }));
           const link = Object.assign(document.createElement("a"), { href: url, download: file.fileName });
@@ -25140,10 +25340,20 @@
           setTimeout(() => URL.revokeObjectURL(url), 1e3);
         }
       } else {
-        const share = nativePlugin("Share"), fs = nativePlugin("Filesystem");
-        if (share && fs) {
-          const written = await fs.writeFile({ path: file.fileName, data: file.content, directory: "CACHE", encoding: "utf8" });
-          await share.share({ title: file.fileName, dialogTitle: L("GPX \uACBD\uB85C \uB0B4\uBCF4\uB0B4\uAE30"), files: [written.uri] });
+        const saver = nativePlugin("GpxFileSaver"), share = nativePlugin("Share"), fs = nativePlugin("Filesystem");
+        let sharedNatively = false;
+        if (saver) {
+          try {
+            await saver.shareGpx({ content: file.content, shareName: file.shareName, dialogTitle: L("GPX \uACBD\uB85C \uB0B4\uBCF4\uB0B4\uAE30") });
+            sharedNatively = true;
+          } catch (error) {
+            if (!unimplemented(error)) throw error;
+          }
+        }
+        if (sharedNatively) {
+        } else if (share && fs) {
+          const written = await fs.writeFile({ path: file.shareName, data: file.content, directory: "CACHE", encoding: "utf8" });
+          await share.share({ dialogTitle: L("GPX \uACBD\uB85C \uB0B4\uBCF4\uB0B4\uAE30"), files: [written.uri] });
         } else {
           await navigator.share({ files: [new File([file.content], file.fileName, { type: GPX_TYPE })], title: file.fileName });
         }
@@ -25448,7 +25658,9 @@
         else open(null, id);
         return true;
       },
-      mapStats: stats
+      mapStats: stats,
+      // diagnostics: the one shared map (instances / creations / shown lines)
+      shareCardTiming: () => lastShareTiming ? { ...lastShareTiming } : null
     });
   }
   if (typeof document !== "undefined") {
