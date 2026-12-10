@@ -4,30 +4,162 @@ import {listRideActivities, getRideActivity, getRideActivityByFingerprint, finge
 import {compressRidePhoto} from './ride-activity-photo.mjs';
 import {renderShareCard, shareCardBlob} from './ride-activity-share-card.mjs';
 import {saveRideOnRecording} from '../dist/ride-on-activity.mjs';
-import {analyzeAndSaveRideActivity, analyzeRideActivity, loadLiftReference, RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs';
+import {GPS_LIFT_METHOD, loadLiftReference, RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs'; // loadLiftReference: lift lines drawn on the map
+import {cancelAnalysisJob, runAnalysisInWorker} from './ride-analysis-runner.mjs';
 import * as V from '../dist/ride-activity-view.mjs';
 import * as RideMap from './ride-activity-map.mjs';
 import {garminState, onGarminChange, connectGarmin, importGarminActivities, GARMIN_STATUS} from './ride-garmin.mjs';
 import {rideActivityToGpx, rideGpxFileName} from './ride-activity-gpx.mjs';
 
 // ---- ①~④ pipeline (unchanged behaviour) ----
-// Analyse again for a new analysis version, when lift data was unavailable, or when a record that matched no map region
-// now matches one (the server region list arrived or a region was added after the record was analysed).
+// Analyse again for a new analysis version, when lift data was unavailable (a failed request), or when a record that
+// matched no map region now matches one (the server region list arrived or a region was added after the record was
+// analysed). A region with no lift data at all (no_lift_data) and a ride with no runs are finished analyses.
 const needsAnalysis = activity => Boolean(activity)
   && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== 'unavailable'
     && !(activity.summary.liftReferenceStatus === 'outside_known_regions' && V.resortOf(activity))
-    && !activity.segments.some(segment => segment.type === 'LIFT' && !segment.liftId)); // lift id not stored yet: fill it once
+    && !activity.segments.some(segment => segment.type === 'LIFT' && !segment.liftId && segment.method !== GPS_LIFT_METHOD)); // lift id not stored yet: fill it once (a GPS-estimated lift has none)
 
-async function analyzeLocally(activity) {
-  if (!needsAnalysis(activity)) return null;
-  try { return await analyzeAndSaveRideActivity(activity.id); }
-  catch (error) { console.warn('RideActivity analysis deferred:', error); return null; }
+// ---- background run analysis (RIDE ON / PARTY RIDE saves and imported FIT / TCX / GPX alike) ----
+// The raw GPS is saved first; analysis runs afterwards from the stored record, one activity at a time, when the app is
+// idle, in the Web Worker (ride-analysis-runner.mjs: stage time limits, one worker at a time). The worker also writes
+// the result, only after the runner approved it (in time, not cancelled); the screen thread never rewrites the record. Attempts are kept in localStorage per activity and analysis version: a start without an end (app closed, PWA
+// put to sleep) is resumed on the next launch, up to MAX_AUTO_ATTEMPTS; an exception is a failure that is not retried
+// automatically (MY RIDE offers 다시 시도). Each activity is queued automatically at most once per app session, so a
+// screen render never starts it again. A finished analysis whose lift data could not be loaded (request failed or timed
+// out: unavailable) keeps its GPS-only results; the lift data is tried again on later launches, at most MAX_AUTO_ATTEMPTS
+// times in all (liftTries).
+const ANALYSIS_RUNS_KEY = 'powderline.myRideAnalysis.v1';
+const MAX_AUTO_ATTEMPTS = 3;
+function analysisRuns() {
+  try { const runs = JSON.parse(localStorage.getItem(ANALYSIS_RUNS_KEY) || '{}'); return runs && typeof runs === 'object' ? runs : {}; }
+  catch { return {}; }
+}
+function setAnalysisRun(id, run) {
+  try {
+    const runs = analysisRuns();
+    if (run) runs[id] = run; else delete runs[id];
+    localStorage.setItem(ANALYSIS_RUNS_KEY, JSON.stringify(runs));
+  } catch { /* storage unavailable: the session guards below still apply */ }
+}
+const analysisRun = id => { const run = analysisRuns()[id]; return run?.v === RIDE_ANALYSIS_VERSION ? run : null; };
+const analysisFailedNow = new Set(); // this session's failures, also when localStorage is unavailable
+const analysisGaveUp = id => { const run = analysisRun(id); return analysisFailedNow.has(id) || Boolean(run && (run.failed || run.n >= MAX_AUTO_ATTEMPTS)); };
+const liftRetriesUsedUp = activity => activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION
+  && activity.summary.liftReferenceStatus === 'unavailable' && (analysisRun(activity.id)?.liftTries || 0) >= MAX_AUTO_ATTEMPTS;
+
+const analysisQueue = [];
+const analysisQueued = new Set(); // waiting or running
+const analysisTried = new Set(); // queued automatically this session
+let analysisPumping = false;
+
+// done | running | failed | pending. A record that already holds this version's results counts as done while a
+// lift-data retry may still run for it.
+function analysisStatus(activity) {
+  if (!needsAnalysis(activity) || activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION) return 'done';
+  if (analysisQueued.has(activity.id)) return 'running';
+  if (analysisGaveUp(activity.id)) return 'failed';
+  return 'pending';
 }
 
+async function analyzeLocally(id) {
+  const previous = analysisRun(id);
+  const attempts = (previous?.n || 0) + 1;
+  const liftTries = previous?.liftTries || 0;
+  setAnalysisRun(id, {v: RIDE_ANALYSIS_VERSION, n: attempts, failed: false, ...(liftTries ? {liftTries} : {})});
+  try {
+    const updated = await runAnalysisInWorker({id}); // {summary}, once the worker confirmed the write
+    analysisFailedNow.delete(id);
+    // finished; only an unavailable lift-data load is remembered, to cap its retries on later launches
+    if (updated?.summary?.liftReferenceStatus === 'unavailable') setAnalysisRun(id, {v: RIDE_ANALYSIS_VERSION, n: 0, failed: false, liftTries: liftTries + 1});
+    else setAnalysisRun(id, null);
+    return updated;
+  } catch (error) {
+    if (error?.code === 'CANCELLED' || error?.code === 'NOT_FOUND') { setAnalysisRun(id, null); return null; } // deleted
+    let exists = true;
+    try { exists = Boolean(await getRideActivity(id)); } catch { /* IndexedDB read failed: cannot tell, keep it as a failure */ }
+    if (!exists) { setAnalysisRun(id, null); return null; } // deleted meanwhile
+    console.warn('RideActivity analysis failed:', error);
+    analysisFailedNow.add(id);
+    setAnalysisRun(id, {v: RIDE_ANALYSIS_VERSION, n: attempts, failed: true});
+    return null;
+  }
+}
+
+const whenIdle = () => new Promise(resolve => {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(() => resolve(), {timeout: 2000});
+  else setTimeout(resolve, 300);
+});
+
+function queueAnalysis(activity, {manual = false} = {}) {
+  if (!activity?.id || !needsAnalysis(activity) || analysisQueued.has(activity.id)) return;
+  if (!manual && (analysisTried.has(activity.id) || analysisGaveUp(activity.id) || liftRetriesUsedUp(activity))) return;
+  analysisTried.add(activity.id);
+  analysisQueued.add(activity.id);
+  analysisQueue.push(activity.id);
+  void pumpAnalysis();
+}
+
+async function pumpAnalysis() {
+  if (analysisPumping) return;
+  analysisPumping = true;
+  try {
+    while (analysisQueue.length) {
+      const id = analysisQueue.shift();
+      await whenIdle(); // the map / popup / other screens paint first
+      try { await analyzeLocally(id); }
+      finally {
+        analysisQueued.delete(id);
+        state.activities = null;
+        if (screen && !screen.hidden && (state.view === 'list' || state.detailId === id)) void render({focus: false});
+      }
+    }
+  } finally { analysisPumping = false; }
+}
+
+function retryAnalysis(id) {
+  analysisFailedNow.delete(id);
+  setAnalysisRun(id, null);
+  void getRideActivity(id).then(activity => {
+    queueAnalysis(activity, {manual: true});
+    if (screen && !screen.hidden) void render({focus: false});
+  });
+}
+
+// Drops localStorage analysis states that are no longer needed: activities no longer in IndexedDB, finished analyses and
+// states of an older analysis version. Only with the full IndexedDB list in hand (a failed read deletes nothing); only
+// these states are removed, never an activity. An activity waiting / running in the queue keeps its state.
+function pruneAnalysisRuns(activities) {
+  const byId = new Map(activities.map(activity => [activity.id, activity]));
+  const runs = analysisRuns();
+  let changed = false;
+  for (const [id, run] of Object.entries(runs)) {
+    if (analysisQueued.has(id)) continue;
+    const activity = byId.get(id);
+    if (activity && run?.v === RIDE_ANALYSIS_VERSION && needsAnalysis(activity)) continue;
+    delete runs[id];
+    changed = true;
+  }
+  if (!changed) return;
+  try { localStorage.setItem(ANALYSIS_RUNS_KEY, JSON.stringify(runs)); } catch { /* storage unavailable */ }
+}
+
+// App start: resume what was left unfinished (saved but not analysed, interrupted, lift data retry, older records
+// stuck in the previous endless analysis). Waits for the map's region list / lift data source.
+let resumeTries = 0;
+function resumePendingAnalyses() {
+  if (!globalThis.PowderlineMapEngine) { if (++resumeTries < 10) setTimeout(resumePendingAnalyses, 3000); return; }
+  listRideActivities().then(all => {
+    pruneAnalysisRuns(all);
+    all.forEach(activity => queueAnalysis(activity));
+  }).catch(error => console.warn('RideActivity analysis resume skipped:', error));
+}
+
+// 라이딩 종료 -> 저장: the raw GPS is stored and the save returns; the analysis follows in the background.
 async function saveAndAnalyzeRideOn(recording, details) {
   const result = await saveRideOnRecording(recording, details);
-  await analyzeLocally(result.activity);
   invalidate();
+  if (result.activity) queueAnalysis(result.activity);
   return result;
 }
 
@@ -167,7 +299,8 @@ function rideCard(activity) {
   const s = activity.summary || {};
   const resort = V.resortOf(activity);
   const status = activity.analysisState === 'MISSING_TIME' ? `<span class="mr-badge">${L('시각 정보 없음')}</span>`
-    : needsAnalysis(activity) ? `<span class="mr-badge">${L('분석 대기')}</span>` : '';
+    : {pending: `<span class="mr-badge">${L('분석 대기')}</span>`, running: `<span class="mr-badge">${L('분석 중')}</span>`,
+      failed: `<span class="mr-badge">${L('분석 실패')}</span>`}[analysisStatus(activity)] || '';
   const thumb = photoUrl(activity, 'thumb');
   return `<button type="button" class="mr-card mr-ride-card" data-action="open-detail" data-id="${esc(activity.id)}">
     <div class="mr-ride-thumb">${thumb ? `<img class="mr-thumb-photo" src="${thumb}" alt="" loading="lazy" decoding="async">` : routeSvg(activity, {w: 320, h: 160, cls: 'mr-thumb-svg'})}
@@ -328,7 +461,8 @@ function detailView(a) {
   const stat = (label, value, cls = '', hl = false) => `<div class="mr-stat${hl ? ' mr-stat-hl' : ''}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
   const time = ms => esc(V.formatDuration(ms));
   const notice = untimed ? `<p class="mr-note">${icon('schedule')}${L('시각 정보가 없는 기록입니다. 전체 경로 표시만 지원하며 통계·구간 분석·리플레이는 제공되지 않습니다.')}</p>`
-    : needsAnalysis(a) ? `<p class="mr-note">${icon('progress_activity', 'mr-spin')}${L('구간 분석 중입니다…')}</p>`
+    : analysisStatus(a) === 'failed' ? `<div class="mr-note" role="alert">${icon('error')}<span>${L('구간 분석을 완료하지 못했습니다. 저장된 GPS 기록으로 다시 분석할 수 있습니다.')}</span><button type="button" class="mr-pill" data-action="retry-analysis">${L('다시 시도')}</button></div>`
+    : analysisStatus(a) !== 'done' ? `<p class="mr-note">${icon('progress_activity', 'mr-spin')}${L('구간 분석 중입니다…')}</p>`
     : s.liftReferenceStatus && s.liftReferenceStatus !== 'available' ? `<p class="mr-note">${icon('info')}${L('리프트 데이터가 없는 지역이라 리프트는 이동 패턴으로만 구분했습니다.')}</p>` : '';
   return `${header({kicker: 'RIDE DETAILS', title: '라이딩 상세 분석',
     actions: `${editable ? `<button type="button" class="mr-pill" data-action="edit">${icon('edit')}<span>${L('편집')}</span></button>`
@@ -735,7 +869,7 @@ async function render({focus = true} = {}) {
     } else {
       const all = await loadActivities();
       html = listView(all);
-      all.forEach(queueAnalysis);
+      all.forEach(activity => queueAnalysis(activity));
     }
   } catch (error) {
     console.warn('MY RIDE render failed:', error);
@@ -917,18 +1051,6 @@ function closeGps() {
   return true;
 }
 
-const analysing = new Set();
-function queueAnalysis(activity) {
-  if (!needsAnalysis(activity) || analysing.has(activity.id)) return;
-  analysing.add(activity.id);
-  void analyzeLocally(activity).then(updated => {
-    analysing.delete(activity.id);
-    if (!updated) return;
-    state.activities = null;
-    if (screen && !screen.hidden && (state.view === 'list' || state.detailId === activity.id)) void render({focus: false});
-  });
-}
-
 // detailId: open straight on that record's details (RIDE ON 라이딩 종료 -> 저장); back still goes detail -> list -> close.
 function open(origin, detailId = null) {
   if (!screen) return;
@@ -1064,6 +1186,10 @@ async function confirmDelete() {
   try {
     const activity = await getRideActivity(id);
     if (!activity || !canEditRideActivity(activity, currentUserId())) throw new Error('삭제할 수 없는 기록입니다.');
+    // stop its analysis first, so a result cannot be written for a deleted record
+    const queued = analysisQueue.indexOf(id);
+    if (queued >= 0) { analysisQueue.splice(queued, 1); analysisQueued.delete(id); }
+    cancelAnalysisJob(id);
     await deleteRideActivity(id); // activity, GPS tracks, analysis and edit Blobs share one IndexedDB transaction
     state.activities = null; state.edits.delete(id);
     for (const key of derivedCache.keys()) if (key.startsWith(`${id}:`)) derivedCache.delete(key);
@@ -1110,7 +1236,9 @@ async function choose(file) {
     let analysed = activity;
     if (activity.analysisState === 'READY') {
       await step('구간 분석 중…');
-      analysed = {...activity, ...analyzeRideActivity(activity, await loadLiftReference(activity))};
+      // an analysis error does not block the import: the record is saved as is and analysed again from MY RIDE
+      try { analysed = {...activity, ...(await runAnalysisInWorker({activity}))}; } // preview, in the Web Worker
+      catch (error) { console.warn('MY RIDE import analysis deferred:', error); analysed = activity; }
     }
     state.pending = {fileName, fileBytes: file.size, activity: analysed, title: activity.name};
   } catch (error) {
@@ -1169,6 +1297,7 @@ function bind() {
     else if (action === 'open-detail') go('detail', {detailId: id, pending: null});
     else if (action === 'open-run') openRun(Number(el.dataset.run));
     else if (action === 'open-gps') openGps();
+    else if (action === 'retry-analysis' && state.detailId) retryAnalysis(state.detailId);
     else if (action === 'map-fit') RideMap.fit({animate: true});
     else if (action === 'fold') toggleFold(el);
     else if (action === 'all') { state.filters = ALL_FILTERS(); void render({focus: false}); }
@@ -1244,6 +1373,7 @@ function initialize() {
   if (!screen) return;
   bind();
   void refreshEntry();
+  setTimeout(resumePendingAnalyses, 5000); // unfinished analyses: after the app has started (map, weather first)
   // Language switch (i18n.js): draw the open screen / the account entry again in the new language (data unchanged).
   onGarminChange(() => { if (screen && !screen.hidden && state.view === 'list') void render({focus: false}); });
   window.addEventListener('powderline:languagechange', () => { if (screen && !screen.hidden) void render({focus: false}); else void refreshEntry(); });

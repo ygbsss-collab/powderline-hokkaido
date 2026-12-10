@@ -193,6 +193,7 @@
 .mr-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid rgba(245, 158, 11, .35); border-radius: var(--mr-r-md);
   background: rgba(245, 158, 11, .08); font-size: 12px; line-height: 18px; color: var(--mr-on); }
 .mr-note .material-symbols-outlined { font-size: 18px; color: var(--mr-warning); }
+.mr-note .mr-pill { flex: none; margin-left: auto; }
 .mr-spin { animation: mr-spin 1s linear infinite; }
 @keyframes mr-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .mr-spin { animation: none; } }

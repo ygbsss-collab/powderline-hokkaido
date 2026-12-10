@@ -1372,5 +1372,14 @@ window.PowderlineI18n?.addPhrases('en', {
  "일시정지 중": "Paused",
  "GPX 경로 내보내기": "Export GPX route",
  "파일 저장": "Save file",
- "내보낼 GPS 좌표가 없습니다.": "There are no GPS points to export."
+ "내보낼 GPS 좌표가 없습니다.": "There are no GPS points to export.",
+ "라이딩 기록이 저장되었습니다.": "Your ride has been saved.",
+ "상세 기록은 계정 > MY RIDE에서 확인 가능합니다.": "You can view the details in Account > MY RIDE.",
+ "분석 중": "Analyzing",
+ "분석 실패": "Analysis failed",
+ "구간 분석을 완료하지 못했습니다. 저장된 GPS 기록으로 다시 분석할 수 있습니다.": "Run analysis could not be completed. You can analyze again from the saved GPS record.",
+ "저장 없이 종료": "End without saving",
+ "현재 라이딩 기록이 삭제됩니다.": "The current ride recording will be deleted.",
+ "저장하지 않고 종료하시겠습니까?": "End the ride without saving?",
+ "라이딩을 종료했습니다. 기록은 저장하지 않았습니다.": "Ride ended. The recording was not saved."
 });

@@ -1210,6 +1210,26 @@
           <button id="rideEndContinueBtn" type="button" class="ghost">계속 라이딩</button>
           <button id="rideEndSaveBtn" type="button" class="primary">저장</button>
         </div>
+        <button id="rideEndDiscardBtn" type="button" class="ride-end-discard">저장 없이 종료</button>
+      </div>
+    </div>
+    <div id="rideDiscardModal" class="modal-backdrop gps-recording-finish-modal" hidden>
+      <div class="modal-dialog gps-recording-finish-dialog" role="alertdialog" aria-modal="true" aria-labelledby="rideDiscardTitle" aria-describedby="rideDiscardText">
+        <h3 id="rideDiscardTitle">저장 없이 종료</h3>
+        <p id="rideDiscardText">현재 라이딩 기록이 삭제됩니다.<br>저장하지 않고 종료하시겠습니까?</p>
+        <div class="modal-actions gps-recording-finish-actions">
+          <button id="rideDiscardCancelBtn" type="button" class="ghost">취소</button>
+          <button id="rideDiscardConfirmBtn" type="button" class="primary">종료</button>
+        </div>
+      </div>
+    </div>
+    <div id="rideSavedModal" class="modal-backdrop gps-recording-finish-modal" hidden>
+      <div class="modal-dialog gps-recording-finish-dialog" role="dialog" aria-modal="true" aria-labelledby="rideSavedTitle" aria-describedby="rideSavedText">
+        <h3 id="rideSavedTitle">라이딩 기록이 저장되었습니다.</h3>
+        <p id="rideSavedText">상세 기록은 계정 &gt; MY RIDE에서 확인 가능합니다.</p>
+        <div class="modal-actions gps-recording-finish-actions ride-saved-actions">
+          <button id="rideSavedOkBtn" type="button" class="primary">확인</button>
+        </div>
       </div>
     </div>
     <div id="favoritesModal" class="fav-modal" hidden>

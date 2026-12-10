@@ -1,8 +1,11 @@
 import {getRideActivity, saveRideActivityAnalysis} from './ride-activity-store.mjs';
 
-export const RIDE_ANALYSIS_VERSION = 5; // 3: time-window smoothing, merged segments, explicit pauses only
+export const RIDE_ANALYSIS_VERSION = 6; // 3: time-window smoothing, merged segments, explicit pauses only
 // 4: runs split only by a lift ride / hike-up / interruption, hike-up moving vs rest time, run-only statistics
 // 5: lift data of every map region (map's region list + data sources), lift rides inferred across GPS gaps from stations
+// 6: lift rides estimated from GPS where no lift line matched (steep, steady, straight climb at lift speed); per-run
+//    statistics stored with the summary (computed with the analysis, not on the screen)
+export const GPS_LIFT_METHOD = 'lift_gps_estimate_v6';
 const RAD = Math.PI / 180;
 const EARTH_M = 6371000;
 const MAX_GAP_MS = 120000;
@@ -65,6 +68,14 @@ export function matchRegions(points, catalog = []) {
     if (count) scored.push({region, count});
   }
   return scored.sort((a, b) => b.count - a.count).map(entry => ({...entry.region, share: entry.count / sample.length}));
+}
+
+// Cosine of the angle between the directions a->b and c->d (1 = same way); 0 when either has no length.
+function headingCos(a, b, c, d) {
+  const cos = Math.cos(((a.lat + d.lat) / 2) * RAD);
+  const x1 = (b.lng - a.lng) * cos, y1 = b.lat - a.lat, x2 = (d.lng - c.lng) * cos, y2 = d.lat - c.lat;
+  const l1 = Math.hypot(x1, y1), l2 = Math.hypot(x2, y2);
+  return l1 && l2 ? (x1 * x2 + y1 * y2) / (l1 * l2) : 0;
 }
 
 function distanceToLineSegment(point, segment) {
@@ -146,6 +157,24 @@ const RUN_STEEP_DROP_MPS = 0.3;      // clearly descending: riding even when slo
 const RUN_MIN_GRADE = 0.02; // gliding on snow needs a slope: a 'descent' flatter than 2 % overall is not counted as a run
 const RUN_FAST_MIN_DROP_MPS = 0.03; // fast on a cat track still descends a little; fast on the level is not riding on snow
 const LIFT_CORRIDOR_M = 80;           // a stopped / swaying lift ride stays this close to its line
+// 2nd-stage lift (no lift line matched / no lift data): faster than any hike-up, slower than road traffic, steep and
+// straight. Decided on the whole ride, not on single points: a point is only a candidate (gentle 8 % is enough, real
+// lifts flatten near stations and mid-line); the ride is confirmed on its overall climb (15 %), straightness, speed,
+// duration and distance (GPS_LIFT_* below in PASSES).
+const GPS_LIFT_MIN_MPS = HIKE_MAX_MPS, GPS_LIFT_MAX_MPS = 6.5;
+const GPS_LIFT_POINT_MIN_GRADE = 0.08, GPS_LIFT_MIN_GRADE = 0.15;
+const GPS_LIFT_MIN_STRAIGHTNESS = 0.92, GPS_LIFT_SEGMENT_STRAIGHTNESS = 0.9;
+const GPS_LIFT_MIN_DURATION_S = 90, GPS_LIFT_MIN_CLIMB_M = 40, GPS_LIFT_MIN_DISTANCE_M = 150, GPS_LIFT_MAX_GAP_MS = 3 * 60000;
+// Joining two climbing parts of one ride: either the rider barely moved (a stopped lift), or the stretch between them
+// (a gentler / level part of the line) carries on the same way: same direction, straight, at lift speed close to the
+// ride's own speed, and not going down. Getting off (descent, walking at the station, turning, slowing) breaks the ride.
+const GPS_LIFT_STOP_MOVE_M = 30, GPS_LIFT_MIN_HEADING_COS = 0.9;
+const GPS_LIFT_GAP_SPEED_RATIO = 0.6; // the stretch moves at >= 60 % of the ride's moving speed (and above walking pace)
+// A lift that slowed / stopped with the rider on it: same direction before and after, and what it moved climbs at
+// (nearly) the ride's own grade, because only the lift moved the rider; a level walk at the station halves it.
+const GPS_LIFT_STOPPED_MIN_GRADE = GPS_LIFT_MIN_GRADE / 2, GPS_LIFT_STOPPED_GRADE_RATIO = 0.75;
+// A "hike-up" made mostly of lift-speed climbing is not a hike-up (left for the lift passes / UNKNOWN).
+const HIKE_MAX_LIFT_SHARE = 0.5;
 const LIFT_RIDE_MAX_GAP_MS = 15 * 60000, LIFT_SWITCH_MAX_GAP_MS = 30000, LIFT_MAX_DROP_M = 15;
 const HIKE_MAX_GAP_MS = Infinity, HIKE_MAX_DROP_M = 15; // rests of any length stay inside the hike-up unless it descends
 // A run ends only at a lift ride, a hike-up, a real climb or an interruption (pause / GPS gap): stops of any length stay inside it.
@@ -283,6 +312,11 @@ function pointFeatures(points, edges, badElevation, liftLines) {
     if (climbMps !== null && climbMps >= LIFT_MIN_CLIMB_MPS && speedMps >= LIFT_MIN_MPS && speedMps <= LIFT_MAX_MPS && displacementM >= 10) {
       const lift = matchingLift(points[lo], points[hi], liftLines);
       if (lift) { feature.label = 'LIFT'; feature.liftId = lift.id; continue; }
+      // 2nd stage: no lift line matched. Steep, steady, straight climb at lift speed = lift candidate (GPS estimate);
+      // a road (faster, flatter, curving) or a hike (slower) does not qualify.
+      const pathM = cumulative[hi] - cumulative[lo];
+      if (speedMps > GPS_LIFT_MIN_MPS && speedMps <= GPS_LIFT_MAX_MPS && climbMps >= GPS_LIFT_POINT_MIN_GRADE * speedMps
+        && pathM > 0 && displacementM / pathM >= GPS_LIFT_MIN_STRAIGHTNESS) { feature.label = 'LIFT_GPS'; continue; }
     }
     if (climbMps !== null && climbMps >= HIKE_MIN_CLIMB_MPS && speedMps <= HIKE_MAX_MPS) feature.label = 'ASCENT';
     else if (climbMps !== null ? climbMps <= -RUN_MIN_DROP_MPS && speedMps >= RUN_MIN_MPS || climbMps <= -RUN_STEEP_DROP_MPS
@@ -394,6 +428,51 @@ const PASSES = {
       return {liftId, evidence: {...evidence, liftId, reason: 'climb along the lift line in its direction; short stops / noise on the line absorbed'}};
     }
   },
+  // GPS-estimated lift ride (stored as LIFT without liftId, method GPS_LIFT_METHOD); runs after the line-matched pass,
+  // so a ride on a known line always wins. Uncertain candidates are left for the later passes / UNKNOWN.
+  LIFT_GPS: {
+    method: GPS_LIFT_METHOD,
+    finalType: 'LIFT',
+    direction: 1,
+    maxGapMs: GPS_LIFT_MAX_GAP_MS,
+    join(context, cluster, next) {
+      const from = cluster.at(-1).end, to = next.start;
+      const zRef = context.z(from);
+      const range = context.zRange(from, to);
+      if (zRef === null || range === null || range.min < zRef - LIFT_MAX_DROP_M) return false; // went down: got off
+      if (context.movedM(from, to) <= GPS_LIFT_STOP_MOVE_M) return true; // a stopped lift (long stops end at maxGapMs)
+      const p = context.points;
+      // same direction before, through and after the stretch (a turn at the station breaks the ride)
+      const ride = headingCos(p[cluster[0].start], p[from], p[from], p[to]);
+      const ahead = headingCos(p[from], p[to], p[next.start], p[Math.min(next.end, p.length - 1)]);
+      if (!(ride >= GPS_LIFT_MIN_HEADING_COS && ahead >= GPS_LIFT_MIN_HEADING_COS)) return false;
+      const gapM = meters(p[from], p[to]), durationMs = context.duration(from, to), zEnd = context.z(to);
+      if (!(gapM > 0 && durationMs > 0 && zEnd !== null)) return false;
+      // net movement (straight-line distance over time): GPS jitter while standing still does not count as moving
+      const netSpeed = gapM / (durationMs / 1000);
+      const rideMovingMs = context.duration(cluster[0].start, from) - context.stopped(cluster[0].start, from);
+      const rideSpeed = rideMovingMs > 0 ? context.movedM(cluster[0].start, from) / (rideMovingMs / 1000) : 0;
+      // carries on at lift speed (close to the ride's own) through a gentler / level part, not going down
+      if (netSpeed > GPS_LIFT_MIN_MPS && netSpeed >= GPS_LIFT_GAP_SPEED_RATIO * rideSpeed && netSpeed <= GPS_LIFT_MAX_MPS
+        && zEnd >= zRef - ELEVATION_HYSTERESIS_M) return true;
+      // slowed down or stopped with the rider on: what it moved climbs at the ride's own grade (a level walk does not)
+      const z0 = context.z(cluster[0].start), rideM = meters(p[cluster[0].start], p[from]);
+      const rideGrade = z0 !== null && rideM > 0 ? (zRef - z0) / rideM : 0;
+      return zEnd - zRef >= Math.max(GPS_LIFT_STOPPED_MIN_GRADE, GPS_LIFT_STOPPED_GRADE_RATIO * rideGrade) * gapM;
+    },
+    confirm(context, cluster) {
+      const evidence = clusterEvidence(context, cluster, 'LIFT_GPS');
+      const start = cluster[0].start, end = cluster.at(-1).end;
+      const straightM = meters(context.points[start], context.points[end]);
+      const movedM = context.movedM(start, end); // moving part only: jitter during a lift stop is not a path
+      const movingSpeed = evidence.movingS > 0 ? movedM / evidence.movingS : null;
+      if (!(evidence.durationS >= GPS_LIFT_MIN_DURATION_S && movedM >= GPS_LIFT_MIN_DISTANCE_M
+        && evidence.elevationChangeM >= GPS_LIFT_MIN_CLIMB_M && straightM >= GPS_LIFT_SEGMENT_STRAIGHTNESS * movedM
+        && evidence.elevationChangeM >= GPS_LIFT_MIN_GRADE * straightM && movingSpeed !== null && movingSpeed <= GPS_LIFT_MAX_MPS)) return null;
+      return {evidence: {...evidence, straightM: round(straightM),
+        reason: 'no lift line matched: steep, steady, straight climb at lift speed (GPS estimate)'}};
+    }
+  },
   ASCENT: {
     method: 'hike_climb_v4',
     direction: 1,
@@ -407,6 +486,8 @@ const PASSES = {
     confirm(context, cluster) {
       const evidence = clusterEvidence(context, cluster, 'ASCENT');
       if (!(evidence.movingS >= 60 && evidence.elevationChangeM >= 10)) return null;
+      const liftLikeS = (evidence.absorbedS.LIFT_GPS || 0);
+      if (evidence.durationS > 0 && liftLikeS / evidence.durationS > HIKE_MAX_LIFT_SHARE) return null; // lift-speed climb, not a hike
       return {evidence: {...evidence, reason: 'slow sustained climb off any lift line; rests without descent absorbed'}};
     }
   },
@@ -463,7 +544,7 @@ function mergePass(groups, type, context) {
       last = index + cluster.length - 1;
     }
     const verdict = rules.confirm(context, cluster);
-    if (verdict) out.push({final: type, start: group.start, end: groups[last].end, liftId: verdict.liftId ?? null,
+    if (verdict) out.push({final: rules.finalType || type, start: group.start, end: groups[last].end, liftId: verdict.liftId ?? null,
       method: rules.method, evidence: verdict.evidence});
     else out.push(...cluster);
     index = last + 1;
@@ -645,11 +726,16 @@ function inferGapLifts(points, edges, badElevation, liftLines) {
   return ranges.sort((x, y) => x.start - y.start);
 }
 
-function classifyTrack(track, liftLines, totals) {
+// Stage 1 (lift-line matching when there are lift lines): point features and lift rides across GPS gaps.
+function prepareTrack(track, liftLines, totals) {
   const context = trackAnalysis(track, liftLines, totals);
+  return {context, gapLifts: inferGapLifts(track.points, context.edges, context.badElevation, liftLines)};
+}
+
+// Stage 2 (GPS segment analysis): groups, merge passes, filler.
+function groupTrack({context, gapLifts}) {
   const {edges, features} = context;
   const edgeFeature = index => features[index]?.label ? features[index] : features[index + 1];
-  const gapLifts = inferGapLifts(track.points, edges, context.badElevation, liftLines);
   let groups = [];
   for (const [index, edge] of edges.entries()) {
     const inferred = gapLifts.find(range => range.start <= index && index < range.end);
@@ -665,20 +751,30 @@ function classifyTrack(track, liftLines, totals) {
     if (last && !edge.invalid && !last.invalid && last.raw === raw && last.liftId === liftId) last.end = index + 1;
     else groups.push({raw, liftId, start: index, end: index + 1, invalid: edge.invalid, interruption: edge.interruption, boundaryKind: edge.boundaryKind});
   }
-  // Order matters: lift rides first, then hike-ups, then runs; a confirmed segment is never absorbed by a later pass.
-  for (const type of ['LIFT', 'ASCENT', 'RUN']) groups = mergePass(groups, type, context);
+  // Order matters: line-matched lift rides first, then GPS-estimated lift rides, hike-ups, runs; a confirmed segment is
+  // never absorbed by a later pass.
+  for (const type of ['LIFT', 'LIFT_GPS', 'ASCENT', 'RUN']) groups = mergePass(groups, type, context);
   return {groups: settleFiller(groups, context), context};
 }
 
-export function analyzeRideActivity(activity, {liftGeojson = null, liftReferenceStatus = liftGeojson ? 'available' : 'unavailable', liftReference = null} = {}) {
+// onStage(name) is called at each stage boundary ('lift-match' only when there are lift lines, then 'gps', 'stats'):
+// the Web Worker reports it so the app can enforce the time limit of each stage.
+export function analyzeRideActivity(activity, {liftGeojson = null, liftReferenceStatus = liftGeojson ? 'available' : 'unavailable', liftReference = null,
+  onStage = null} = {}) {
   const liftLines = prepareLiftLines(liftGeojson);
   const totals = emptyTotals();
   const segments = [];
   const classified = [];
+  const runStats = [];
   let hasTimedEdges = false;
   let totalPeakMps = null;
-  for (const [trackIndex, track] of activity.tracks.entries()) {
-    const {groups, context} = classifyTrack(track, liftLines, totals);
+  onStage?.(liftLines.length ? 'lift-match' : 'gps');
+  const prepared = activity.tracks.map(track => prepareTrack(track, liftLines, totals));
+  if (liftLines.length) onStage?.('gps');
+  const grouped = prepared.map(groupTrack);
+  onStage?.('stats');
+  for (const [trackIndex] of activity.tracks.entries()) {
+    const {groups, context} = grouped[trackIndex];
     if (context.edges.some(edge => edge.durationMs !== null)) hasTimedEdges = true;
     for (const feature of context.features) {
       if (feature?.peakMps != null && feature.peakMps <= MAX_SPEED_MPS) totalPeakMps = Math.max(totalPeakMps ?? 0, feature.peakMps);
@@ -687,7 +783,9 @@ export function analyzeRideActivity(activity, {liftGeojson = null, liftReference
       const durationMs = context.duration(group.start, group.end);
       const distanceM = context.distance(group.start, group.end);
       const stats = group.final === 'RUN' ? rangeStats(context, group.start, group.end) : null;
-      classified.push({type: group.final, durationMs, distanceM, interruption: group.interruption || null, estimated: Boolean(group.estimated),
+      if (stats) runStats.push({distanceM: stats.distanceM, dropM: stats.dropM, descentM: stats.descentM, durationMs: stats.durationMs,
+        movingMs: stats.movingMs, maxSpeedMps: stats.maxSpeedMps});
+      classified.push({type: group.final, method: group.method || null, durationMs, distanceM, interruption: group.interruption || null, estimated: Boolean(group.estimated),
         stoppedMs: ['RUN', 'ASCENT'].includes(group.final) ? context.stopped(group.start, group.end) : 0,
         maxSpeedMps: stats?.maxSpeedMps ?? null, descentM: stats?.descentM ?? null});
       segments.push({type: group.final, trackIndex, startPoint: group.start, endPoint: group.end,
@@ -735,6 +833,8 @@ export function analyzeRideActivity(activity, {liftGeojson = null, liftReference
     liftCountEstimated: timed(of('LIFT').filter(group => group.estimated).length),
     liftDurationMs: timed(sum(of('LIFT'))),
     liftEstimatedDurationMs: timed(sum(of('LIFT').filter(group => group.estimated))),
+    // lift rides with no lift line (GPS estimate); the rest of liftCount matched a registered lift line
+    liftCountGpsEstimated: timed(of('LIFT').filter(group => group.method === GPS_LIFT_METHOD).length),
     // Hike-up: total time, of which moving and resting.
     ascentDurationMs: timed(sum(ascentGroups)),
     ascentMovingMs: timed(sum(ascentGroups) - sum(ascentGroups, 'stoppedMs')),
@@ -742,7 +842,8 @@ export function analyzeRideActivity(activity, {liftGeojson = null, liftReference
     stopDurationMs: timed(sum(of('STOP'))),
     unknownDurationMs: timed(sum(of('UNKNOWN').filter(group => !group.interruption))),
     pauseDurationMs: timed(sum(classified.filter(group => group.interruption === 'PAUSE'))),
-    gpsGapDurationMs: timed(sum(classified.filter(group => group.interruption === 'GPS_GAP')))
+    gpsGapDurationMs: timed(sum(classified.filter(group => group.interruption === 'GPS_GAP'))),
+    runStats // per RUN segment, in segment order (the run list reads these instead of computing them on screen)
   };
   return {segments, summary};
 }
@@ -751,26 +852,69 @@ export function analyzeRideActivity(activity, {liftGeojson = null, liftReference
 // its order (stored offline pack -> server ski-data -> bundled file). Tests pass `catalog` / `loadSkiData` directly.
 const liftCache = new Map();
 const mapEngine = () => globalThis.PowderlineMapEngine || null;
-export async function loadLiftReference(activity, {catalog = mapEngine()?.regions?.() || [], loadSkiData = mapEngine()?.skiData} = {}) {
-  const matched = matchRegions(activity.tracks.flatMap(track => track.points), catalog).slice(0, 3);
-  if (!matched.length) return {liftGeojson: null, liftReferenceStatus: 'outside_known_regions', liftReference: null};
+export const LIFT_DATA_TOTAL_MS = 10000; // every region and attempt together
+export const LIFT_DATA_ATTEMPTS = 2;
+// One region's lift data, at most timeoutMs (offline store read and network alike). On timeout the request is aborted
+// where it can be (loadSkiData gets {signal}) and this rejects; a response arriving later is ignored, because the race
+// has already settled and the analysis went on without it.
+function loadSkiDataWithin(loadSkiData, regionId, timeoutMs) {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => { controller?.abort(); reject(new Error(`lift data timeout (${regionId})`)); }, timeoutMs);
+  });
+  const request = Promise.resolve().then(() => loadSkiData(regionId, {signal: controller?.signal}));
+  return Promise.race([request, timeout]).finally(() => clearTimeout(timer));
+}
+const withinMs = (promise, ms) => {
+  let timer = null;
+  return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('lift data timeout')), ms); })])
+    .finally(() => clearTimeout(timer));
+};
+
+// Lift data of the matched regions: regions in parallel, at most `attempts` tries per region (a region without data is
+// not tried again), all within one deadline of totalMs (limits do not add up per region). A region without lift data
+// (loadSkiData -> null) is cached as such: no_lift_data. A failed / timed-out request is not cached: unavailable, retried
+// on a later analysis. Either way the GPS-based analysis runs at once without it.
+export async function loadLiftData(regions, {loadSkiData = mapEngine()?.skiData, totalMs = LIFT_DATA_TOTAL_MS, attempts = LIFT_DATA_ATTEMPTS} = {}) {
+  if (!regions?.length) return {liftGeojson: null, liftReferenceStatus: 'outside_known_regions', liftReference: null};
   if (typeof loadSkiData !== 'function') return {liftGeojson: null, liftReferenceStatus: 'unavailable', liftReference: null};
-  const features = [], used = [];
-  for (const region of matched) {
+  const deadline = Date.now() + totalMs;
+  const loadRegion = async region => {
     const key = `${region.id}:${region.skiDataVersion || ''}`;
-    if (!liftCache.has(key)) liftCache.set(key, Promise.resolve(loadSkiData(region.id)).then(result => {
-      if (!result?.geojson) throw new Error('no ski data');
-      return result;
-    }).catch(error => { liftCache.delete(key); throw error; }));
-    try {
-      const {geojson, source} = await liftCache.get(key);
-      const lifts = (geojson.features || []).filter(feature => feature.properties?.powderlineType === 'lift');
-      features.push(...lifts);
-      used.push({id: region.id, label: region.label, source, liftCount: lifts.length});
-    } catch { /* this region has no data now: others may */ }
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      if (!liftCache.has(key)) {
+        const entry = loadSkiDataWithin(loadSkiData, region.id, remaining)
+          .then(result => result?.geojson ? result : null)
+          .catch(error => { if (liftCache.get(key) === entry) liftCache.delete(key); throw error; });
+        liftCache.set(key, entry);
+      }
+      try { return {region, result: await withinMs(liftCache.get(key), remaining)}; }
+      catch { /* failed or timed out: another attempt if time is left */ }
+    }
+    return {region, failed: true};
+  };
+  const outcomes = await Promise.all(regions.map(loadRegion));
+  const features = [], used = [];
+  for (const {region, result} of outcomes) {
+    if (!result) continue; // no lift data, or not loaded in time
+    const lifts = (result.geojson.features || []).filter(feature => feature.properties?.powderlineType === 'lift');
+    features.push(...lifts);
+    used.push({id: region.id, label: region.label, source: result.source, liftCount: lifts.length});
   }
-  if (!used.length) return {liftGeojson: null, liftReferenceStatus: 'unavailable', liftReference: {regions: matched.map(r => ({id: r.id, label: r.label}))}};
+  const failed = outcomes.some(outcome => outcome.failed);
+  if (!used.length) return {liftGeojson: null, liftReferenceStatus: failed ? 'unavailable' : 'no_lift_data', liftReference: {regions: regions.map(r => ({id: r.id, label: r.label}))}};
   return {liftGeojson: {type: 'FeatureCollection', features}, liftReferenceStatus: 'available', liftReference: {regions: used}};
+}
+
+// Map regions a recording passes through (best first, at most 3): what loadLiftData needs.
+export const matchedLiftRegions = (activity, catalog) => matchRegions(activity.tracks.flatMap(track => track.points), catalog).slice(0, 3)
+  .map(region => ({id: region.id, label: region.label, skiDataVersion: region.skiDataVersion || ''}));
+
+export async function loadLiftReference(activity, {catalog = mapEngine()?.regions?.() || [], loadSkiData = mapEngine()?.skiData, ...limits} = {}) {
+  return loadLiftData(matchedLiftRegions(activity, catalog), {loadSkiData, ...limits});
 }
 
 export async function analyzeAndSaveRideActivity(id, {indexedDb = globalThis.indexedDB, ...source} = {}) {

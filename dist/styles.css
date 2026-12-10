@@ -4715,7 +4715,8 @@ select {
   .gps-recording-finish-dialog #gpsRecordingFinishSummary { margin-bottom: 12px; }
   .gps-recording-finish-actions { display: grid; grid-template-columns: 1fr 1.25fr; gap: 8px; }
   .gps-recording-finish-actions button { width: 100%; min-height: 44px; }
-  #rideEndText { margin-bottom: 12px; }
+  #rideEndText, #rideSavedText { margin-bottom: 12px; }
+  .gps-recording-finish-actions.ride-saved-actions { grid-template-columns: 1fr; }
   .ride-end-error { margin: -4px 0 12px; color: #fca5a5; font-size: 13px; line-height: 1.45; }
   .ride-topbar { z-index: 30; }
   .ride-course-card { position: absolute; top: calc(52px + env(safe-area-inset-top)); left: 12px; right: 12px; height: 58px; padding: 8px 12px; gap: 10px; z-index: 30; pointer-events: auto; }
@@ -7969,3 +7970,80 @@ body:not([data-auth-scope="pc"]) #mobileLoginView .mobile-auth-footer { margin-t
 .mobile-auth-footer .auth-privacy-link a { color: #8ed5ff; text-decoration: underline; text-underline-offset: 3px; }
 .mobile-auth-footer .auth-privacy-link a:focus-visible { outline: 2px solid #38bdf8; outline-offset: 4px; }
 .auth-privacy-footer { margin-top: 16px; }
+
+/* ---- 라이딩 종료 / 저장 완료 popups (#rideEndModal, #rideSavedModal only): dark navy sheet, POWDERLINE sky-blue accent.
+   Icons are CSS ::before (Material Symbols ligatures), so the button text the app / i18n sets stays untouched. ---- */
+#rideEndModal, #rideSavedModal, #rideDiscardModal { background: rgba(2, 6, 23, .62); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  align-items: center; place-items: center; padding: 16px; }
+#rideEndModal .modal-dialog, #rideSavedModal .modal-dialog, #rideDiscardModal .modal-dialog {
+  width: min(100%, 400px); max-width: 400px; margin: 0; padding: 22px 20px 20px; border: 1px solid rgba(56, 189, 248, .26); border-radius: 22px;
+  background: linear-gradient(180deg, #13223d 0%, #0b1527 100%); color: #e2e8f0; text-align: left;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+#rideEndTitle, #rideSavedTitle, #rideDiscardTitle { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; color: #f8fafc; font-size: 18px; font-weight: 800; line-height: 1.35; letter-spacing: -.01em; }
+#rideEndTitle::before, #rideSavedTitle::before, #rideDiscardTitle::before {
+  flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 13px;
+  background: rgba(56, 189, 248, .14); box-shadow: inset 0 0 0 1px rgba(56, 189, 248, .3); color: #38bdf8;
+  font-family: 'Material Symbols Outlined'; font-weight: normal; font-style: normal; font-size: 23px; line-height: 1;
+  letter-spacing: normal; text-transform: none; -webkit-font-feature-settings: 'liga'; font-feature-settings: 'liga';
+}
+#rideEndTitle::before { content: 'sports_score'; }
+#rideSavedTitle::before { content: 'check_circle'; font-variation-settings: 'FILL' 1; }
+#rideDiscardTitle::before { content: 'delete_forever'; background: rgba(248, 113, 113, .14); box-shadow: inset 0 0 0 1px rgba(248, 113, 113, .32); color: #f87171; }
+#rideEndText, #rideSavedText, #rideDiscardText { margin: 0 0 18px; padding-left: 52px; color: #9fb3c8; font-size: 14px; line-height: 1.55; }
+#rideEndModal .ride-end-error { margin: -6px 0 14px; padding: 10px 12px; border: 1px solid rgba(248, 113, 113, .3); border-radius: 12px;
+  background: rgba(127, 29, 29, .25); color: #fca5a5; font-size: 13px; line-height: 1.45; }
+#rideEndModal .gps-recording-finish-actions, #rideSavedModal .gps-recording-finish-actions, #rideDiscardModal .gps-recording-finish-actions { display: grid; grid-template-columns: 1fr 1.25fr; gap: 10px; margin: 0; }
+#rideSavedModal .gps-recording-finish-actions.ride-saved-actions { grid-template-columns: 1fr; }
+#rideEndModal .gps-recording-finish-actions button, #rideSavedModal .gps-recording-finish-actions button, #rideDiscardModal .gps-recording-finish-actions button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 50px; margin: 0; padding: 0 14px;
+  border-radius: 15px; font-size: 15px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; cursor: pointer;
+  transition: transform .12s ease, filter .12s ease, background-color .12s ease;
+}
+#rideEndModal .gps-recording-finish-actions button::before, #rideSavedModal .gps-recording-finish-actions button::before, #rideDiscardModal .gps-recording-finish-actions button::before {
+  font-family: 'Material Symbols Outlined'; font-weight: normal; font-style: normal; font-size: 20px; line-height: 1;
+  letter-spacing: normal; text-transform: none; -webkit-font-feature-settings: 'liga'; font-feature-settings: 'liga';
+}
+#rideEndContinueBtn, #rideDiscardCancelBtn { border: 1px solid rgba(148, 163, 184, .24); background: #1c2a40; color: #e2e8f0; box-shadow: none; }
+#rideEndContinueBtn::before { content: 'downhill_skiing'; color: #7dd3fc; }
+#rideEndSaveBtn, #rideSavedOkBtn { border: 0; background: linear-gradient(90deg, #38bdf8, #06b6d4); color: #082f49; box-shadow: 0 8px 20px rgba(6, 182, 212, .3); }
+#rideEndSaveBtn::before { content: 'save'; }
+#rideEndSaveBtn[data-retry]::before { content: 'refresh'; }
+#rideSavedOkBtn::before { content: 'check'; }
+#rideDiscardCancelBtn::before { content: 'undo'; color: #7dd3fc; }
+#rideDiscardConfirmBtn { border: 0; background: linear-gradient(90deg, #f87171, #ef4444); color: #fff; box-shadow: 0 8px 20px rgba(239, 68, 68, .28); }
+#rideDiscardConfirmBtn::before { content: 'stop_circle'; }
+#rideDiscardCancelBtn:not(:disabled):hover { background: #243650; }
+#rideDiscardConfirmBtn:not(:disabled):hover { filter: brightness(1.06); }
+#rideDiscardModal .gps-recording-finish-actions button:not(:disabled):active { transform: scale(.97); }
+#rideDiscardModal .gps-recording-finish-actions button:disabled { opacity: .55; cursor: default; box-shadow: none; }
+#rideDiscardModal .gps-recording-finish-actions button:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+/* 저장 없이 종료: red text button under the two main buttons */
+#rideEndModal .ride-end-discard {
+  display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 44px; margin: 10px 0 0; padding: 0 12px;
+  border: 0; border-radius: 12px; background: transparent; box-shadow: none; color: #f87171; font-size: 14px; font-weight: 700; cursor: pointer;
+}
+#rideEndModal .ride-end-discard::before {
+  content: 'delete'; font-family: 'Material Symbols Outlined'; font-weight: normal; font-style: normal; font-size: 18px; line-height: 1;
+  letter-spacing: normal; text-transform: none; -webkit-font-feature-settings: 'liga'; font-feature-settings: 'liga';
+}
+#rideEndModal .ride-end-discard:not(:disabled):hover { background: rgba(248, 113, 113, .1); }
+#rideEndModal .ride-end-discard:not(:disabled):active { transform: scale(.98); }
+#rideEndModal .ride-end-discard:disabled { opacity: .45; cursor: default; }
+#rideEndModal .ride-end-discard:focus-visible { outline: 2px solid #f87171; outline-offset: 2px; }
+#rideEndContinueBtn:not(:disabled):hover { background: #243650; }
+#rideEndSaveBtn:not(:disabled):hover, #rideSavedOkBtn:hover { filter: brightness(1.06); }
+#rideEndModal .gps-recording-finish-actions button:not(:disabled):active, #rideSavedModal .gps-recording-finish-actions button:active { transform: scale(.97); }
+#rideEndModal .gps-recording-finish-actions button:disabled { opacity: .55; cursor: default; box-shadow: none; }
+#rideEndModal .gps-recording-finish-actions button:focus-visible, #rideSavedModal .gps-recording-finish-actions button:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+@media (max-width: 768px) {
+  /* centred on the screen (overrides the shared bottom alignment of these popups), clear of the safe areas */
+  #rideEndModal, #rideSavedModal, #rideDiscardModal { align-items: center; place-items: center;
+    padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)); }
+  #rideEndModal .modal-dialog, #rideSavedModal .modal-dialog, #rideDiscardModal .modal-dialog { width: 100%; max-width: 400px; padding: 20px 18px 18px; border-radius: 22px; }
+}
+@media (max-width: 360px) {
+  #rideEndText, #rideSavedText, #rideDiscardText { padding-left: 0; }
+  #rideEndModal .gps-recording-finish-actions button, #rideSavedModal .gps-recording-finish-actions button,
+  #rideDiscardModal .gps-recording-finish-actions button { font-size: 14px; padding: 0 10px; }
+}

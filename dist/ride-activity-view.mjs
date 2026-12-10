@@ -392,8 +392,18 @@ export function timeShares(summary) {
 
 // Every analysed RUN with its own distance, vertical drop, duration and top speed, computed by the analyzer's
 // run-only statistics (median speed over a short window inside the run, so single GPS jumps cannot set it).
+// Stored with the analysis (summary.runStats, analysis v6, computed in the Web Worker); records analysed before that are
+// computed here until their re-analysis has run.
+function storedRunStats(activity) {
+  const stats = activity.summary?.runStats;
+  const runs = (activity.segments || []).filter(segment => segment.type === 'RUN');
+  if (!Array.isArray(stats) || stats.length !== runs.length) return null;
+  return runs.map((segment, index) => ({segment, ...stats[index]}))
+    .filter(({segment}) => activity.tracks[segment.trackIndex] && segment.endPoint < activity.tracks[segment.trackIndex].points.length);
+}
+
 export function runList(activity) {
-  return runSegmentStats(activity).map(({segment, distanceM, dropM, descentM, durationMs, movingMs, maxSpeedMps}, index) => {
+  return (storedRunStats(activity) || runSegmentStats(activity)).map(({segment, distanceM, dropM, descentM, durationMs, movingMs, maxSpeedMps}, index) => {
     const t0 = Date.parse(activity.tracks[segment.trackIndex].points[segment.startPoint]?.time);
     const timed = Number.isFinite(t0);
     return {index: index + 1, startedAt: timed ? new Date(t0).toISOString() : null,

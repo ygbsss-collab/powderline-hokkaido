@@ -321,7 +321,9 @@ test("regions come from the map's own list by GPS: area box first, most points f
   assert.deepEqual(reference.liftReference.regions, [{id: 'box', label: 'Box', source: 'server', liftCount: 1}]);
   const outside = await loadLiftReference(ride('GPX', 'out', [gapRide()]), {catalog: [catalog[2]], loadSkiData: async () => null});
   assert.equal(outside.liftReferenceStatus, 'outside_known_regions');
-  const failed = await loadLiftReference(ride('GPX', 'fail', [gapRide()]), {catalog: [{...catalog[1], id: 'box2'}], loadSkiData: async () => null});
+  const noData = await loadLiftReference(ride('GPX', 'nodata', [gapRide()]), {catalog: [{...catalog[1], id: 'box2'}], loadSkiData: async () => null});
+  assert.equal(noData.liftReferenceStatus, 'no_lift_data');
+  const failed = await loadLiftReference(ride('GPX', 'fail', [gapRide()]), {catalog: [{...catalog[1], id: 'box3'}], loadSkiData: async () => { throw new Error('offline'); }});
   assert.equal(failed.liftReferenceStatus, 'unavailable');
 });
 

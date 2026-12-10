@@ -21704,36 +21704,6 @@
       };
     });
   }
-  async function saveRideActivityAnalysis(id, { segments, summary }, indexedDb = globalThis.indexedDB) {
-    const db = await openRideActivityDatabase(indexedDb);
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      const request = store.get(id);
-      let updated;
-      request.onsuccess = () => {
-        if (!request.result) {
-          tx.abort();
-          return;
-        }
-        try {
-          updated = normalizeRideActivity({ ...request.result, segments, summary });
-          store.put(updated);
-        } catch (error) {
-          tx.abort();
-          reject(error);
-        }
-      };
-      tx.oncomplete = () => {
-        db.close();
-        resolve(updated);
-      };
-      tx.onabort = () => {
-        db.close();
-        reject(tx.error || new Error(`RideActivity ${id} was not found or analysis could not be saved`));
-      };
-    });
-  }
   function canEditRideActivity(activity, userId) {
     if (!activity) return false;
     return activity.ownerId == null || activity.ownerId === "" || Boolean(userId) && activity.ownerId === userId;
@@ -22095,7 +22065,8 @@
   }
 
   // dist/ride-activity-analysis.mjs
-  var RIDE_ANALYSIS_VERSION = 5;
+  var RIDE_ANALYSIS_VERSION = 6;
+  var GPS_LIFT_METHOD = "lift_gps_estimate_v6";
   var RAD = Math.PI / 180;
   var EARTH_M = 6371e3;
   var MAX_GAP_MS = 12e4;
@@ -22107,41 +22078,6 @@
     const y = (b.lat - a.lat) * RAD;
     return EARTH_M * Math.hypot(x, y);
   };
-  var pointFromCoordinate = (coordinate) => ({ lng: coordinate[0], lat: coordinate[1] });
-  function prepareLiftLines(geojson) {
-    const lifts = [];
-    for (const feature of geojson?.features || []) {
-      if (feature.properties?.powderlineType !== "lift") continue;
-      const geometry = feature.geometry;
-      const lines = geometry?.type === "LineString" ? [geometry.coordinates] : geometry?.type === "MultiLineString" ? geometry.coordinates : [];
-      const segments = [];
-      for (const line of lines) for (let index = 1; index < line.length; index++) {
-        const a = pointFromCoordinate(line[index - 1]);
-        const b = pointFromCoordinate(line[index]);
-        if (![a.lat, a.lng, b.lat, b.lng].every(Number.isFinite)) continue;
-        segments.push({
-          a,
-          b,
-          minLat: Math.min(a.lat, b.lat),
-          maxLat: Math.max(a.lat, b.lat),
-          minLng: Math.min(a.lng, b.lng),
-          maxLng: Math.max(a.lng, b.lng)
-        });
-      }
-      if (!segments.length) continue;
-      const longest = lines.reduce((best, line) => line.length > (best?.length || 0) ? line : best, null);
-      const end = (coordinate) => ({ lng: coordinate[0], lat: coordinate[1], z: Number.isFinite(coordinate[2]) ? coordinate[2] : null });
-      const lengthM = segments.reduce((sum, segment) => sum + meters(segment.a, segment.b), 0);
-      lifts.push({
-        id: String(feature.properties?.id || lifts.length),
-        name: feature.properties?.name || null,
-        segments,
-        ends: [end(longest[0]), end(longest.at(-1))],
-        lengthM
-      });
-    }
-    return lifts;
-  }
   var REGION_BOX_MARGIN_DEG = 5e-3;
   var REGION_CENTER_RADIUS_M = 4e4;
   function matchRegions(points, catalog = []) {
@@ -22237,21 +22173,16 @@
   var RUN_FAST_MPS = 4;
   var RUN_NO_ELEVATION_MPS = 4.5;
   var RUN_STEEP_DROP_MPS = 0.3;
-  var RUN_MIN_GRADE = 0.02;
   var RUN_FAST_MIN_DROP_MPS = 0.03;
   var LIFT_CORRIDOR_M = 80;
+  var GPS_LIFT_MIN_MPS = HIKE_MAX_MPS;
+  var GPS_LIFT_MAX_MPS = 6.5;
+  var GPS_LIFT_POINT_MIN_GRADE = 0.08;
+  var GPS_LIFT_MIN_GRADE = 0.15;
+  var GPS_LIFT_MIN_STRAIGHTNESS = 0.92;
+  var GPS_LIFT_MAX_GAP_MS = 3 * 6e4;
+  var GPS_LIFT_STOPPED_MIN_GRADE = GPS_LIFT_MIN_GRADE / 2;
   var LIFT_RIDE_MAX_GAP_MS = 15 * 6e4;
-  var LIFT_SWITCH_MAX_GAP_MS = 3e4;
-  var LIFT_MAX_DROP_M = 15;
-  var HIKE_MAX_GAP_MS = Infinity;
-  var HIKE_MAX_DROP_M = 15;
-  var RUN_MAX_GAP_MS = Infinity;
-  var RUN_MAX_CLIMB_M = 10;
-  var MAX_MOVING_GAP_M = 1e3;
-  var GAP_CONTINUES_M = 10;
-  var MIN_TAIL_CHANGE_M = 10;
-  var TAIL_STOP_MS = 6e4;
-  var FILLER_MIN_MS = 3e4;
   var ELEVATION_HYSTERESIS_M = 3;
   var isExplicitPause = (kind) => /^(RECORDING_PAUSE|TIMER_STOP)/.test(kind || "");
   function makeEdges(track, totals) {
@@ -22407,6 +22338,11 @@
           feature.liftId = lift.id;
           continue;
         }
+        const pathM = cumulative[hi] - cumulative[lo];
+        if (speedMps > GPS_LIFT_MIN_MPS && speedMps <= GPS_LIFT_MAX_MPS && climbMps >= GPS_LIFT_POINT_MIN_GRADE * speedMps && pathM > 0 && displacementM / pathM >= GPS_LIFT_MIN_STRAIGHTNESS) {
+          feature.label = "LIFT_GPS";
+          continue;
+        }
       }
       if (climbMps !== null && climbMps >= HIKE_MIN_CLIMB_MPS && speedMps <= HIKE_MAX_MPS) feature.label = "ASCENT";
       else if (climbMps !== null ? climbMps <= -RUN_MIN_DROP_MPS && speedMps >= RUN_MIN_MPS || climbMps <= -RUN_STEEP_DROP_MPS || speedMps >= RUN_FAST_MPS && climbMps <= -RUN_FAST_MIN_DROP_MPS : speedMps >= RUN_NO_ELEVATION_MPS) feature.label = "RUN";
@@ -22471,206 +22407,6 @@
       }
     };
     return context;
-  }
-  var round = (value, digits = 0) => value == null ? null : Number(value.toFixed(digits));
-  function clusterEvidence(context, cluster, type) {
-    const absorbedS = {};
-    for (const group of cluster) if (group.raw !== type || group.invalid) {
-      const key = group.invalid ? "INVALID_GPS" : group.raw;
-      absorbedS[key] = (absorbedS[key] || 0) + context.duration(group.start, group.end) / 1e3;
-    }
-    for (const key of Object.keys(absorbedS)) absorbedS[key] = round(absorbedS[key]);
-    let maxGapS = 0;
-    for (let index = 1, last = cluster[0]; index < cluster.length; index++) {
-      if (cluster[index].raw !== type) continue;
-      maxGapS = Math.max(maxGapS, context.duration(last.end, cluster[index].start) / 1e3);
-      last = cluster[index];
-    }
-    const start = cluster[0].start, end = cluster.at(-1).end;
-    const zStart = context.z(start), zEnd = context.z(end);
-    return {
-      parts: cluster.filter((group) => group.raw === type).length,
-      absorbedS,
-      maxGapS: round(maxGapS),
-      durationS: round(context.duration(start, end) / 1e3),
-      movingS: round((context.duration(start, end) - context.stopped(start, end)) / 1e3),
-      restS: round(context.stopped(start, end) / 1e3),
-      distanceM: round(context.distance(start, end)),
-      elevationChangeM: zStart === null || zEnd === null ? null : round(zEnd - zStart)
-    };
-  }
-  var PASSES = {
-    LIFT: {
-      method: "lift_corridor_climb_v4",
-      maxGapMs: LIFT_RIDE_MAX_GAP_MS,
-      join(context, cluster, next) {
-        const last = cluster.at(-1), first = cluster[0];
-        const zRef = context.z(last.end);
-        const range = context.zRange(last.end, next.start);
-        if (zRef === null || !range || range.min < zRef - LIFT_MAX_DROP_M) return false;
-        if (next.liftId === first.liftId) return context.inCorridor(last.end, next.start, first.liftId);
-        return context.duration(last.end, next.start) <= LIFT_SWITCH_MAX_GAP_MS && context.inCorridor(last.end, next.start, first.liftId) && context.inCorridor(last.end, next.start, next.liftId);
-      },
-      confirm(context, cluster) {
-        const evidence = clusterEvidence(context, cluster, "LIFT");
-        if (!(evidence.durationS >= 60 && evidence.distanceM >= 100 && evidence.elevationChangeM >= 15)) return null;
-        const byLift = /* @__PURE__ */ new Map();
-        for (const group of cluster) if (group.raw === "LIFT") byLift.set(group.liftId, (byLift.get(group.liftId) || 0) + context.duration(group.start, group.end));
-        const liftId = [...byLift].sort((a, b) => b[1] - a[1])[0][0];
-        return { liftId, evidence: { ...evidence, liftId, reason: "climb along the lift line in its direction; short stops / noise on the line absorbed" } };
-      }
-    },
-    ASCENT: {
-      method: "hike_climb_v4",
-      direction: 1,
-      maxGapMs: HIKE_MAX_GAP_MS,
-      join(context, cluster, next) {
-        const zRef = context.z(cluster.at(-1).end);
-        const range = context.zRange(cluster.at(-1).end, next.start);
-        if (zRef === null || range === null || range.min < zRef - HIKE_MAX_DROP_M) return false;
-        return context.movedM(cluster.at(-1).end, next.start) <= MAX_MOVING_GAP_M || context.z(next.start) >= zRef + GAP_CONTINUES_M;
-      },
-      confirm(context, cluster) {
-        const evidence = clusterEvidence(context, cluster, "ASCENT");
-        if (!(evidence.movingS >= 60 && evidence.elevationChangeM >= 10)) return null;
-        return { evidence: { ...evidence, reason: "slow sustained climb off any lift line; rests without descent absorbed" } };
-      }
-    },
-    RUN: {
-      method: "descent_merge_v4",
-      direction: -1,
-      maxGapMs: RUN_MAX_GAP_MS,
-      join(context, cluster, next) {
-        const zRef = context.z(cluster.at(-1).end);
-        const range = context.zRange(cluster.at(-1).end, next.start);
-        if (zRef === null || range === null) return context.duration(cluster.at(-1).end, next.start) <= 6e4;
-        if (range.max > zRef + RUN_MAX_CLIMB_M) return false;
-        return context.movedM(cluster.at(-1).end, next.start) <= MAX_MOVING_GAP_M || context.z(next.start) <= zRef - GAP_CONTINUES_M;
-      },
-      confirm(context, cluster) {
-        const evidence = clusterEvidence(context, cluster, "RUN");
-        const ok = evidence.elevationChangeM === null ? evidence.durationS >= 30 && evidence.distanceM >= 200 : evidence.durationS >= 30 && evidence.distanceM >= 100 && evidence.elevationChangeM <= -20 && -evidence.elevationChangeM >= RUN_MIN_GRADE * evidence.distanceM;
-        return ok ? { evidence: { ...evidence, reason: "continuous descent; stops without climbing absorbed until a lift, hike-up or interruption" } } : null;
-      }
-    }
-  };
-  function mergePass(groups, type, context) {
-    const rules = PASSES[type];
-    const out = [];
-    for (let index = 0; index < groups.length; ) {
-      const group = groups[index];
-      if (group.final || group.raw !== type || group.invalid) {
-        out.push(group);
-        index++;
-        continue;
-      }
-      const cluster = [group];
-      let last = index;
-      for (let next = index + 1; next < groups.length; next++) {
-        const candidate = groups[next];
-        if (candidate.interruption || candidate.final) break;
-        if (context.duration(groups[last].end, candidate.start) > rules.maxGapMs) break;
-        if (candidate.raw !== type || candidate.invalid) continue;
-        if (!rules.join(context, cluster, candidate)) break;
-        for (let k = last + 1; k <= next; k++) cluster.push(groups[k]);
-        last = next;
-      }
-      while (rules.direction) {
-        const parts = cluster.map((item, position) => item.raw === type && !item.invalid ? position : -1).filter((position) => position >= 0);
-        let cut = -1;
-        for (let k = parts.length - 1; k >= 1 && cut < 0; k--) {
-          if (context.stopped(cluster[parts[k - 1]].end, cluster[parts[k]].start) >= TAIL_STOP_MS) cut = parts[k - 1];
-        }
-        if (cut < 0) break;
-        const before = context.z(cluster[cut].end), after = context.z(cluster.at(-1).end);
-        if (before === null || after === null || (after - before) * rules.direction >= MIN_TAIL_CHANGE_M) break;
-        cluster.length = cut + 1;
-        last = index + cluster.length - 1;
-      }
-      const verdict = rules.confirm(context, cluster);
-      if (verdict) out.push({
-        final: type,
-        start: group.start,
-        end: groups[last].end,
-        liftId: verdict.liftId ?? null,
-        method: rules.method,
-        evidence: verdict.evidence
-      });
-      else out.push(...cluster);
-      index = last + 1;
-    }
-    return out;
-  }
-  function settleFiller(groups, context) {
-    const out = [];
-    let span = [];
-    const flush = () => {
-      let items = span.map((group) => ({ label: group.raw === "STOP" && !group.invalid ? "STOP" : "UNKNOWN", start: group.start, end: group.end, parts: 1 }));
-      const coalesce = () => {
-        const merged = [];
-        for (const item of items) {
-          const last = merged.at(-1);
-          if (last && last.label === item.label) {
-            last.end = item.end;
-            last.parts += item.parts;
-          } else merged.push({ ...item });
-        }
-        items = merged;
-      };
-      coalesce();
-      for (; ; ) {
-        let shortest = -1;
-        for (let index = 0; index < items.length; index++) {
-          const length = context.duration(items[index].start, items[index].end);
-          if (items.length > 1 && length < FILLER_MIN_MS && (shortest < 0 || length < context.duration(items[shortest].start, items[shortest].end))) shortest = index;
-        }
-        if (shortest < 0) break;
-        const before = items[shortest - 1], after = items[shortest + 1];
-        const target = !before ? after : !after ? before : context.duration(before.start, before.end) >= context.duration(after.start, after.end) ? before : after;
-        items[shortest].label = target.label;
-        coalesce();
-      }
-      for (const item of items) {
-        const durationS = context.duration(item.start, item.end) / 1e3;
-        const type = item.label === "STOP" && durationS >= 10 ? "STOP" : "UNKNOWN";
-        out.push({
-          final: type,
-          start: item.start,
-          end: item.end,
-          liftId: null,
-          method: type === "STOP" ? "stationary_v4" : "unclassified_v4",
-          evidence: {
-            parts: item.parts,
-            durationS: round(durationS),
-            distanceM: round(context.distance(item.start, item.end)),
-            reason: type === "STOP" ? "not moving over the time window" : "movement without enough evidence for lift, hike-up or run"
-          }
-        });
-      }
-      span = [];
-    };
-    for (const group of groups) {
-      if (group.final) {
-        flush();
-        out.push(group);
-      } else if (group.interruption) {
-        flush();
-        out.push({
-          final: "UNKNOWN",
-          start: group.start,
-          end: group.end,
-          liftId: null,
-          interruption: group.interruption,
-          method: group.interruption === "PAUSE" ? `recording_pause_v4:${group.boundaryKind}` : "gps_gap_v4",
-          evidence: {
-            durationS: round(context.duration(group.start, group.end) / 1e3),
-            reason: group.interruption === "PAUSE" ? "explicit recorder pause" : `no GPS fix for more than ${MAX_GAP_MS / 1e3} s`
-          }
-        });
-      } else span.push(group);
-    }
-    flush();
-    return out;
   }
   function trackAnalysis(track, liftLines, totals) {
     const { edges, badElevation, badPosition } = makeEdges(track, totals);
@@ -22742,236 +22478,68 @@
     }
     return out;
   }
-  var STATION_RADIUS_M = 60;
-  var GAP_LIFT_CORRIDOR_M = 80;
   var BOARDING_WINDOW_MS = 5 * 6e4;
-  var GAP_LIFT_MIN_SPEED_MPS = 0.8;
-  var GAP_LIFT_MAX_SPEED_MPS = 12;
   var GAP_LIFT_BOARDING_MS = 3 * 6e4;
-  function inferGapLifts(points, edges, badElevation, liftLines) {
-    if (!liftLines.length) return [];
-    const time = (index) => points[index]?.time ? Date.parse(points[index].time) : null;
-    const z = (index) => badElevation.has(index) ? null : finite(points[index].elevationM);
-    const ranges = [];
-    const taken = (index) => ranges.some((range) => index >= range.start && index < range.end);
-    for (const [g, edge] of edges.entries()) {
-      if (edge.interruption !== "GPS_GAP" || taken(g)) continue;
-      const a = points[g], b = points[g + 1];
-      let best = null;
-      for (const lift of liftLines) {
-        if (distanceToLift(a, lift) > GAP_LIFT_CORRIDOR_M || distanceToLift(b, lift) > GAP_LIFT_CORRIDOR_M) continue;
-        const [e0, e1] = lift.ends;
-        const known = e0.z !== null && e1.z !== null && Math.abs(e0.z - e1.z) >= 10;
-        const bottom = known ? e0.z < e1.z ? e0 : e1 : meters(a, e0) <= meters(a, e1) ? e0 : e1;
-        const top = bottom === e0 ? e1 : e0;
-        const za = z(g), zb = z(g + 1);
-        if (!(za !== null && zb !== null && zb - za >= 15 || meters(b, bottom) - meters(a, bottom) >= 50)) continue;
-        let start = -1;
-        for (let k = g; k >= 0; k--) {
-          if (k < g && (edges[k].invalid || time(g) - time(k) > BOARDING_WINDOW_MS)) break;
-          if (distanceToLift(points[k], lift) > GAP_LIFT_CORRIDOR_M || za !== null && z(k) !== null && z(k) > za + 10) break;
-          if (meters(points[k], bottom) <= STATION_RADIUS_M) {
-            start = k;
-            break;
-          }
-        }
-        if (start < 0) continue;
-        let end = -1, low = za ?? -Infinity;
-        for (let k = g + 1; k < points.length; k++) {
-          if (k > g + 1 && edges[k - 1].interruption === "PAUSE") break;
-          if (distanceToLift(points[k], lift) > GAP_LIFT_CORRIDOR_M) break;
-          const zk = z(k);
-          if (zk !== null && zk < low - 10) break;
-          if (zk !== null) low = Math.max(low, zk);
-          if (meters(points[k], top) <= STATION_RADIUS_M) {
-            end = k;
-            break;
-          }
-        }
-        if (end < 0) continue;
-        const zs = z(start), ze = z(end);
-        const liftRise = known ? top.z - bottom.z : null;
-        if (zs === null || ze === null || ze - zs < Math.max(15, liftRise ? liftRise * 0.5 : 0)) continue;
-        const elapsedMs = time(end) - time(start);
-        if (!(elapsedMs >= lift.lengthM / GAP_LIFT_MAX_SPEED_MPS * 1e3 && elapsedMs <= lift.lengthM / GAP_LIFT_MIN_SPEED_MPS * 1e3 + GAP_LIFT_BOARDING_MS)) continue;
-        const fit3 = meters(points[start], bottom) + meters(points[end], top);
-        if (!best || fit3 < best.fit) best = {
-          start,
-          end,
-          liftId: lift.id,
-          liftName: lift.name,
-          fit: fit3,
-          evidence: {
-            liftId: lift.id,
-            liftName: lift.name,
-            bottomStationM: Math.round(meters(points[start], bottom)),
-            topStationM: Math.round(meters(points[end], top)),
-            elevationChangeM: Math.round(ze - zs),
-            liftRiseM: liftRise === null ? null : Math.round(liftRise),
-            liftLengthM: Math.round(lift.lengthM),
-            durationS: Math.round(elapsedMs / 1e3),
-            gapsS: edges.slice(start, end).filter((e) => e.interruption === "GPS_GAP").map((e) => Math.round(e.durationMs / 1e3)),
-            reason: "no GPS fixes on the lift: last fix at its bottom station, first fix at its top station, climb and time fit the lift"
-          }
-        };
-      }
-      if (best) ranges.push(best);
-    }
-    return ranges.sort((x, y) => x.start - y.start);
-  }
-  function classifyTrack(track, liftLines, totals) {
-    const context = trackAnalysis(track, liftLines, totals);
-    const { edges, features } = context;
-    const edgeFeature = (index) => features[index]?.label ? features[index] : features[index + 1];
-    const gapLifts = inferGapLifts(track.points, edges, context.badElevation, liftLines);
-    let groups = [];
-    for (const [index, edge] of edges.entries()) {
-      const inferred = gapLifts.find((range) => range.start <= index && index < range.end);
-      if (inferred) {
-        if (index === inferred.start) groups.push({
-          final: "LIFT",
-          estimated: true,
-          start: inferred.start,
-          end: inferred.end,
-          liftId: inferred.liftId,
-          method: "lift_gap_stations_v5",
-          evidence: inferred.evidence
-        });
-        continue;
-      }
-      const feature = edge.invalid ? null : edgeFeature(index);
-      const raw = feature?.label || "UNKNOWN";
-      const liftId = raw === "LIFT" ? feature.liftId : null;
-      const last = groups.at(-1);
-      if (last && !edge.invalid && !last.invalid && last.raw === raw && last.liftId === liftId) last.end = index + 1;
-      else groups.push({ raw, liftId, start: index, end: index + 1, invalid: edge.invalid, interruption: edge.interruption, boundaryKind: edge.boundaryKind });
-    }
-    for (const type of ["LIFT", "ASCENT", "RUN"]) groups = mergePass(groups, type, context);
-    return { groups: settleFiller(groups, context), context };
-  }
-  function analyzeRideActivity(activity, { liftGeojson = null, liftReferenceStatus = liftGeojson ? "available" : "unavailable", liftReference = null } = {}) {
-    const liftLines = prepareLiftLines(liftGeojson);
-    const totals = emptyTotals();
-    const segments = [];
-    const classified = [];
-    let hasTimedEdges = false;
-    let totalPeakMps = null;
-    for (const [trackIndex, track] of activity.tracks.entries()) {
-      const { groups, context } = classifyTrack(track, liftLines, totals);
-      if (context.edges.some((edge) => edge.durationMs !== null)) hasTimedEdges = true;
-      for (const feature of context.features) {
-        if (feature?.peakMps != null && feature.peakMps <= MAX_SPEED_MPS) totalPeakMps = Math.max(totalPeakMps ?? 0, feature.peakMps);
-      }
-      for (const group of groups) {
-        const durationMs = context.duration(group.start, group.end);
-        const distanceM = context.distance(group.start, group.end);
-        const stats2 = group.final === "RUN" ? rangeStats(context, group.start, group.end) : null;
-        classified.push({
-          type: group.final,
-          durationMs,
-          distanceM,
-          interruption: group.interruption || null,
-          estimated: Boolean(group.estimated),
-          stoppedMs: ["RUN", "ASCENT"].includes(group.final) ? context.stopped(group.start, group.end) : 0,
-          maxSpeedMps: stats2?.maxSpeedMps ?? null,
-          descentM: stats2?.descentM ?? null
-        });
-        segments.push({
-          type: group.final,
-          trackIndex,
-          startPoint: group.start,
-          endPoint: group.end,
-          confidence: group.interruption ? 0.1 : group.estimated ? 0.6 : { LIFT: 0.85, RUN: 0.8, ASCENT: 0.7, STOP: 0.7, UNKNOWN: 0.1 }[group.final],
-          method: group.method,
-          liftId: group.liftId || null,
-          evidence: group.evidence
-        });
-      }
-    }
-    const of = (type) => classified.filter((group) => group.type === type);
-    const sum = (groups, field = "durationMs") => groups.reduce((total, group) => total + (group[field] || 0), 0);
-    const runGroups = of("RUN");
-    const ascentGroups = of("ASCENT");
-    const runDistanceM = sum(runGroups, "distanceM");
-    const runDurationMs = sum(runGroups);
-    const runMovingMs = runDurationMs - sum(runGroups, "stoppedMs");
-    const runMaxSpeedMps = runGroups.reduce((max, group) => group.maxSpeedMps == null ? max : Math.max(max ?? 0, group.maxSpeedMps), null);
-    const runDescentM = runGroups.some((group) => group.descentM != null) ? sum(runGroups, "descentM") : null;
-    const totalMaxSpeedMps = totals.maxSensorSpeedMps === null ? totalPeakMps : totalPeakMps === null ? totals.maxSensorSpeedMps : Math.max(totals.maxSensorSpeedMps, totalPeakMps);
-    const timed = (value) => hasTimedEdges ? value : null;
-    const summary = {
-      analysisVersion: RIDE_ANALYSIS_VERSION,
-      liftReferenceStatus,
-      liftReference,
-      // which map regions / data sources the lifts came from
-      // Whole recording (every valid point, including time that is not riding: walking, unknown movement, transport).
-      totalDistanceM: totals.hasDistance ? totals.totalDistanceM : null,
-      totalAscentM: totals.hasElevationChange ? totals.ascentM : null,
-      totalDescentM: totals.hasElevationChange ? totals.descentM : null,
-      totalMaxSpeedMps,
-      highestElevationM: totals.highestElevationM,
-      totalElapsedMs: totals.completeTime && hasTimedEdges ? totals.totalElapsedMs : null,
-      // Riding only (confirmed RUN segments). maxSpeedMps / descentM are the run-only values shown as ride statistics.
-      runDistanceM: timed(runDistanceM),
-      runDurationMs: timed(runDurationMs),
-      runMovingMs: timed(runMovingMs),
-      averageRunSpeedMps: runMovingMs > 0 ? runDistanceM / (runMovingMs / 1e3) : null,
-      runMaxSpeedMps: timed(runMaxSpeedMps),
-      runDescentM: timed(runDescentM),
-      maxSpeedMps: timed(runMaxSpeedMps),
-      descentM: timed(runDescentM),
-      ascentM: totals.hasElevationChange ? totals.ascentM : null,
-      rideCount: timed(runGroups.length),
-      liftCount: timed(of("LIFT").length),
-      // recorded = GPS fixes along the lift; estimated = across a GPS gap from station evidence (no fixes on the lift)
-      liftCountRecorded: timed(of("LIFT").filter((group) => !group.estimated).length),
-      liftCountEstimated: timed(of("LIFT").filter((group) => group.estimated).length),
-      liftDurationMs: timed(sum(of("LIFT"))),
-      liftEstimatedDurationMs: timed(sum(of("LIFT").filter((group) => group.estimated))),
-      // Hike-up: total time, of which moving and resting.
-      ascentDurationMs: timed(sum(ascentGroups)),
-      ascentMovingMs: timed(sum(ascentGroups) - sum(ascentGroups, "stoppedMs")),
-      ascentRestMs: timed(sum(ascentGroups, "stoppedMs")),
-      stopDurationMs: timed(sum(of("STOP"))),
-      unknownDurationMs: timed(sum(of("UNKNOWN").filter((group) => !group.interruption))),
-      pauseDurationMs: timed(sum(classified.filter((group) => group.interruption === "PAUSE"))),
-      gpsGapDurationMs: timed(sum(classified.filter((group) => group.interruption === "GPS_GAP")))
-    };
-    return { segments, summary };
-  }
   var liftCache = /* @__PURE__ */ new Map();
   var mapEngine = () => globalThis.PowderlineMapEngine || null;
-  async function loadLiftReference(activity, { catalog = mapEngine()?.regions?.() || [], loadSkiData = mapEngine()?.skiData } = {}) {
-    const matched = matchRegions(activity.tracks.flatMap((track) => track.points), catalog).slice(0, 3);
-    if (!matched.length) return { liftGeojson: null, liftReferenceStatus: "outside_known_regions", liftReference: null };
+  var LIFT_DATA_TOTAL_MS = 1e4;
+  var LIFT_DATA_ATTEMPTS = 2;
+  function loadSkiDataWithin(loadSkiData, regionId, timeoutMs) {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    let timer = null;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller?.abort();
+        reject(new Error(`lift data timeout (${regionId})`));
+      }, timeoutMs);
+    });
+    const request = Promise.resolve().then(() => loadSkiData(regionId, { signal: controller?.signal }));
+    return Promise.race([request, timeout]).finally(() => clearTimeout(timer));
+  }
+  var withinMs = (promise, ms) => {
+    let timer = null;
+    return Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("lift data timeout")), ms);
+    })]).finally(() => clearTimeout(timer));
+  };
+  async function loadLiftData(regions, { loadSkiData = mapEngine()?.skiData, totalMs = LIFT_DATA_TOTAL_MS, attempts = LIFT_DATA_ATTEMPTS } = {}) {
+    if (!regions?.length) return { liftGeojson: null, liftReferenceStatus: "outside_known_regions", liftReference: null };
     if (typeof loadSkiData !== "function") return { liftGeojson: null, liftReferenceStatus: "unavailable", liftReference: null };
-    const features = [], used = [];
-    for (const region of matched) {
+    const deadline = Date.now() + totalMs;
+    const loadRegion = async (region) => {
       const key = `${region.id}:${region.skiDataVersion || ""}`;
-      if (!liftCache.has(key)) liftCache.set(key, Promise.resolve(loadSkiData(region.id)).then((result) => {
-        if (!result?.geojson) throw new Error("no ski data");
-        return result;
-      }).catch((error) => {
-        liftCache.delete(key);
-        throw error;
-      }));
-      try {
-        const { geojson, source } = await liftCache.get(key);
-        const lifts = (geojson.features || []).filter((feature) => feature.properties?.powderlineType === "lift");
-        features.push(...lifts);
-        used.push({ id: region.id, label: region.label, source, liftCount: lifts.length });
-      } catch {
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        if (!liftCache.has(key)) {
+          const entry = loadSkiDataWithin(loadSkiData, region.id, remaining).then((result) => result?.geojson ? result : null).catch((error) => {
+            if (liftCache.get(key) === entry) liftCache.delete(key);
+            throw error;
+          });
+          liftCache.set(key, entry);
+        }
+        try {
+          return { region, result: await withinMs(liftCache.get(key), remaining) };
+        } catch {
+        }
       }
+      return { region, failed: true };
+    };
+    const outcomes = await Promise.all(regions.map(loadRegion));
+    const features = [], used = [];
+    for (const { region, result } of outcomes) {
+      if (!result) continue;
+      const lifts = (result.geojson.features || []).filter((feature) => feature.properties?.powderlineType === "lift");
+      features.push(...lifts);
+      used.push({ id: region.id, label: region.label, source: result.source, liftCount: lifts.length });
     }
-    if (!used.length) return { liftGeojson: null, liftReferenceStatus: "unavailable", liftReference: { regions: matched.map((r) => ({ id: r.id, label: r.label })) } };
+    const failed = outcomes.some((outcome) => outcome.failed);
+    if (!used.length) return { liftGeojson: null, liftReferenceStatus: failed ? "unavailable" : "no_lift_data", liftReference: { regions: regions.map((r) => ({ id: r.id, label: r.label })) } };
     return { liftGeojson: { type: "FeatureCollection", features }, liftReferenceStatus: "available", liftReference: { regions: used } };
   }
-  async function analyzeAndSaveRideActivity(id, { indexedDb = globalThis.indexedDB, ...source } = {}) {
-    const activity = await getRideActivity(id, indexedDb);
-    if (!activity) throw new Error(`RideActivity ${id} was not found`);
-    const reference = await loadLiftReference(activity, source);
-    const result = analyzeRideActivity(activity, reference);
-    return saveRideActivityAnalysis(id, result, indexedDb);
+  var matchedLiftRegions = (activity, catalog) => matchRegions(activity.tracks.flatMap((track) => track.points), catalog).slice(0, 3).map((region) => ({ id: region.id, label: region.label, skiDataVersion: region.skiDataVersion || "" }));
+  async function loadLiftReference(activity, { catalog = mapEngine()?.regions?.() || [], loadSkiData = mapEngine()?.skiData, ...limits } = {}) {
+    return loadLiftData(matchedLiftRegions(activity, catalog), { loadSkiData, ...limits });
   }
 
   // dist/ride-activity-view.mjs
@@ -23365,8 +22933,14 @@
     if (!total) return null;
     return { total, items: TIME_ORDER.map((type) => ({ type, ms: ms[type] || 0, pct: Math.round((ms[type] || 0) / total * 1e3) / 10 })) };
   }
+  function storedRunStats(activity) {
+    const stats2 = activity.summary?.runStats;
+    const runs = (activity.segments || []).filter((segment) => segment.type === "RUN");
+    if (!Array.isArray(stats2) || stats2.length !== runs.length) return null;
+    return runs.map((segment, index) => ({ segment, ...stats2[index] })).filter(({ segment }) => activity.tracks[segment.trackIndex] && segment.endPoint < activity.tracks[segment.trackIndex].points.length);
+  }
   function runList(activity) {
-    return runSegmentStats(activity).map(({ segment, distanceM, dropM, descentM, durationMs, movingMs, maxSpeedMps }, index) => {
+    return (storedRunStats(activity) || runSegmentStats(activity)).map(({ segment, distanceM, dropM, descentM, durationMs, movingMs, maxSpeedMps }, index) => {
       const t0 = Date.parse(activity.tracks[segment.trackIndex].points[segment.startPoint]?.time);
       const timed = Number.isFinite(t0);
       return {
@@ -23916,6 +23490,141 @@
     return activity ? saveRideActivity(activity, indexedDb) : { status: "empty", activity: null };
   }
 
+  // src/ride-analysis-runner.mjs
+  var ANALYSIS_LIMITS = Object.freeze({ total: 3e4, "lift-match": 5e3, gps: 1e4, stats: 5e3, save: 1e4 });
+  var RideAnalysisError = class extends Error {
+    constructor(code, message) {
+      super(message);
+      this.name = "RideAnalysisError";
+      this.code = code;
+    }
+  };
+  var workerUrl = () => new URL("ride-analysis-worker.js", document.baseURI).href;
+  var chain = Promise.resolve();
+  var activeJob = null;
+  function runAnalysisInWorker(input) {
+    const run = chain.then(() => runJob(input));
+    chain = run.catch(() => {
+    });
+    return run;
+  }
+  function cancelAnalysisJob(id) {
+    if (activeJob && activeJob.id === id) activeJob.cancel();
+  }
+  function runJob({ id = null, activity = null }) {
+    return new Promise((resolve, reject) => {
+      const engine2 = globalThis.PowderlineMapEngine || null;
+      let catalog = [];
+      try {
+        catalog = engine2?.regions?.() || [];
+      } catch {
+      }
+      let worker = null, settled = false, stageTimer = null, saveTimer = null, regions = [], gpsOnly = false, approved = false;
+      const saving = Boolean(id) && !activity;
+      const cleanup = () => {
+        clearTimeout(totalTimer);
+        clearTimeout(stageTimer);
+        clearTimeout(saveTimer);
+        worker?.terminate();
+        worker = null;
+        if (activeJob?.id === id) activeJob = null;
+      };
+      const fail = (code, message) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new RideAnalysisError(code, message));
+      };
+      const done = (result) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+      activeJob = { id, cancel: () => {
+        if (!approved) fail("CANCELLED", "analysis cancelled");
+      } };
+      const totalTimer = setTimeout(() => fail("TIMEOUT_TOTAL", `analysis exceeded ${ANALYSIS_LIMITS.total} ms`), ANALYSIS_LIMITS.total);
+      const onStageTimeout = (stage) => {
+        if (settled) return;
+        if (stage === "lift-match" && !gpsOnly) {
+          gpsOnly = true;
+          worker?.terminate();
+          worker = null;
+          start({
+            liftGeojson: null,
+            liftReferenceStatus: "unavailable",
+            liftReference: { regions: regions.map((region) => ({ id: region.id, label: region.label })), liftMatchTimedOut: true }
+          });
+          return;
+        }
+        fail(stage === "stats" ? "TIMEOUT_STATS" : "TIMEOUT_GPS", `${stage} exceeded ${ANALYSIS_LIMITS[stage]} ms`);
+      };
+      let summary = null;
+      async function handle(data, current) {
+        if (data?.type === "regions") {
+          regions = Array.isArray(data.regions) ? data.regions : [];
+          let reference;
+          try {
+            reference = await loadLiftData(regions, { loadSkiData: engine2?.skiData });
+          } catch {
+            reference = { liftGeojson: null, liftReferenceStatus: "unavailable", liftReference: null };
+          }
+          if (!settled && worker === current) current.postMessage({ type: "lifts", reference });
+        } else if (data?.type === "stage") {
+          clearTimeout(stageTimer);
+          const limit = ANALYSIS_LIMITS[data.stage];
+          if (limit) stageTimer = setTimeout(() => onStageTimeout(data.stage), limit);
+        } else if (data?.type === "result") {
+          if (!saving) {
+            done({ segments: data.segments, summary: data.summary });
+            return;
+          }
+          approved = true;
+          clearTimeout(totalTimer);
+          clearTimeout(stageTimer);
+          saveTimer = setTimeout(() => fail("TIMEOUT_SAVE", `save exceeded ${ANALYSIS_LIMITS.save} ms`), ANALYSIS_LIMITS.save);
+          summary = data.summary;
+          current.postMessage({ type: "commit" });
+        } else if (data?.type === "saved") {
+          if (approved) done({ summary });
+        } else if (data?.type === "save-error") {
+          fail(data.missing ? "NOT_FOUND" : "SAVE_FAILED", data.message || "save failed");
+        } else if (data?.type === "error") {
+          fail("ANALYSIS_ERROR", data.message || "analysis error");
+        }
+      }
+      function start(reference) {
+        clearTimeout(stageTimer);
+        let current;
+        try {
+          if (typeof Worker !== "function") throw new Error("Web Worker is not supported");
+          current = new Worker(workerUrl());
+        } catch (error) {
+          fail("WORKER_UNAVAILABLE", String(error?.message || error));
+          return;
+        }
+        worker = current;
+        current.onmessage = ({ data }) => {
+          if (!settled && worker === current) void handle(data, current);
+        };
+        current.onerror = (event) => {
+          event?.preventDefault?.();
+          if (worker === current) fail("WORKER_ERROR", event?.message || "worker error");
+        };
+        current.onmessageerror = () => {
+          if (worker === current) fail("WORKER_ERROR", "worker message could not be read");
+        };
+        try {
+          current.postMessage({ type: "start", id, activity, catalog, reference });
+        } catch (error) {
+          fail("WORKER_ERROR", String(error?.message || error));
+        }
+      }
+      start(null);
+    });
+  }
+
   // src/ride-activity-map.mjs
   var LINE_SOURCE = "mr-ride-lines";
   var END_SOURCE = "mr-ride-ends";
@@ -24262,20 +23971,148 @@
   }
 
   // src/ride-activity-entry.mjs
-  var needsAnalysis = (activity) => Boolean(activity) && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== "unavailable" && !(activity.summary.liftReferenceStatus === "outside_known_regions" && resortOf(activity)) && !activity.segments.some((segment) => segment.type === "LIFT" && !segment.liftId));
-  async function analyzeLocally(activity) {
-    if (!needsAnalysis(activity)) return null;
+  var needsAnalysis = (activity) => Boolean(activity) && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== "unavailable" && !(activity.summary.liftReferenceStatus === "outside_known_regions" && resortOf(activity)) && !activity.segments.some((segment) => segment.type === "LIFT" && !segment.liftId && segment.method !== GPS_LIFT_METHOD));
+  var ANALYSIS_RUNS_KEY = "powderline.myRideAnalysis.v1";
+  var MAX_AUTO_ATTEMPTS = 3;
+  function analysisRuns() {
     try {
-      return await analyzeAndSaveRideActivity(activity.id);
+      const runs = JSON.parse(localStorage.getItem(ANALYSIS_RUNS_KEY) || "{}");
+      return runs && typeof runs === "object" ? runs : {};
+    } catch {
+      return {};
+    }
+  }
+  function setAnalysisRun(id, run) {
+    try {
+      const runs = analysisRuns();
+      if (run) runs[id] = run;
+      else delete runs[id];
+      localStorage.setItem(ANALYSIS_RUNS_KEY, JSON.stringify(runs));
+    } catch {
+    }
+  }
+  var analysisRun = (id) => {
+    const run = analysisRuns()[id];
+    return run?.v === RIDE_ANALYSIS_VERSION ? run : null;
+  };
+  var analysisFailedNow = /* @__PURE__ */ new Set();
+  var analysisGaveUp = (id) => {
+    const run = analysisRun(id);
+    return analysisFailedNow.has(id) || Boolean(run && (run.failed || run.n >= MAX_AUTO_ATTEMPTS));
+  };
+  var liftRetriesUsedUp = (activity) => activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus === "unavailable" && (analysisRun(activity.id)?.liftTries || 0) >= MAX_AUTO_ATTEMPTS;
+  var analysisQueue = [];
+  var analysisQueued = /* @__PURE__ */ new Set();
+  var analysisTried = /* @__PURE__ */ new Set();
+  var analysisPumping = false;
+  function analysisStatus(activity) {
+    if (!needsAnalysis(activity) || activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION) return "done";
+    if (analysisQueued.has(activity.id)) return "running";
+    if (analysisGaveUp(activity.id)) return "failed";
+    return "pending";
+  }
+  async function analyzeLocally(id) {
+    const previous = analysisRun(id);
+    const attempts = (previous?.n || 0) + 1;
+    const liftTries = previous?.liftTries || 0;
+    setAnalysisRun(id, { v: RIDE_ANALYSIS_VERSION, n: attempts, failed: false, ...liftTries ? { liftTries } : {} });
+    try {
+      const updated = await runAnalysisInWorker({ id });
+      analysisFailedNow.delete(id);
+      if (updated?.summary?.liftReferenceStatus === "unavailable") setAnalysisRun(id, { v: RIDE_ANALYSIS_VERSION, n: 0, failed: false, liftTries: liftTries + 1 });
+      else setAnalysisRun(id, null);
+      return updated;
     } catch (error) {
-      console.warn("RideActivity analysis deferred:", error);
+      if (error?.code === "CANCELLED" || error?.code === "NOT_FOUND") {
+        setAnalysisRun(id, null);
+        return null;
+      }
+      let exists = true;
+      try {
+        exists = Boolean(await getRideActivity(id));
+      } catch {
+      }
+      if (!exists) {
+        setAnalysisRun(id, null);
+        return null;
+      }
+      console.warn("RideActivity analysis failed:", error);
+      analysisFailedNow.add(id);
+      setAnalysisRun(id, { v: RIDE_ANALYSIS_VERSION, n: attempts, failed: true });
       return null;
     }
   }
+  var whenIdle = () => new Promise((resolve) => {
+    if (typeof requestIdleCallback === "function") requestIdleCallback(() => resolve(), { timeout: 2e3 });
+    else setTimeout(resolve, 300);
+  });
+  function queueAnalysis(activity, { manual = false } = {}) {
+    if (!activity?.id || !needsAnalysis(activity) || analysisQueued.has(activity.id)) return;
+    if (!manual && (analysisTried.has(activity.id) || analysisGaveUp(activity.id) || liftRetriesUsedUp(activity))) return;
+    analysisTried.add(activity.id);
+    analysisQueued.add(activity.id);
+    analysisQueue.push(activity.id);
+    void pumpAnalysis();
+  }
+  async function pumpAnalysis() {
+    if (analysisPumping) return;
+    analysisPumping = true;
+    try {
+      while (analysisQueue.length) {
+        const id = analysisQueue.shift();
+        await whenIdle();
+        try {
+          await analyzeLocally(id);
+        } finally {
+          analysisQueued.delete(id);
+          state.activities = null;
+          if (screen && !screen.hidden && (state.view === "list" || state.detailId === id)) void render({ focus: false });
+        }
+      }
+    } finally {
+      analysisPumping = false;
+    }
+  }
+  function retryAnalysis(id) {
+    analysisFailedNow.delete(id);
+    setAnalysisRun(id, null);
+    void getRideActivity(id).then((activity) => {
+      queueAnalysis(activity, { manual: true });
+      if (screen && !screen.hidden) void render({ focus: false });
+    });
+  }
+  function pruneAnalysisRuns(activities) {
+    const byId = new Map(activities.map((activity) => [activity.id, activity]));
+    const runs = analysisRuns();
+    let changed = false;
+    for (const [id, run] of Object.entries(runs)) {
+      if (analysisQueued.has(id)) continue;
+      const activity = byId.get(id);
+      if (activity && run?.v === RIDE_ANALYSIS_VERSION && needsAnalysis(activity)) continue;
+      delete runs[id];
+      changed = true;
+    }
+    if (!changed) return;
+    try {
+      localStorage.setItem(ANALYSIS_RUNS_KEY, JSON.stringify(runs));
+    } catch {
+    }
+  }
+  var resumeTries = 0;
+  function resumePendingAnalyses() {
+    if (!globalThis.PowderlineMapEngine) {
+      if (++resumeTries < 10) setTimeout(resumePendingAnalyses, 3e3);
+      return;
+    }
+    listRideActivities().then((all) => {
+      pruneAnalysisRuns(all);
+      all.forEach((activity) => queueAnalysis(activity));
+    }).catch((error) => console.warn("RideActivity analysis resume skipped:", error));
+  }
   async function saveAndAnalyzeRideOn(recording, details) {
     const result = await saveRideOnRecording(recording, details);
-    await analyzeLocally(result.activity);
     invalidate();
+    if (result.activity) queueAnalysis(result.activity);
     return result;
   }
   var $ = (id) => document.getElementById(id);
@@ -24434,7 +24271,11 @@
   function rideCard(activity) {
     const s = activity.summary || {};
     const resort = resortOf(activity);
-    const status = activity.analysisState === "MISSING_TIME" ? `<span class="mr-badge">${L("\uC2DC\uAC01 \uC815\uBCF4 \uC5C6\uC74C")}</span>` : needsAnalysis(activity) ? `<span class="mr-badge">${L("\uBD84\uC11D \uB300\uAE30")}</span>` : "";
+    const status = activity.analysisState === "MISSING_TIME" ? `<span class="mr-badge">${L("\uC2DC\uAC01 \uC815\uBCF4 \uC5C6\uC74C")}</span>` : {
+      pending: `<span class="mr-badge">${L("\uBD84\uC11D \uB300\uAE30")}</span>`,
+      running: `<span class="mr-badge">${L("\uBD84\uC11D \uC911")}</span>`,
+      failed: `<span class="mr-badge">${L("\uBD84\uC11D \uC2E4\uD328")}</span>`
+    }[analysisStatus(activity)] || "";
     const thumb = photoUrl(activity, "thumb");
     return `<button type="button" class="mr-card mr-ride-card" data-action="open-detail" data-id="${esc(activity.id)}">
     <div class="mr-ride-thumb">${thumb ? `<img class="mr-thumb-photo" src="${thumb}" alt="" loading="lazy" decoding="async">` : routeSvg(activity, { w: 320, h: 160, cls: "mr-thumb-svg" })}
@@ -24580,7 +24421,7 @@
     const photo = photoUrl(a, "blob"), memo = editOf(a)?.memo;
     const stat = (label, value, cls = "", hl = false) => `<div class="mr-stat${hl ? " mr-stat-hl" : ""}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
     const time = (ms) => esc(formatDuration(ms));
-    const notice = untimed ? `<p class="mr-note">${icon2("schedule")}${L("\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\xB7\uB9AC\uD50C\uB808\uC774\uB294 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.")}</p>` : needsAnalysis(a) ? `<p class="mr-note">${icon2("progress_activity", "mr-spin")}${L("\uAD6C\uAC04 \uBD84\uC11D \uC911\uC785\uB2C8\uB2E4\u2026")}</p>` : s.liftReferenceStatus && s.liftReferenceStatus !== "available" ? `<p class="mr-note">${icon2("info")}${L("\uB9AC\uD504\uD2B8 \uB370\uC774\uD130\uAC00 \uC5C6\uB294 \uC9C0\uC5ED\uC774\uB77C \uB9AC\uD504\uD2B8\uB294 \uC774\uB3D9 \uD328\uD134\uC73C\uB85C\uB9CC \uAD6C\uBD84\uD588\uC2B5\uB2C8\uB2E4.")}</p>` : "";
+    const notice = untimed ? `<p class="mr-note">${icon2("schedule")}${L("\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\xB7\uB9AC\uD50C\uB808\uC774\uB294 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.")}</p>` : analysisStatus(a) === "failed" ? `<div class="mr-note" role="alert">${icon2("error")}<span>${L("\uAD6C\uAC04 \uBD84\uC11D\uC744 \uC644\uB8CC\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uC800\uC7A5\uB41C GPS \uAE30\uB85D\uC73C\uB85C \uB2E4\uC2DC \uBD84\uC11D\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.")}</span><button type="button" class="mr-pill" data-action="retry-analysis">${L("\uB2E4\uC2DC \uC2DC\uB3C4")}</button></div>` : analysisStatus(a) !== "done" ? `<p class="mr-note">${icon2("progress_activity", "mr-spin")}${L("\uAD6C\uAC04 \uBD84\uC11D \uC911\uC785\uB2C8\uB2E4\u2026")}</p>` : s.liftReferenceStatus && s.liftReferenceStatus !== "available" ? `<p class="mr-note">${icon2("info")}${L("\uB9AC\uD504\uD2B8 \uB370\uC774\uD130\uAC00 \uC5C6\uB294 \uC9C0\uC5ED\uC774\uB77C \uB9AC\uD504\uD2B8\uB294 \uC774\uB3D9 \uD328\uD134\uC73C\uB85C\uB9CC \uAD6C\uBD84\uD588\uC2B5\uB2C8\uB2E4.")}</p>` : "";
     return `${header({
       kicker: "RIDE DETAILS",
       title: "\uB77C\uC774\uB529 \uC0C1\uC138 \uBD84\uC11D",
@@ -25005,7 +24846,7 @@
       } else {
         const all = await loadActivities();
         html = listView(all);
-        all.forEach(queueAnalysis);
+        all.forEach((activity) => queueAnalysis(activity));
       }
     } catch (error) {
       console.warn("MY RIDE render failed:", error);
@@ -25191,17 +25032,6 @@
     screen.querySelector('[data-action="open-gps"]')?.focus({ preventScroll: true });
     return true;
   }
-  var analysing = /* @__PURE__ */ new Set();
-  function queueAnalysis(activity) {
-    if (!needsAnalysis(activity) || analysing.has(activity.id)) return;
-    analysing.add(activity.id);
-    void analyzeLocally(activity).then((updated) => {
-      analysing.delete(activity.id);
-      if (!updated) return;
-      state.activities = null;
-      if (screen && !screen.hidden && (state.view === "list" || state.detailId === activity.id)) void render({ focus: false });
-    });
-  }
   function open(origin, detailId = null) {
     if (!screen) return;
     state.returnFocus = origin || document.activeElement;
@@ -25356,6 +25186,12 @@
     try {
       const activity = await getRideActivity(id);
       if (!activity || !canEditRideActivity(activity, currentUserId())) throw new Error("\uC0AD\uC81C\uD560 \uC218 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4.");
+      const queued = analysisQueue.indexOf(id);
+      if (queued >= 0) {
+        analysisQueue.splice(queued, 1);
+        analysisQueued.delete(id);
+      }
+      cancelAnalysisJob(id);
       await deleteRideActivity(id);
       state.activities = null;
       state.edits.delete(id);
@@ -25417,7 +25253,12 @@
       let analysed = activity;
       if (activity.analysisState === "READY") {
         await step("\uAD6C\uAC04 \uBD84\uC11D \uC911\u2026");
-        analysed = { ...activity, ...analyzeRideActivity(activity, await loadLiftReference(activity)) };
+        try {
+          analysed = { ...activity, ...await runAnalysisInWorker({ activity }) };
+        } catch (error) {
+          console.warn("MY RIDE import analysis deferred:", error);
+          analysed = activity;
+        }
       }
       state.pending = { fileName, fileBytes: file.size, activity: analysed, title: activity.name };
     } catch (error) {
@@ -25480,6 +25321,7 @@
       else if (action === "open-detail") go("detail", { detailId: id, pending: null });
       else if (action === "open-run") openRun(Number(el.dataset.run));
       else if (action === "open-gps") openGps();
+      else if (action === "retry-analysis" && state.detailId) retryAnalysis(state.detailId);
       else if (action === "map-fit") fit2({ animate: true });
       else if (action === "fold") toggleFold(el);
       else if (action === "all") {
@@ -25581,6 +25423,7 @@
     if (!screen) return;
     bind();
     void refreshEntry();
+    setTimeout(resumePendingAnalyses, 5e3);
     onGarminChange(() => {
       if (screen && !screen.hidden && state.view === "list") void render({ focus: false });
     });

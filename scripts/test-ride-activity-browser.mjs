@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright-core';
+import {RIDE_ANALYSIS_VERSION} from '../dist/ride-activity-analysis.mjs';
 
 // MY RIDE (Stitch screens 1/2/10/3) in real Chrome: import -> preview -> save -> details, RIDE ON hook, restart
 // persistence, duplicates, untimed GPX, back navigation. SCREENSHOT_DIR=<dir> also saves mobile screenshots.
@@ -237,7 +238,7 @@ try {
       read.onsuccess = () => { request.result.close(); resolve(read.result.map(a => a.summary?.analysisVersion)); };
     };
   }));
-  assert.deepEqual(versions, [5, 5, 5, 5, 5, 5]);
+  assert.deepEqual(versions, Array(6).fill(RIDE_ANALYSIS_VERSION));
   const realFiles = (process.env.REAL_RIDE_FILES || '').split(';').filter(Boolean);
   for (const [index, file] of realFiles.entries()) {
     await importFile(page, file, `실제 GPS 검증 ${index + 1}`);

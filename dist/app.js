@@ -943,8 +943,11 @@ window.PowderlineMapEngine = Object.freeze({
     id, label: r.label || id, center: r.center, bbox: Array.isArray(r.bbox) ? r.bbox : null,
     skiDataStatus: r.skiDataStatus || '', skiDataVersion: r.skiDataVersion || '' })),
   // Lift / slope data of one region in the map's order: stored offline pack -> server ski-data (ready) -> bundled file.
-  async skiData(regionId) {
+  // null = the region has no lift data (MY RIDE: no_lift_data); throws when a request failed (MY RIDE: unavailable, retried later).
+  // signal: MY RIDE aborts the network requests when its lift-data time limit passes.
+  async skiData(regionId, { signal } = {}) {
     const info = regions[regionId];
+    let requestFailed = false;
     try {
       const api = pwaOfflineApi();
       if (api && (await api.getOfflineStatus({ regionId }))?.skiDataComplete) {
@@ -954,14 +957,17 @@ window.PowderlineMapEngine = Object.freeze({
     } catch { /* no stored pack: next source */ }
     if (info?.skiDataStatus === 'ready' && info.skiDataVersion) {
       try {
-        const response = await fetch(`${SUPABASE_URL}/storage/v1/object/public/ski-data/${encodeURIComponent(regionId)}.geojson?v=${encodeURIComponent(info.skiDataVersion)}`);
+        const response = await fetch(`${SUPABASE_URL}/storage/v1/object/public/ski-data/${encodeURIComponent(regionId)}.geojson?v=${encodeURIComponent(info.skiDataVersion)}`, { signal });
         if (response.ok) return { geojson: await response.json(), source: 'server' };
-      } catch { /* offline / failed: next source */ }
+        requestFailed = true; // the server says ready: a missing / failed file is not "no data"
+      } catch { requestFailed = true; /* offline / failed: next source */ }
     }
     try {
-      const response = await fetch(new URL(`./data/ski/${regionId}.geojson`, document.baseURI));
+      const response = await fetch(new URL(`./data/ski/${regionId}.geojson`, document.baseURI), { signal });
       if (response.ok) return { geojson: await response.json(), source: 'bundled' };
-    } catch { /* not bundled */ }
+      if (response.status >= 500) requestFailed = true; // 404 = not bundled
+    } catch { requestFailed = true; /* network error: cannot tell whether it is bundled */ }
+    if (requestFailed) throw new Error('ski data request failed');
     return null;
   }
 });
@@ -6178,6 +6184,8 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     const save = $('#rideEndSaveBtn'), resume = $('#rideEndContinueBtn');
     if (save) { save.disabled = busy; save.textContent = busy ? '저장 중…' : (save.dataset.retry ? '다시 시도' : '저장'); }
     if (resume) resume.disabled = busy;
+    const discard = $('#rideEndDiscardBtn');
+    if (discard) discard.disabled = busy; // no 저장 없이 종료 while a save is running
     $('#rideEndModal')?.setAttribute('aria-busy', busy ? 'true' : 'false');
   }
   function openRideEndModal() {
@@ -6228,9 +6236,72 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     closeRideEndModal();
     endRideOnSession();
     cancelRideVibration();
+    setMobileAppView('map'); // back to the plain map (camera, party sharing untouched); MY RIDE is not opened from here
+    if (activityId) openRideSavedModal();
+    else toast('라이딩을 종료했습니다. 저장할 GPS 기록이 없습니다.');
+  }
+  // 저장 완료 popup: the raw GPS is already in MY RIDE (run analysis continues in the background). 확인 only closes it.
+  function openRideSavedModal() {
+    const modal = $('#rideSavedModal');
+    if (!modal) { toast('라이딩 기록을 저장했습니다.'); return; } // markup missing: old toast
+    modal.hidden = false;
+    requestAnimationFrame(() => $('#rideSavedOkBtn')?.focus());
+  }
+  function closeRideSavedModal() {
+    const modal = $('#rideSavedModal');
+    if (!modal || modal.hidden) return false;
+    modal.hidden = true;
+    return true;
+  }
+
+  // ---- 저장 없이 종료 (라이딩 종료 popup -> confirm): discards only the active recording (the one kept in this
+  // device's localStorage while riding). Nothing goes to MY RIDE, no run analysis; saved MY RIDE records (IndexedDB)
+  // and party location sharing are not touched. Same clean-up as the end of a save, without the save.
+  const rideDiscardFlow = { busy: false };
+  function openRideDiscardModal() {
+    if (rideEndFlow.saving || rideDiscardFlow.busy) return;
+    const modal = $('#rideDiscardModal');
+    if (!modal) return;
+    closeRideEndModal();
+    modal.hidden = false;
+    requestAnimationFrame(() => $('#rideDiscardCancelBtn')?.focus());
+  }
+  // 취소: back to the 라이딩 종료 popup as it was
+  function cancelRideDiscard() {
+    const modal = $('#rideDiscardModal');
+    if (!modal || modal.hidden || rideDiscardFlow.busy) return false;
+    modal.hidden = true;
+    const endModal = $('#rideEndModal');
+    if (endModal) { endModal.hidden = false; requestAnimationFrame(() => $('#rideEndSaveBtn')?.focus()); }
+    return true;
+  }
+  async function discardAndEndRide() {
+    if (rideDiscardFlow.busy || rideEndFlow.saving) return;
+    if (gpsRecordingAction === 'starting') return toast('GPS 기록 시작을 처리 중입니다. 잠시만 기다려 주세요.');
+    rideDiscardFlow.busy = true;
+    const confirmBtn = $('#rideDiscardConfirmBtn'), cancelBtn = $('#rideDiscardCancelBtn');
+    if (confirmBtn) confirmBtn.disabled = true;
+    if (cancelBtn) cancelBtn.disabled = true;
+    try {
+      await waitForGpsWatcherTransition();
+      if (['recording', 'paused'].includes(gpsRecording.status)) {
+        const ownerId = gpsRecording.ownerId;
+        await stopGpsRecordingWatcher();
+        try { clearPersistedGpsRecording(ownerId); } catch (error) { console.warn('GPS active recording cleanup failed:', error); }
+        resetGpsRecordingState();
+      }
+    } finally {
+      rideDiscardFlow.busy = false;
+      if (confirmBtn) confirmBtn.disabled = false;
+      if (cancelBtn) cancelBtn.disabled = false;
+    }
+    rideEndFlow.pausedForSave = false;
+    const modal = $('#rideDiscardModal');
+    if (modal) modal.hidden = true;
+    endRideOnSession();
+    cancelRideVibration();
     setMobileAppView('map');
-    if (activityId && window.PowderlineMyRide?.openDetail?.(activityId)) return;
-    toast(activityId ? '라이딩 기록을 저장했습니다.' : '라이딩을 종료했습니다. 저장할 GPS 기록이 없습니다.');
+    toast('라이딩을 종료했습니다. 기록은 저장하지 않았습니다.');
   }
 
   async function syncPendingGpsRoutes() {
@@ -11933,10 +12004,14 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     }
     $('#rideExitBtn')?.addEventListener('click', () => { endRideOnSession(); setMobileAppView('map'); });
     // 라이딩 종료 = whole Ride On (route follow, prompts, progress, alerts, native ride camera); routes/points stay.
-    // Asks first (라이딩 종료 popup): 계속 라이딩 / 저장 -> MY RIDE details. Ending still cancels sound / vibration.
+    // Asks first (라이딩 종료 popup): 계속 라이딩 / 저장 -> 저장 완료 popup on the map. Ending still cancels sound / vibration.
     $('#rideEndBtn')?.addEventListener('click', () => openRideEndModal());
     $('#rideEndContinueBtn')?.addEventListener('click', () => { void continueRideFromEndModal(); });
     $('#rideEndSaveBtn')?.addEventListener('click', () => { void saveAndEndRide(); });
+    $('#rideSavedOkBtn')?.addEventListener('click', () => closeRideSavedModal());
+    $('#rideEndDiscardBtn')?.addEventListener('click', () => openRideDiscardModal());
+    $('#rideDiscardCancelBtn')?.addEventListener('click', () => cancelRideDiscard());
+    $('#rideDiscardConfirmBtn')?.addEventListener('click', () => { void discardAndEndRide(); });
     $('#mobileNavMap')?.addEventListener('click', () => setMobileAppView('map'));
     $('#rideTiltBtn')?.addEventListener('click', () => $('#mobileTiltBtn')?.click());
     $('#rideStyleBtn')?.addEventListener('click', event => toggleMapStylePopover(event.currentTarget));
@@ -14941,10 +15016,12 @@ async function startPartyMemberSelectedRideOn() {
       return true;
     }
 
+    if ($('#rideDiscardModal') && !$('#rideDiscardModal').hidden) { cancelRideDiscard(); return true; } // back = 취소
     if ($('#rideEndModal') && !$('#rideEndModal').hidden) { // back = 계속 라이딩 (ignored while saving)
       void continueRideFromEndModal();
       return true;
     }
+    if (closeRideSavedModal()) return true; // back = 확인 (저장 완료 popup)
 
     if (isProfileGateOpen()) return true; // profile state not confirmed: stay until retry succeeds or sign-out
 
