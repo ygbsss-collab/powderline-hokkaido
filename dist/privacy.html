@@ -56,6 +56,7 @@
         <ul><li>MY RIDE 활동 기록 및 분석 결과</li><li>라이딩 기록의 제목, 메모 및 사진</li><li>GPX, FIT, TCX 등 이용자가 직접 가져온 활동 기록</li><li>활동 파일에서 추출한 심박수 정보</li><li>로그인 세션 및 개인 설정</li><li>기록 중인 GPS 경로 및 복구 데이터</li><li>오프라인 지도 및 서비스 캐시</li><li>이용자가 생성한 라이딩 공유 이미지</li></ul>
         <p>가져온 활동 파일의 원본은 별도로 보관하지 않으며, 분석에 필요한 데이터와 파일명, 중복 기록 방지를 위한 파일 식별값을 기기에 저장합니다.</p>
         <p>MY RIDE 활동 기록 및 심박수 정보는 서버로 전송되지 않으며 운영자가 직접 열람하지 않습니다.</p>
+        <p>이는 현재 제공하는 수동 가져오기 기능에 관한 설명입니다. 도입 예정인 Garmin 연동의 FIT 원본 임시 보관은 제10조에 별도로 안내합니다.</p>
         <p>심박수 정보는 이용자의 평균 및 최대 심박수 확인 등 활동 분석 목적으로만 사용되며 SNS 공유 이미지에는 포함하지 않습니다.</p>
         <h3>2. 서버 저장</h3>
         <p>회원정보, 프로필, 저장한 코스, 파티 정보, 파티 최신 위치, SOS 기록, 즐겨찾기, 알림 설정 및 서비스 운영정보는 서버에서 관리됩니다.</p>
@@ -106,6 +107,7 @@
         </section>
         <section class="card"><h2>제9조. 개인정보의 국외 이전</h2>
         <p>POWDERLINE의 서버 데이터베이스는 Supabase의 싱가포르 리전(ap-southeast-1)에 위치합니다.</p>
+        <p>Garmin 연동 도입 시 계정 연결 정보와 수신한 FIT 원본도 이용자의 별도 동의 후 해당 서버 인프라에서 임시 처리할 예정입니다. 국외 이전의 세부 사항은 출시 전 실제 운영 설정과 계약을 확인하여 이 조항에 반영합니다.</p>
         <div class="table-wrap"><table><thead><tr><th scope="col">서비스</th><th scope="col">처리 국가 또는 지역</th><th scope="col">처리 정보 및 목적</th></tr></thead><tbody><tr><td>Supabase</td><td>싱가포르</td><td>회원정보 및 서버 데이터 저장·인증·처리</td></tr><tr><td>Google Firebase</td><td>해외 서비스 인프라</td><td>푸시 토큰, 알림 내용 및 SOS 정보 전송</td></tr><tr><td>GitHub Pages</td><td>해외 서비스 인프라</td><td>IP 주소 및 웹 접속정보 처리</td></tr><tr><td>Mapbox</td><td>해외 서비스 인프라</td><td>지도 요청 및 네트워크 정보 처리</td></tr><tr><td>AWS, OpenFreeMap, Esri</td><td>각 서비스의 운영 인프라</td><td>지도·지형 데이터 요청 및 접속정보 처리</td></tr></tbody></table></div>
         <p>정보는 이용자가 해당 기능을 사용하는 과정에서 네트워크를 통해 처리됩니다.</p>
         <p>외부 서비스의 세부 처리 국가, 보유 기간 및 개인정보 문의처는 해당 제공자의 개인정보처리방침과 실제 서비스 계약 조건을 확인하여 추가 안내합니다.</p>
@@ -114,6 +116,12 @@
         <section class="card"><h2>제10조. 외부 기기 및 서비스 연동</h2>
         <p>POWDERLINE은 스마트워치, 웨어러블 기기 및 외부 운동 기록 서비스와 연동하는 기능을 제공할 수 있습니다.</p>
         <p>현재 외부 운동 기록 서비스의 계정과 직접 연동하는 기능은 제공하지 않습니다.</p>
+        <h3>Garmin Connect 연동 (도입 예정)</h3>
+        <p>Garmin Connect 계정 연결, 자동 활동 수신 및 서버 FIT 보관은 아직 제공하지 않습니다. 이용자가 직접 선택한 FIT·TCX·GPX 파일만 기기에서 가져올 수 있습니다.</p>
+        <p>기능 도입 후 이용자가 별도로 동의하면 Garmin 계정 식별자, 연결 상태, 활동 식별자, 수신·처리 시각, 중복 확인용 파일 해시 및 FIT 원본을 처리합니다. FIT에는 GPS 경로·시각·고도·속도·심박수(기기가 기록한 경우)가 포함될 수 있습니다. Garmin 비밀번호는 수집하지 않습니다.</p>
+        <p>이 정보는 이용자 본인의 MY RIDE 가져오기와 경로·시간·고도·속도·심박수 분석, 중복 방지, 연동 및 삭제 요청 처리에만 사용합니다. Garmin 정보는 판매하거나 광고·맞춤 광고에 사용하지 않으며 AI 모델 학습·미세조정·추론 등 AI 데이터 처리에 입력하지 않습니다.</p>
+        <p>Garmin에서 받은 FIT 원본은 Supabase의 접근 제한된 서버 저장소에 임시 보관하고, 가져오기 성공이 확인되면 서버 사본을 삭제합니다. 가져오지 않은 FIT는 수신일부터 최대 90일 이내 삭제하며, 만료 후 열람을 차단합니다. 연결 해제 또는 회원탈퇴 시 남은 FIT, 연동 토큰과 관련 메타데이터를 삭제합니다. 중복 방지에 필요한 최소 식별값은 연결 유지 중에만 보관합니다.</p>
+        <p>이용자는 Garmin 동의 화면에서 연동을 승인하고 POWDERLINE에서 연결을 해제하여 향후 수신을 중단할 수 있습니다. Garmin 측 별도 동의 철회 절차가 필요한 경우 안내합니다. 이용자는 연동 데이터의 열람·정정·삭제·내보내기 및 동의 철회를 요청할 수 있습니다. 서버에 남은 FIT의 본인 내보내기 기능은 연동 출시 전에 제공할 예정입니다. Garmin 원본 활동의 정정은 Garmin에서도 필요할 수 있습니다. 이미 기기에 저장한 MY RIDE 기록은 연결 해제나 회원탈퇴만으로 자동 삭제되지 않습니다.</p>
         <p>이용자가 직접 가져온 활동 기록 파일은 기기 내부에서 처리됩니다.</p>
         <p>향후 외부 서비스 연동 기능을 제공하는 경우 다음 사항을 안내하고 필요한 동의를 받습니다.</p>
         <ul><li>연동 서비스 및 인증 방법</li><li>제공받는 개인정보 항목</li><li>개인정보의 처리 목적</li><li>저장 위치 및 보유 기간</li><li>연동 해제 및 개인정보 삭제 방법</li></ul>
@@ -181,6 +189,7 @@
         <ul><li>MY RIDE activity records and analysis results.</li><li>Activity titles, notes, and photos.</li><li>Activity records imported from GPX, FIT, and TCX files.</li><li>Heart rate information extracted from activity files.</li><li>Authentication sessions and personal settings.</li><li>GPS recordings in progress and recovery data.</li><li>Offline maps and service caches.</li><li>User-generated riding summary and sharing images.</li></ul>
         <p>Original imported files are not retained separately. Parsed activity data, filenames, and file fingerprints used for duplicate detection are stored locally.</p>
         <p>MY RIDE activity records and heart rate information are not transmitted to our servers and are not directly accessible to the Operator.</p>
+        <p>This describes the current manual import feature. Section 10 separately describes planned temporary server storage of original Garmin FIT files.</p>
         <p>Heart rate information is used only for activity analysis, including average and maximum heart rate. It is not included in social media sharing images.</p>
         <h3>Server Storage</h3>
         <p>Account information, profiles, saved courses, party information, latest shared locations, SOS records, favorites, notification settings, and administrative information are stored on our servers.</p>
@@ -231,6 +240,7 @@
         </section>
         <section class="card"><h2>9. International Data Transfers</h2>
         <p>POWDERLINE's server database is hosted in the Supabase Singapore region (ap-southeast-1).</p>
+        <p>After Garmin integration launches and the user separately consents, connection information and original FIT files received from Garmin are also planned for temporary processing in that server infrastructure. We will confirm operational settings and contractual details and update this section before launch.</p>
         <div class="table-wrap"><table><thead><tr><th scope="col">Service</th><th scope="col">Processing Location</th><th scope="col">Information and Purpose</th></tr></thead><tbody><tr><td>Supabase</td><td>Singapore</td><td>Account authentication, storage, and server-side processing</td></tr><tr><td>Google Firebase</td><td>International service infrastructure</td><td>Push tokens, notification content, and SOS information</td></tr><tr><td>GitHub Pages</td><td>International service infrastructure</td><td>IP addresses and web access information</td></tr><tr><td>Mapbox</td><td>International service infrastructure</td><td>Map requests and network information</td></tr><tr><td>AWS, OpenFreeMap, Esri</td><td>Respective service infrastructure</td><td>Map and terrain requests and network information</td></tr></tbody></table></div>
         <p>Information is processed over the network when users access the corresponding services.</p>
         <p>Additional information regarding specific processing countries, retention periods, and privacy contact details will be provided after reviewing the providers' privacy policies and applicable service arrangements.</p>
@@ -239,6 +249,12 @@
         <section class="card"><h2>10. External Devices and Service Integrations</h2>
         <p>POWDERLINE may provide integration features for smartwatches, wearable devices, and external sports activity platforms.</p>
         <p>Direct account integration with external sports activity platforms is not currently available.</p>
+        <h3>Garmin Connect Integration (Planned)</h3>
+        <p>Garmin account linking, automatic activity receipt, and server FIT storage are not yet available. Users can currently import FIT, TCX, and GPX files they select on their own devices.</p>
+        <p>After launch and separate user consent, we will process a Garmin account identifier, connection status, activity identifiers, receipt and processing timestamps, a file hash for duplicate detection, and original FIT files. FIT files may include GPS routes, timestamps, elevation, speed, and heart rate when recorded by the device. We do not collect Garmin passwords.</p>
+        <p>We will use this information only for the account owner's MY RIDE import and analysis of route, time, elevation, speed, and available heart rate, duplicate prevention, connection management, and deletion requests. We will not sell Garmin information, use it for advertising or targeted advertising, or submit it to AI systems for model training, fine-tuning, inference, or other AI data processing.</p>
+        <p>Original FIT files received from Garmin will be held temporarily in restricted Supabase server storage and deleted after a successful import is confirmed. Unimported files will be deleted no later than 90 days after receipt, and access will be blocked after expiry. Disconnection or account deletion will remove remaining FIT files, connection tokens, and related metadata. Minimal identifiers required to prevent duplicates will be retained only while the connection remains active.</p>
+        <p>Users will authorize the connection on Garmin's consent screen and may disconnect in POWDERLINE to stop future receipt. We will explain any separate Garmin-side revocation step if required. Users may request access to, correction or deletion of, export of, and withdrawal of consent for linked data. Export of a pending server FIT file will be available before the integration launches. Corrections to the original activity may also need to be made in Garmin. MY RIDE records already stored on the user's device are not automatically deleted by disconnection or account deletion.</p>
         <p>Activity files manually imported by users are processed locally on their devices.</p>
         <p>Before introducing an external integration, we will provide information and obtain any required consent concerning:</p>
         <ul><li>The integrated service and authentication method.</li><li>Categories of personal information received.</li><li>Purposes of processing.</li><li>Storage locations and retention periods.</li><li>Disconnection and data deletion procedures.</li></ul>
