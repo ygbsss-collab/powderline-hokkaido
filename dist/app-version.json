@@ -1,13 +1,12 @@
 {
   "android": {
-    "versionCode": 10,
-    "versionName": "1.4.3",
+    "versionCode": 11,
+    "versionName": "1.4.4",
     "apkUrl": "https://github.com/ygbsss-collab/powderline-hokkaido/releases/latest/download/POWDERLINE.apk",
     "releaseNotes": [
-      "라이딩 종료 후 MY RIDE 저장 및 저장 완료 안내",
-      "라이딩 종료 시 '저장 없이 종료' 선택 가능",
-      "라이딩 종료 / 저장 완료 팝업 디자인 개선",
-      "MY RIDE 구간 분석 백그라운드 처리 및 GPS 기반 리프트 추정"
+      "강설·강수 그래프 표시 개선",
+      "Garmin 계정 전환 및 독립 인증 개선",
+      "MY RIDE 활동 가져오기 개선"
     ]
   }
 }
