@@ -24312,6 +24312,7 @@
   var activePopup = null;
   var waitTimer = null;
   var generation = 0;
+  var accountEpoch = 0;
   var pendingReturn = null;
   var returnWait = null;
   var GARMIN_STATUS = Object.freeze({
@@ -24340,8 +24341,24 @@
   function resetIfUserChanged() {
     const current = userId();
     if (current !== garmin.userId) {
+      const previous = garmin.userId;
+      if (previous) {
+        try {
+          localStorage.removeItem(`${MEMORY_KEY}.${previous}`);
+        } catch {
+        }
+        claimedThisSession.delete(previous);
+        pendingReturn = null;
+        activePopup = null;
+        appAttempt = null;
+        lastNativeReturn = null;
+        ignoreOrphanNativeReturn = true;
+        clearTimeout(resumeTimer);
+      }
+      accountEpoch++;
       generation++;
       clearTimeout(waitTimer);
+      syncRun = null;
       set({
         status: GARMIN_STATUS.DISCONNECTED,
         notice: null,
@@ -24421,8 +24438,18 @@
     if (garmin.status === GARMIN_STATUS.CONNECTING || garmin.status === GARMIN_STATUS.DISCONNECTING) return;
     const request = ++generation, owner = garmin.userId;
     const native = nativeApp();
+    const authTab = native ? window.Capacitor?.Plugins?.GarminAuthTab : null;
     set({ status: GARMIN_STATUS.CONNECTING, notice: null });
     try {
+      if (native) {
+        if (!authTab?.checkSupport || !authTab?.open || !authTab?.addListener) throw new Error("UNSUPPORTED_BROWSER");
+        registerAppHooks();
+        if (!authTabListenerReady) throw new Error("NATIVE_BRIDGE_UNAVAILABLE");
+        await authTabListenerReady;
+        const support = await authTab.checkSupport();
+        if (!support?.authTabSupported || !support?.ephemeralSupported) throw new Error("UNSUPPORTED_BROWSER");
+        if (request !== generation || owner !== userId()) return;
+      }
       const { data, error } = await invoke("garmin-oauth-start", native ? { appReturn: "android-deep-link-v1" } : {});
       if (error || typeof data?.authorizationUrl !== "string") throw new Error("OAuth start unavailable");
       const destination = new URL(data.authorizationUrl);
@@ -24434,15 +24461,24 @@
         window.location.assign(destination.href);
         return;
       }
-      appAttempt = { request, left: false };
-      window.location.assign(destination.href);
+      appAttempt = { request, owner, left: false, privateTab: true };
+      lastNativeReturn = null;
+      ignoreOrphanNativeReturn = false;
+      await authTab.open({ url: destination.href });
       waitTimer = setTimeout(() => {
         if (request !== generation || garmin.status !== GARMIN_STATUS.CONNECTING) return;
         appAttempt = null;
         set({ status: GARMIN_STATUS.FAILED, notice: "Garmin \uC5F0\uACB0 \uC2DC\uAC04\uC774 \uCD08\uACFC\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694." });
       }, 11 * 60 * 1e3);
-    } catch {
+    } catch (error) {
       appAttempt = null;
+      if (error?.code === "UNSUPPORTED_BROWSER" || error?.message === "UNSUPPORTED_BROWSER") {
+        if (request === generation && owner === userId()) set({
+          status: GARMIN_STATUS.FAILED,
+          notice: "\uBE44\uACF5\uAC1C Garmin \uC778\uC99D \uD0ED\uC744 \uC9C0\uC6D0\uD558\uB294 \uBE0C\uB77C\uC6B0\uC800\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4. Chrome\uC744 \uC124\uCE58\uD558\uAC70\uB098 \uCD5C\uC2E0 \uBC84\uC804\uC73C\uB85C \uC5C5\uB370\uC774\uD2B8\uD55C \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694."
+        });
+        return;
+      }
       if (request === generation && owner === userId()) set({ status: GARMIN_STATUS.FAILED, notice: "Garmin Connect \uC5F0\uACB0\uC744 \uC2DC\uC791\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." });
     }
   }
@@ -24467,8 +24503,9 @@
       return { ok: false };
     }
     const owner = garmin.userId;
+    const epoch = accountEpoch;
     const result = await syncGarminActivities();
-    if (owner !== userId()) return { ok: false };
+    if (owner !== userId() || epoch !== accountEpoch) return { ok: false };
     if (result?.error) return { ok: false };
     if (!result?.counts || !resultNotice(result.counts)) set({ notice: "\uC0C8\uB85C \uAC00\uC838\uC62C Garmin \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4." });
     return { ok: true };
@@ -24499,14 +24536,17 @@
   async function settleGarminReturn() {
     const returned = pendingReturn;
     if (!returned || !userId()) return false;
+    const owner = userId();
     pendingReturn = null;
     resetIfUserChanged();
+    const epoch = accountEpoch;
     if (garmin.status === GARMIN_STATUS.CONNECTING) {
       generation++;
       clearTimeout(waitTimer);
       set({ status: GARMIN_STATUS.DISCONNECTED, notice: null });
     }
     await refreshGarminConnection();
+    if (owner !== userId() || epoch !== accountEpoch) return false;
     if (garmin.status === GARMIN_STATUS.CONNECTED) return true;
     if (garmin.status === GARMIN_STATUS.FAILED && returned.result !== "failed") return true;
     if (returned.result === "failed") {
@@ -24540,6 +24580,8 @@
   }
   var appAttempt = null;
   var resumeTimer = null;
+  var lastNativeReturn = null;
+  var ignoreOrphanNativeReturn = false;
   var APP_RETURN = /^com\.powderline\.hokkaido:\/\/garmin\/?(?:\?([^#]*))?(?:#.*)?$/i;
   function endAppAttempt(returned) {
     appAttempt = null;
@@ -24551,10 +24593,15 @@
   function handleAppUrl(href) {
     const match = typeof href === "string" ? APP_RETURN.exec(href) : null;
     const returned = match ? parseGarminReturn(new URLSearchParams(match[1] || "")) : null;
-    if (returned) endAppAttempt(returned);
+    if (!returned || href === lastNativeReturn) return;
+    if (ignoreOrphanNativeReturn && !appAttempt) return;
+    if (appAttempt && appAttempt.owner !== userId()) return;
+    lastNativeReturn = href;
+    endAppAttempt(returned);
   }
   function handleAppState(isActive) {
     if (!appAttempt || garmin.status !== GARMIN_STATUS.CONNECTING) return;
+    if (appAttempt.privateTab) return;
     if (!isActive) {
       appAttempt.left = true;
       clearTimeout(resumeTimer);
@@ -24568,6 +24615,7 @@
     }, 1500);
   }
   var appHooks = false;
+  var authTabListenerReady = null;
   function registerAppHooks() {
     if (appHooks || !nativeApp()) return;
     const app = window.Capacitor?.Plugins?.App;
@@ -24576,15 +24624,28 @@
     try {
       app.addListener("appUrlOpen", (event) => handleAppUrl(event?.url));
       app.addListener("appStateChange", (state2) => handleAppState(state2?.isActive === true));
+      const authTab = window.Capacitor?.Plugins?.GarminAuthTab;
+      authTabListenerReady = authTab?.addListener?.("authResult", (event) => {
+        if (event?.url) handleAppUrl(event.url);
+        else if (event?.cancelled && appAttempt && appAttempt.owner === userId()) {
+          endAppAttempt({ result: "unconfirmed", reason: "" });
+        }
+      }) || Promise.resolve(null);
       Promise.resolve(app.getLaunchUrl?.()).then((launch) => handleAppUrl(launch?.url), () => {
       });
     } catch (error) {
+      appHooks = false;
       console.warn("Garmin app return listeners unavailable:", error?.name || "unknown");
     }
   }
   if (typeof window !== "undefined") {
     pendingReturn = readGarminReturn();
     registerAppHooks();
+    window.addEventListener("powderline:accountchange", () => {
+      const previous = garmin.userId;
+      resetIfUserChanged();
+      if (garmin.userId && garmin.userId !== previous) void refreshGarminConnection();
+    });
     window.addEventListener("pageshow", (event) => {
       if (event.persisted && garmin.status === GARMIN_STATUS.CONNECTING && !activePopup) {
         generation++;
@@ -24606,20 +24667,21 @@
   var claimedThisSession = /* @__PURE__ */ new Set();
   async function claimOwnGarminRecords() {
     const owner = garmin.userId;
+    const epoch = accountEpoch;
     if (!owner || claimedThisSession.has(owner) || closedAccounts.has(owner) || typeof importer?.unowned !== "function" || typeof importer?.claim !== "function") return;
     claimedThisSession.add(owner);
     try {
       const unowned = await importer.unowned();
-      if (!Array.isArray(unowned) || !unowned.length || owner !== userId()) return;
+      if (!Array.isArray(unowned) || !unowned.length || owner !== userId() || epoch !== accountEpoch) return;
       const owned = /* @__PURE__ */ new Set();
       const keys = [...new Set(unowned.map((item) => item.activityKey))];
       for (let i = 0; i < keys.length; i += 500) {
         const data = await garminCall({ action: "owned", keys: keys.slice(i, i + 500) });
-        if (owner !== userId()) return;
+        if (owner !== userId() || epoch !== accountEpoch) return;
         for (const key of Array.isArray(data?.keys) ? data.keys : []) owned.add(key);
       }
       const ids = unowned.filter((item) => owned.has(item.activityKey)).map((item) => item.id);
-      if (ids.length && owner === userId()) await importer.claim(ids, owner);
+      if (ids.length && owner === userId() && epoch === accountEpoch) await importer.claim(ids, owner);
     } catch (error) {
       console.warn("Garmin record owner check skipped:", error?.name || "unknown");
     }
@@ -24662,7 +24724,7 @@
     }
   }
   function writeMemory(owner, memory) {
-    if (!owner || closedAccounts.has(owner)) return;
+    if (!owner || closedAccounts.has(owner) || owner !== userId()) return;
     try {
       localStorage.setItem(`${MEMORY_KEY}.${owner}`, JSON.stringify(memory));
     } catch {
@@ -24697,11 +24759,13 @@
       return Promise.resolve({ imported: 0, skipped: true });
     }
     const owner = garmin.userId;
-    syncRun = (async () => {
+    const epoch = accountEpoch;
+    const run = (async () => {
       const counts = { imported: 0, updated: 0, duplicate: 0, unreadable: 0, failed: 0 };
       set({ syncing: true });
       try {
         const data = await garminCall({ action: "list" });
+        if (owner !== userId() || epoch !== accountEpoch) return { imported: 0, skipped: true };
         const memory = readMemory(owner);
         const all = Array.isArray(data?.items) ? data.items : [];
         for (const item of all.filter((entry) => [
@@ -24713,7 +24777,7 @@
           "duplicate",
           "skipped"
         ].includes(entry?.status))) {
-          if (owner !== userId()) break;
+          if (owner !== userId() || epoch !== accountEpoch) break;
           try {
             const outcome = await importer.summary(item, owner);
             if (outcome === "imported" || outcome === "updated") counts[outcome]++;
@@ -24723,9 +24787,10 @@
         }
         const items = all.filter((item) => item?.status === "stored" || item?.status === "import_failed" && item.retryDue === true).filter((item) => dueOnThisDevice(memory[item.id]));
         for (const item of items) {
-          if (owner !== userId()) break;
+          if (owner !== userId() || epoch !== accountEpoch) break;
           try {
             const { result, reason = null } = await importOne(item, owner);
+            if (owner !== userId() || epoch !== accountEpoch) break;
             if (result === "imported" || result === "updated" || result === "duplicate") {
               await garminCall({ action: "complete", id: item.id, result: result === "duplicate" ? "duplicate" : "imported" });
               delete memory[item.id];
@@ -24741,8 +24806,8 @@
             console.warn("Garmin import deferred:", error?.code || error?.name || "unknown");
           }
         }
-        writeMemory(owner, memory);
-        if (owner === userId()) {
+        if (epoch === accountEpoch) writeMemory(owner, memory);
+        if (owner === userId() && epoch === accountEpoch) {
           set({
             syncing: false,
             stored: Math.max(0, garmin.stored - counts.imported - counts.updated - counts.duplicate),
@@ -24750,14 +24815,15 @@
           });
         }
       } catch {
-        if (owner === userId()) set({ syncing: false, notice: "Garmin \uD65C\uB3D9 \uBAA9\uB85D\uC744 \uD655\uC778\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." });
+        if (owner === userId() && epoch === accountEpoch) set({ syncing: false, notice: "Garmin \uD65C\uB3D9 \uBAA9\uB85D\uC744 \uD655\uC778\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." });
         counts.error = true;
       } finally {
-        if (garmin.syncing) set({ syncing: false });
-        syncRun = null;
+        if (owner === userId() && epoch === accountEpoch && garmin.syncing) set({ syncing: false });
+        if (syncRun === run) syncRun = null;
       }
       return { imported: counts.imported, counts, error: Boolean(counts.error) };
     })();
+    syncRun = run;
     return syncRun;
   }
 

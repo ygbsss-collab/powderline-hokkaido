@@ -396,12 +396,19 @@ body[data-home-layout="app"] .home-weather-title { font-size: 13.5px; }
 .wx-snow7-pick { display: flex; flex-direction: column; align-items: center; width: 100%; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; }
 button.wx-snow7-pick { cursor: pointer; }
 .wx-snow7-pick[aria-pressed="true"] .wx-snow7-date { color: #8ed5ff; font-weight: 800; }
-.wx-snow7-val { position: absolute; bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); color: #8ed5ff; font-size: 8px; line-height: 10px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wx-snow7-values { position: absolute; bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; white-space: nowrap; pointer-events: none; }
+.wx-snow7-val { font-size: 8px; line-height: 10px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.wx-snow7-val.snow { color: #8ed5ff; }
+.wx-snow7-val.rain { color: #ff6464; }
 .wx-snow7-missing { color: #6b7780; font-size: 8px; line-height: 10px; }
-/* plot area: the same height for every chart; bars grow from the base line (0 cm = no bar) */
-.wx-snow7-col { position: relative; display: flex; align-items: flex-end; justify-content: center; width: 100%; height: 52px; border-bottom: 1px solid rgba(135, 146, 154, .35); }
-.wx-snow7-bar { position: relative; display: block; width: min(70%, 22px); border-radius: 3px 3px 0 0; background: rgba(56, 189, 248, .45); }
-.wx-snow7-day.is-max .wx-snow7-bar { background: #7dd3fc; box-shadow: 0 0 8px rgba(125, 211, 252, .45); }
+/* All bars share a zero baseline and the same plot height. */
+.wx-snow7-col { position: relative; display: flex; align-items: flex-end; justify-content: center; width: 100%; height: 68px; border-bottom: 1px solid rgba(135, 146, 154, .35); }
+.wx-snow7-bar { position: relative; display: flex; flex-direction: column; width: min(70%, 22px); }
+.wx-snow7-snow, .wx-snow7-rain { display: block; min-height: 1px; }
+.wx-snow7-snow { background: rgba(56, 189, 248, .7); }
+.wx-snow7-rain { background: #ff6464; }
+.wx-snow7-bar > .wx-snow7-values + span { border-radius: 3px 3px 0 0; }
+.wx-snow7-day.is-max .wx-snow7-snow { background: #7dd3fc; box-shadow: 0 0 8px rgba(125, 211, 252, .45); }
 .wx-snow7-date { margin-top: 2px; color: #bdc8d1; font-size: 8px; line-height: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* detail page: card / chart icons at the right of 일별 예보 */
 .wx-view-toggle { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: rgba(255, 255, 255, .05); }

@@ -9,6 +9,7 @@ let syncRun = null;
 let activePopup = null;
 let waitTimer = null;
 let generation = 0;
+let accountEpoch = 0;
 let pendingReturn = null; // {result, reason} from the callback's redirect (?garmin=...), consumed once signed in
 let returnWait = null;
 
@@ -31,14 +32,27 @@ function invoke(name, body) {
 function resetIfUserChanged() {
   const current = userId();
   if (current !== garmin.userId) {
+    const previous = garmin.userId;
+    if (previous) {
+      try { localStorage.removeItem(`${MEMORY_KEY}.${previous}`); } catch {}
+      claimedThisSession.delete(previous);
+      pendingReturn = null;
+      activePopup = null;
+      appAttempt = null;
+      lastNativeReturn = null;
+      ignoreOrphanNativeReturn = true;
+      clearTimeout(resumeTimer);
+    }
+    accountEpoch++;
     generation++;
     clearTimeout(waitTimer);
+    syncRun = null;
     set({status: GARMIN_STATUS.DISCONNECTED, notice: null, userId: current, permission: null, reauthRequired: false,
       stored: 0, waiting: 0, syncing: false});
   }
 }
 export function garminState() { resetIfUserChanged(); return garmin; }
-// Android APK keeps its previous popup flow; the PWA / PC browser authorizes in the same window.
+// Android APK uses a private native auth tab; PWA / PC keeps its same-window flow.
 function nativeApp() { try { return Boolean(window.Capacitor?.isNativePlatform?.()); } catch { return false; } }
 export function onGarminChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
@@ -84,8 +98,18 @@ export async function connectGarmin() {
   if (garmin.status === GARMIN_STATUS.CONNECTING || garmin.status === GARMIN_STATUS.DISCONNECTING) return;
   const request = ++generation, owner = garmin.userId;
   const native = nativeApp();
+  const authTab = native ? window.Capacitor?.Plugins?.GarminAuthTab : null;
   set({status: GARMIN_STATUS.CONNECTING, notice: null});
   try {
+    if (native) {
+      if (!authTab?.checkSupport || !authTab?.open || !authTab?.addListener) throw new Error('UNSUPPORTED_BROWSER');
+      registerAppHooks();
+      if (!authTabListenerReady) throw new Error('NATIVE_BRIDGE_UNAVAILABLE');
+      await authTabListenerReady;
+      const support = await authTab.checkSupport();
+      if (!support?.authTabSupported || !support?.ephemeralSupported) throw new Error('UNSUPPORTED_BROWSER');
+      if (request !== generation || owner !== userId()) return;
+    }
     const {data, error} = await invoke('garmin-oauth-start', native ? {appReturn: 'android-deep-link-v1'} : {});
     if (error || typeof data?.authorizationUrl !== 'string') throw new Error('OAuth start unavailable');
     const destination = new URL(data.authorizationUrl);
@@ -94,18 +118,24 @@ export async function connectGarmin() {
     }
     if (request !== generation || owner !== userId()) return;
     if (!native) { window.location.assign(destination.href); return; } // PWA / PC: returns via the callback's redirect
-    // Android APK: the WebView hands the Garmin page to the system browser (external host); the server callback then
-    // opens com.powderline.hokkaido://garmin?garmin=... (appUrlOpen). Coming back without it = resume check below.
-    appAttempt = {request, left: false};
-    window.location.assign(destination.href);
+    // Android APK: the HTTPS server callback still returns through the registered app scheme.
+    appAttempt = {request, owner, left: false, privateTab: true};
+    lastNativeReturn = null;
+    ignoreOrphanNativeReturn = false;
+    await authTab.open({url: destination.href});
     // The server's OAuth attempt expires after 10 minutes: no attempt waits longer than that.
     waitTimer = setTimeout(() => {
       if (request !== generation || garmin.status !== GARMIN_STATUS.CONNECTING) return;
       appAttempt = null;
       set({status: GARMIN_STATUS.FAILED, notice: 'Garmin 연결 시간이 초과되었습니다. 다시 시도해 주세요.'});
     }, 11 * 60 * 1000);
-  } catch {
+  } catch (error) {
     appAttempt = null;
+    if (error?.code === 'UNSUPPORTED_BROWSER' || error?.message === 'UNSUPPORTED_BROWSER') {
+      if (request === generation && owner === userId()) set({status: GARMIN_STATUS.FAILED,
+        notice: '비공개 Garmin 인증 탭을 지원하는 브라우저가 없습니다. Chrome을 설치하거나 최신 버전으로 업데이트한 뒤 다시 시도해 주세요.'});
+      return;
+    }
     if (request === generation && owner === userId()) set({status: GARMIN_STATUS.FAILED, notice: 'Garmin Connect 연결을 시작하지 못했습니다.'});
   }
 }
@@ -137,8 +167,9 @@ export async function syncGarminNow() {
     return {ok: false};
   }
   const owner = garmin.userId;
+  const epoch = accountEpoch;
   const result = await syncGarminActivities();
-  if (owner !== userId()) return {ok: false};
+  if (owner !== userId() || epoch !== accountEpoch) return {ok: false};
   if (result?.error) return {ok: false}; // notice already set: 'Garmin 활동 목록을 확인하지 못했습니다.'
   if (!result?.counts || !resultNotice(result.counts)) set({notice: '새로 가져올 Garmin 기록이 없습니다.'});
   return {ok: true};
@@ -172,14 +203,17 @@ function readGarminReturn() {
 async function settleGarminReturn() {
   const returned = pendingReturn;
   if (!returned || !userId()) return false;
+  const owner = userId();
   pendingReturn = null;
   resetIfUserChanged();
+  const epoch = accountEpoch;
   if (garmin.status === GARMIN_STATUS.CONNECTING) { // the APK attempt ends here (the status check skips CONNECTING)
     generation++;
     clearTimeout(waitTimer);
     set({status: GARMIN_STATUS.DISCONNECTED, notice: null});
   }
   await refreshGarminConnection();
+  if (owner !== userId() || epoch !== accountEpoch) return false;
   if (garmin.status === GARMIN_STATUS.CONNECTED) return true;
   if (garmin.status === GARMIN_STATUS.FAILED && returned.result !== 'failed') return true; // status check failed: its notice stays
   if (returned.result === 'failed') {
@@ -209,6 +243,8 @@ export function consumeGarminReturn() {
 // appAttempt: the APK attempt waiting for the browser ({request, left}); left = the app went to the background.
 let appAttempt = null;
 let resumeTimer = null;
+let lastNativeReturn = null;
+let ignoreOrphanNativeReturn = false;
 const APP_RETURN = /^com\.powderline\.hokkaido:\/\/garmin\/?(?:\?([^#]*))?(?:#.*)?$/i;
 function endAppAttempt(returned) {
   appAttempt = null;
@@ -220,10 +256,15 @@ function endAppAttempt(returned) {
 function handleAppUrl(href) {
   const match = typeof href === 'string' ? APP_RETURN.exec(href) : null;
   const returned = match ? parseGarminReturn(new URLSearchParams(match[1] || '')) : null;
-  if (returned) endAppAttempt(returned);
+  if (!returned || href === lastNativeReturn) return;
+  if (ignoreOrphanNativeReturn && !appAttempt) return;
+  if (appAttempt && appAttempt.owner !== userId()) return;
+  lastNativeReturn = href; // Activity callback and Android deep-link intent may deliver the same URL.
+  endAppAttempt(returned);
 }
 function handleAppState(isActive) {
   if (!appAttempt || garmin.status !== GARMIN_STATUS.CONNECTING) return;
+  if (appAttempt.privateTab) return; // Auth Tab supplies its own success/cancel callback; avoid racing it on resume.
   if (!isActive) { appAttempt.left = true; clearTimeout(resumeTimer); return; }
   if (!appAttempt.left) return;
   // Back in the foreground: give the deep link (delivered around the same moment) a short head start, then check once.
@@ -232,6 +273,7 @@ function handleAppState(isActive) {
   resumeTimer = setTimeout(() => { if (appAttempt === attempt) endAppAttempt({result: 'unconfirmed', reason: ''}); }, 1500);
 }
 let appHooks = false;
+let authTabListenerReady = null;
 function registerAppHooks() {
   if (appHooks || !nativeApp()) return;
   const app = window.Capacitor?.Plugins?.App;
@@ -240,14 +282,29 @@ function registerAppHooks() {
   try {
     app.addListener('appUrlOpen', event => handleAppUrl(event?.url));
     app.addListener('appStateChange', state => handleAppState(state?.isActive === true));
+    const authTab = window.Capacitor?.Plugins?.GarminAuthTab;
+    authTabListenerReady = authTab?.addListener?.('authResult', event => {
+      if (event?.url) handleAppUrl(event.url);
+      else if (event?.cancelled && appAttempt && appAttempt.owner === userId()) {
+        endAppAttempt({result: 'unconfirmed', reason: ''});
+      }
+    }) || Promise.resolve(null);
     // App started by the deep link (killed while the browser was open): the launch URL carries the result.
     Promise.resolve(app.getLaunchUrl?.()).then(launch => handleAppUrl(launch?.url), () => {});
-  } catch (error) { console.warn('Garmin app return listeners unavailable:', error?.name || 'unknown'); }
+  } catch (error) {
+    appHooks = false;
+    console.warn('Garmin app return listeners unavailable:', error?.name || 'unknown');
+  }
 }
 
 if (typeof window !== 'undefined') {
   pendingReturn = readGarminReturn();
   registerAppHooks();
+  window.addEventListener('powderline:accountchange', () => {
+    const previous = garmin.userId;
+    resetIfUserChanged();
+    if (garmin.userId && garmin.userId !== previous) void refreshGarminConnection();
+  });
   // Back from the Garmin page via the browser history (bfcache): the attempt was abandoned.
   window.addEventListener('pageshow', event => {
     if (event.persisted && garmin.status === GARMIN_STATUS.CONNECTING && !activePopup) {
@@ -280,20 +337,21 @@ export function setGarminImporter(fns) {
 const claimedThisSession = new Set();
 async function claimOwnGarminRecords() {
   const owner = garmin.userId;
+  const epoch = accountEpoch;
   if (!owner || claimedThisSession.has(owner) || closedAccounts.has(owner) || typeof importer?.unowned !== 'function' || typeof importer?.claim !== 'function') return;
   claimedThisSession.add(owner);
   try {
     const unowned = await importer.unowned();
-    if (!Array.isArray(unowned) || !unowned.length || owner !== userId()) return;
+    if (!Array.isArray(unowned) || !unowned.length || owner !== userId() || epoch !== accountEpoch) return;
     const owned = new Set();
     const keys = [...new Set(unowned.map(item => item.activityKey))];
     for (let i = 0; i < keys.length; i += 500) {
       const data = await garminCall({action: 'owned', keys: keys.slice(i, i + 500)});
-      if (owner !== userId()) return;
+      if (owner !== userId() || epoch !== accountEpoch) return;
       for (const key of Array.isArray(data?.keys) ? data.keys : []) owned.add(key);
     }
     const ids = unowned.filter(item => owned.has(item.activityKey)).map(item => item.id);
-    if (ids.length && owner === userId()) await importer.claim(ids, owner);
+    if (ids.length && owner === userId() && epoch === accountEpoch) await importer.claim(ids, owner);
   } catch (error) { console.warn('Garmin record owner check skipped:', error?.name || 'unknown'); }
 }
 
@@ -334,7 +392,7 @@ function readMemory(owner) {
   } catch { return {}; }
 }
 function writeMemory(owner, memory) {
-  if (!owner || closedAccounts.has(owner)) return; // a deleted account's history is never written again
+  if (!owner || closedAccounts.has(owner) || owner !== userId()) return;
   try { localStorage.setItem(`${MEMORY_KEY}.${owner}`, JSON.stringify(memory)); } catch { /* storage full or blocked */ }
 }
 function dueOnThisDevice(entry) {
@@ -376,18 +434,20 @@ export function syncGarminActivities() {
     return Promise.resolve({imported: 0, skipped: true});
   }
   const owner = garmin.userId;
-  syncRun = (async () => {
+  const epoch = accountEpoch;
+  const run = (async () => {
     const counts = {imported: 0, updated: 0, duplicate: 0, unreadable: 0, failed: 0};
     set({syncing: true});
     try {
       const data = await garminCall({action: 'list'});
+      if (owner !== userId() || epoch !== accountEpoch) return {imported: 0, skipped: true};
       const memory = readMemory(owner);
       const all = Array.isArray(data?.items) ? data.items : [];
       // Summary only so far (file pending or never sent): a basic record with the Garmin statistics received; a summary
       // that arrived after the file (imported / duplicate / skipped rows) completes the existing record.
       for (const item of all.filter(entry => ['awaiting_file', 'pending_download', 'downloading', 'failed',
         'imported', 'duplicate', 'skipped'].includes(entry?.status))) {
-        if (owner !== userId()) break;
+        if (owner !== userId() || epoch !== accountEpoch) break;
         try {
           const outcome = await importer.summary(item, owner);
           if (outcome === 'imported' || outcome === 'updated') counts[outcome]++;
@@ -397,9 +457,10 @@ export function syncGarminActivities() {
         .filter(item => item?.status === 'stored' || (item?.status === 'import_failed' && item.retryDue === true))
         .filter(item => dueOnThisDevice(memory[item.id]));
       for (const item of items) {
-        if (owner !== userId()) break;
+        if (owner !== userId() || epoch !== accountEpoch) break;
         try {
           const {result, reason = null} = await importOne(item, owner);
+          if (owner !== userId() || epoch !== accountEpoch) break;
           if (result === 'imported' || result === 'updated' || result === 'duplicate') {
             await garminCall({action: 'complete', id: item.id, result: result === 'duplicate' ? 'duplicate' : 'imported'});
             delete memory[item.id];
@@ -415,19 +476,20 @@ export function syncGarminActivities() {
           console.warn('Garmin import deferred:', error?.code || error?.name || 'unknown');
         }
       }
-      writeMemory(owner, memory);
-      if (owner === userId()) {
+      if (epoch === accountEpoch) writeMemory(owner, memory);
+      if (owner === userId() && epoch === accountEpoch) {
         set({syncing: false, stored: Math.max(0, garmin.stored - counts.imported - counts.updated - counts.duplicate),
           notice: resultNotice(counts) || connectionNotice(garmin.permission, garmin.reauthRequired)});
       }
     } catch {
-      if (owner === userId()) set({syncing: false, notice: 'Garmin 활동 목록을 확인하지 못했습니다.'});
+      if (owner === userId() && epoch === accountEpoch) set({syncing: false, notice: 'Garmin 활동 목록을 확인하지 못했습니다.'});
       counts.error = true;
     } finally {
-      if (garmin.syncing) set({syncing: false});
-      syncRun = null;
+      if (owner === userId() && epoch === accountEpoch && garmin.syncing) set({syncing: false});
+      if (syncRun === run) syncRun = null;
     }
     return {imported: counts.imported, counts, error: Boolean(counts.error)};
   })();
+  syncRun = run;
   return syncRun;
 }

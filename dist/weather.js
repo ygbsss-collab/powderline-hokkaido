@@ -605,6 +605,7 @@
     const today = localToday();
     if (!today) return [];
     const snowSum = series('daily', detailPoint, 'snowfall_sum');
+    const rainSum = series('daily', detailPoint, 'rain_sum');
     const dailyIndex = new Map((data?.daily?.time || []).map((d, i) => [d, i]));
     const last = [...(data?.daily?.time || []), ...(data?.hourly?.time || []).map(t => t.slice(0, 10))]
       .reduce((end, date) => date >= today && date > end ? date : end, '');
@@ -612,14 +613,16 @@
     const count = Math.round((Date.parse(`${last}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / (24 * HOUR_MS)) + 1;
     return Array.from({length: count}, (_, k) => {
       const date = addDays(today, k), i = dailyIndex.get(date);
-      return {date, snow: (i == null ? null : num(snowSum[i])) ?? dayHours(date).snow};
+      const hours = dayHours(date);
+      return {date, snow: (i == null ? null : num(snowSum[i])) ?? hours.snow,
+        rain: (i == null ? null : num(rainSum[i])) ?? hours.rain};
     });
   }
   // Bar value text: traces keep their decimal; missing is "--".
-  function weekSnowText(v) {
+  function weekSnowText(v, unit = 'cm') {
     if (num(v) == null) return '--';
-    if (v < 0.05) return '<0.1cm';
-    return `${v.toFixed(1).replace(/\.0$/, '')}cm`;
+    if (v < 0.05) return `<0.1${unit}`;
+    return `${v.toFixed(1).replace(/\.0$/, '')}${unit}`;
   }
   function powderBadgeHtml(days) {
     const dates = (days || []).filter(d => num(d.snow) >= 20).map(d => `${d.date.slice(5, 7)}/${d.date.slice(8, 10)}`);
@@ -631,16 +634,22 @@
     const known = days.filter(d => num(d.snow) != null);
     const total = known.length === days.length ? known.reduce((a, d) => a + d.snow, 0) : null;
     const max = known.length ? Math.max(...known.map(d => d.snow)) : null;
-    const top = num(scale) != null && scale > 0 ? scale : max;
+    // Plot both depths in cm; keep rain labels in the original mm.
+    const amount = d => Math.max(0, num(d.snow) ?? 0) + Math.max(0, num(d.rain) ?? 0) / 10;
+    const top = num(scale) > 0 ? scale : Math.max(0, ...days.map(amount));
     const selected = selectable ? activeDate() : null;
     const bars = days.map(d => {
-      const v = num(d.snow);
-      const height = v > 0 && top > 0 ? Math.max(2, Math.min(70, v / top * 70)) : 0;
+      const v = num(d.snow), rain = num(d.rain);
+      const snowWeight = Math.max(0, v ?? 0), rainWeight = Math.max(0, rain ?? 0) / 10;
+      const combined = snowWeight + rainWeight;
+      const height = combined > 0 && top > 0 ? Math.max(2, Math.min(65, combined / top * 65)) : 0;
       const md = `${Number(d.date.slice(5, 7))}/${Number(d.date.slice(8, 10))}`;
       const wd = WEEKDAYS[new Date(`${d.date}T12:00:00Z`).getUTCDay()];
-      const peak = v != null && v > 0 && v === max;
-      return `<li class="wx-snow7-day${peak ? ' is-max' : ''}${v == null ? ' is-none' : ''}">${selectable ? `<button type="button" class="wx-snow7-pick" data-wx-date="${d.date}" aria-pressed="${d.date === selected}">` : '<span class="wx-snow7-pick">'}
-        <span class="wx-snow7-col">${v > 0 ? `<span class="wx-snow7-bar" style="height:${height.toFixed(1)}%"><span class="wx-snow7-val">${weekSnowText(v)}</span></span>` : v == null ? '<span class="wx-snow7-missing">--</span>' : ''}</span>
+      const peak = v > 0 && v === max;
+      const labels = `${v > 0 ? `<span class="wx-snow7-val snow">${weekSnowText(v)}</span>` : ''}${rain > 0 ? `<span class="wx-snow7-val rain">${weekSnowText(rain, 'mm')}</span>` : ''}`;
+      const bar = combined > 0 ? `<span class="wx-snow7-bar" style="height:${height.toFixed(1)}%"><span class="wx-snow7-values">${labels}</span>${rainWeight > 0 ? `<span class="wx-snow7-rain" style="flex:${rainWeight}"></span>` : ''}${snowWeight > 0 ? `<span class="wx-snow7-snow" style="flex:${snowWeight}"></span>` : ''}</span>` : '';
+      return `<li class="wx-snow7-day${peak ? ' is-max' : ''}${v == null && rain == null ? ' is-none' : ''}">${selectable ? `<button type="button" class="wx-snow7-pick" data-wx-date="${d.date}" aria-pressed="${d.date === selected}">` : '<span class="wx-snow7-pick">'}
+        <span class="wx-snow7-col">${bar || (v == null && rain == null ? '<span class="wx-snow7-missing">--</span>' : '')}</span>
         <span class="wx-snow7-date">${md}(${wd})</span>${selectable ? '</button>' : '</span>'}</li>`;
     }).join('');
     const head = `${showTotal ? `<span class="wx-snow7-total"><b>${total == null ? '--' : `${fmt(total, 1)}cm`}</b></span>` : ''}${showPowder ? powderBadgeHtml(days) : ''}`;
@@ -1033,6 +1042,7 @@
   // Past cards come first: open the carousel with the selected (default today) card at its left edge.
   function scrollDaysToSelected() {
     const strip = document.querySelector('#weatherDetailBody .wx-days, #weatherDetailBody .wx-snow7-scroll');
+    if (dailyView === 'chart' && !selectedDate && strip) { strip.scrollLeft = 0; return; }
     const selected = strip?.querySelector('.wx-day[aria-pressed="true"], .wx-snow7-pick[aria-pressed="true"]');
     if (strip && selected) strip.scrollLeft = Math.max(0, strip.scrollLeft + selected.getBoundingClientRect().left - strip.getBoundingClientRect().left - 16);
   }

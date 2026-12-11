@@ -260,11 +260,12 @@
   const weatherHtml = (r, scale) => `<article class="fav-wx${current('weather', r.id)}"><div class="fav-wx-head"><span><span class="fav-name">${esc(hooks.region(r.id).label)}</span><span class="fav-wx-alt">${altText(r)}</span>${root.PowderlineWeather?.powderBadgeHtml?.(r.week) || ''}</span>
     <button type="button" class="fav-detail" data-fav-detail="${esc(r.id)}">날씨 상세보기</button></div>
     ${view === 'snow7'
-      ? (r.week?.length && root.PowderlineWeather?.snowWeekHtml ? root.PowderlineWeather.snowWeekHtml(r.week, {scale}) : '<p class="fav-wx-empty">데이터 없음</p>')
+      ? (r.week?.length && root.PowderlineWeather?.snowWeekHtml ? root.PowderlineWeather.snowWeekHtml(r.week, {scale, showTotal: false}) : '<p class="fav-wx-empty">데이터 없음</p>')
       : (r.cards?.length ? `<div class="wx-days">${r.cards.join('')}</div>` : '<p class="fav-wx-empty">데이터 없음</p>')}</article>`;
   const weekScale = rows => {
-    const values = rows.flatMap(r => (r.week || []).map(d => d.snow)).filter(v => typeof v === 'number' && Number.isFinite(v));
-    return values.length ? Math.max(...values) : null;
+    const days = rows.flatMap(r => r.week || []);
+    return Math.max(0, ...days.map(d => Math.max(0, fin(d.snow) ? d.snow : 0)
+      + Math.max(0, fin(d.rain) ? d.rain / 10 : 0)));
   };
   // Every region's day strip scrolls together (same dates in the same columns).
   function syncStrips(panel) {
