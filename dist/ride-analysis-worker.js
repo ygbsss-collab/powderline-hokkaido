@@ -2,12 +2,17 @@
   // dist/ride-activity-store.mjs
   var RIDE_ACTIVITY_SCHEMA_VERSION = 1;
   var DATABASE_NAME = "powderline.rideActivity";
-  var DATABASE_VERSION = 2;
+  var DATABASE_VERSION = 3;
   var STORE_NAME = "activities";
   var EDIT_STORE = "activityEdits";
   var RIDE_EDIT_LIMITS = Object.freeze({ title: 80, memo: 2e3, photoBytes: 500 * 1024, photoLongSide: 1920 });
-  var FORMATS = /* @__PURE__ */ new Set(["RIDE_ON", "FIT", "TCX", "GPX"]);
+  var FORMATS = /* @__PURE__ */ new Set(["RIDE_ON", "FIT", "TCX", "GPX", "GARMIN"]);
   var SEGMENT_TYPES = /* @__PURE__ */ new Set(["LIFT", "RUN", "STOP", "ASCENT", "UNKNOWN"]);
+  var WINTER_ACTIVITY = /SKI|SNOW|WINTER/i;
+  function rideSportKind(activity2) {
+    const type = activity2?.source?.activityType;
+    return typeof type === "string" && type.trim() && !WINTER_ACTIVITY.test(type) ? "general" : "winter";
+  }
   function requiredText(value, field) {
     if (typeof value !== "string" || !value.trim()) throw new TypeError(`${field} is required`);
     return value.trim();
@@ -31,6 +36,48 @@
     if (value == null) return null;
     if (!Number.isInteger(value) || value < 0) throw new TypeError(`${field} is invalid`);
     return value;
+  }
+  var GARMIN_STAT_FIELDS = [
+    "durationS",
+    "movingDurationS",
+    "distanceM",
+    "calories",
+    "avgHeartRateBpm",
+    "maxHeartRateBpm",
+    "avgSpeedMps",
+    "maxSpeedMps",
+    "ascentM",
+    "descentM"
+  ];
+  function garminStatValues(input) {
+    const out = {};
+    for (const field of GARMIN_STAT_FIELDS) {
+      const value = Number(input?.[field]);
+      if (input?.[field] != null && input[field] !== "" && Number.isFinite(value) && value >= 0 && value < 1e9) out[field] = value;
+    }
+    return out;
+  }
+  function normalizeGarminStats(input) {
+    if (!input || typeof input !== "object") return null;
+    const stats = garminStatValues(input);
+    const laps = Array.isArray(input.laps) ? input.laps.slice(0, 500).map((lap) => ({
+      startTime: (() => {
+        try {
+          return isoOrNull(lap?.startTime, "lap.startTime");
+        } catch {
+          return null;
+        }
+      })(),
+      ...garminStatValues(lap)
+    })).filter((lap) => Object.keys(lap).length > 1 || lap.startTime) : [];
+    const sources = Array.isArray(input.sources) ? input.sources.filter((source) => ["summary", "fit"].includes(source)) : [];
+    if (!Object.keys(stats).length && !laps.length) return null;
+    return {
+      ...stats,
+      ...laps.length ? { laps } : {},
+      sources: [...new Set(sources)],
+      ...optionalText(input.deviceName) ? { deviceName: optionalText(input.deviceName).slice(0, 80) } : {}
+    };
   }
   function normalizePoint(point, index) {
     if (!point || typeof point !== "object") throw new TypeError("point is invalid");
@@ -70,7 +117,8 @@
     const format = requiredText(input.source?.format, "source.format").toUpperCase();
     if (!FORMATS.has(format)) throw new TypeError("Unsupported source format");
     const tracks = (input.tracks ?? []).map(normalizeTrack);
-    if (!tracks.length || !tracks.some((track) => track.points.length)) throw new TypeError("At least one point is required");
+    const garmin = optionalText(input.source?.provider) === "garmin";
+    if (!garmin && (!tracks.length || !tracks.some((track) => track.points.length))) throw new TypeError("At least one point is required");
     const fingerprint = requiredText(input.source?.fingerprint, "source.fingerprint");
     const segments = (input.segments ?? []).map((segment) => {
       if (!SEGMENT_TYPES.has(segment?.type)) throw new TypeError("Unsupported segment type");
@@ -92,7 +140,17 @@
       id: requiredText(input.id, "id"),
       ownerId: optionalText(input.ownerId),
       name: requiredText(input.name, "name"),
-      source: { format, fingerprint, fileName: optionalText(input.source.fileName) },
+      source: {
+        format,
+        fingerprint,
+        fileName: optionalText(input.source.fileName),
+        // Garmin automatic import keeps the original activity type and name (absent for other sources)
+        ...optionalText(input.source.provider) ? { provider: optionalText(input.source.provider) } : {},
+        ...optionalText(input.source.activityType) ? { activityType: optionalText(input.source.activityType) } : {},
+        ...optionalText(input.source.activityName) ? { activityName: optionalText(input.source.activityName) } : {},
+        ...optionalText(input.source.activityKey) ? { activityKey: optionalText(input.source.activityKey) } : {},
+        ...optionalText(input.source.fileFingerprint) ? { fileFingerprint: optionalText(input.source.fileFingerprint) } : {}
+      },
       importedAt: isoOrNull(input.importedAt, "importedAt") ?? (/* @__PURE__ */ new Date()).toISOString(),
       startedAt: isoOrNull(input.startedAt, "startedAt"),
       endedAt: isoOrNull(input.endedAt, "endedAt"),
@@ -101,8 +159,9 @@
       linkedRouteId: optionalText(input.linkedRouteId),
       tracks,
       segments,
-      analysisState: pointCount < 2 ? "INSUFFICIENT_POINTS" : timedCount !== pointCount ? "MISSING_TIME" : "READY",
-      summary: input.summary ?? null
+      analysisState: pointCount === 0 && garmin ? "NO_GPS" : pointCount < 2 ? "INSUFFICIENT_POINTS" : timedCount !== pointCount ? "MISSING_TIME" : "READY",
+      summary: input.summary ?? null,
+      ...normalizeGarminStats(input.garminStats) ? { garminStats: normalizeGarminStats(input.garminStats) } : {}
     };
   }
   function openRideActivityDatabase(indexedDb = globalThis.indexedDB) {
@@ -111,11 +170,12 @@
       const request = indexedDb.open(DATABASE_NAME, DATABASE_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          const store = db.createObjectStore(STORE_NAME, { keyPath: "id" });
-          store.createIndex("sourceFingerprint", "source.fingerprint", { unique: true });
-          store.createIndex("startedAt", "startedAt");
-        }
+        const store = db.objectStoreNames.contains(STORE_NAME) ? request.transaction.objectStore(STORE_NAME) : db.createObjectStore(STORE_NAME, { keyPath: "id" });
+        if (!store.indexNames.contains("startedAt")) store.createIndex("startedAt", "startedAt");
+        if (store.indexNames.contains("sourceFingerprint") && store.index("sourceFingerprint").unique) store.deleteIndex("sourceFingerprint");
+        if (!store.indexNames.contains("sourceFingerprint")) store.createIndex("sourceFingerprint", "source.fingerprint", { unique: false });
+        if (!store.indexNames.contains("ownerFingerprint")) store.createIndex("ownerFingerprint", ["ownerId", "source.fingerprint"], { unique: true });
+        if (!store.indexNames.contains("ownerId")) store.createIndex("ownerId", "ownerId");
         if (!db.objectStoreNames.contains(EDIT_STORE)) db.createObjectStore(EDIT_STORE, { keyPath: "activityId" });
       };
       request.onsuccess = () => {
@@ -974,7 +1034,7 @@
     const context = trackAnalysis(track, liftLines, totals);
     return { context, gapLifts: inferGapLifts(track.points, context.edges, context.badElevation, liftLines) };
   }
-  function groupTrack({ context, gapLifts }) {
+  function groupTrack({ context, gapLifts }, classify = true) {
     const { edges, features } = context;
     const edgeFeature = (index) => features[index]?.label ? features[index] : features[index + 1];
     let groups = [];
@@ -999,7 +1059,7 @@
       if (last && !edge.invalid && !last.invalid && last.raw === raw && last.liftId === liftId) last.end = index + 1;
       else groups.push({ raw, liftId, start: index, end: index + 1, invalid: edge.invalid, interruption: edge.interruption, boundaryKind: edge.boundaryKind });
     }
-    for (const type of ["LIFT", "LIFT_GPS", "ASCENT", "RUN"]) groups = mergePass(groups, type, context);
+    if (classify) for (const type of ["LIFT", "LIFT_GPS", "ASCENT", "RUN"]) groups = mergePass(groups, type, context);
     return { groups: settleFiller(groups, context), context };
   }
   function analyzeRideActivity(activity2, {
@@ -1008,6 +1068,12 @@
     liftReference = null,
     onStage = null
   } = {}) {
+    const general = rideSportKind(activity2) === "general";
+    if (general) {
+      liftGeojson = null;
+      liftReferenceStatus = "not_applicable";
+      liftReference = null;
+    }
     const liftLines = prepareLiftLines(liftGeojson);
     const totals = emptyTotals();
     const segments = [];
@@ -1018,7 +1084,7 @@
     onStage?.(liftLines.length ? "lift-match" : "gps");
     const prepared = activity2.tracks.map((track) => prepareTrack(track, liftLines, totals));
     if (liftLines.length) onStage?.("gps");
-    const grouped = prepared.map(groupTrack);
+    const grouped = prepared.map((item) => groupTrack(item, !general));
     onStage?.("stats");
     for (const [trackIndex] of activity2.tracks.entries()) {
       const { groups, context } = grouped[trackIndex];
@@ -1049,7 +1115,7 @@
           maxSpeedMps: stats?.maxSpeedMps ?? null,
           descentM: stats?.descentM ?? null
         });
-        segments.push({
+        if (!general) segments.push({
           type: group.final,
           trackIndex,
           startPoint: group.start,
@@ -1072,8 +1138,11 @@
     const runDescentM = runGroups.some((group) => group.descentM != null) ? sum(runGroups, "descentM") : null;
     const totalMaxSpeedMps = totals.maxSensorSpeedMps === null ? totalPeakMps : totalPeakMps === null ? totals.maxSensorSpeedMps : Math.max(totals.maxSensorSpeedMps, totalPeakMps);
     const timed = (value) => hasTimedEdges ? value : null;
+    const elapsedMs = totals.completeTime && hasTimedEdges ? totals.totalElapsedMs : null;
+    const movingMs = elapsedMs === null ? null : Math.max(0, elapsedMs - sum(of("STOP")) - sum(classified.filter((group) => group.interruption)));
     const summary = {
       analysisVersion: RIDE_ANALYSIS_VERSION,
+      sportKind: general ? "general" : "winter",
       liftReferenceStatus,
       liftReference,
       // which map regions / data sources the lifts came from
@@ -1111,12 +1180,14 @@
       unknownDurationMs: timed(sum(of("UNKNOWN").filter((group) => !group.interruption))),
       pauseDurationMs: timed(sum(classified.filter((group) => group.interruption === "PAUSE"))),
       gpsGapDurationMs: timed(sum(classified.filter((group) => group.interruption === "GPS_GAP"))),
-      runStats
+      runStats,
       // per RUN segment, in segment order (the run list reads these instead of computing them on screen)
+      movingMs,
+      averageSpeedMps: movingMs > 0 && totals.hasDistance ? totals.totalDistanceM / (movingMs / 1e3) : null
     };
     return { segments, summary };
   }
-  var matchedLiftRegions = (activity2, catalog) => matchRegions(activity2.tracks.flatMap((track) => track.points), catalog).slice(0, 3).map((region) => ({ id: region.id, label: region.label, skiDataVersion: region.skiDataVersion || "" }));
+  var matchedLiftRegions = (activity2, catalog) => rideSportKind(activity2) === "general" ? [] : matchRegions(activity2.tracks.flatMap((track) => track.points), catalog).slice(0, 3).map((region) => ({ id: region.id, label: region.label, skiDataVersion: region.skiDataVersion || "" }));
 
   // src/ride-analysis-worker.mjs
   var activity = null;

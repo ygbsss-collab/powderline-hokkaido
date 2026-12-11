@@ -7018,55 +7018,55 @@ body[data-pc-web="true"] .pc-withdraw-link:hover { background: rgba(255, 180, 17
 
 /* ==========================================================================
    Android app home: no COURSE SELECT title, content pulled up, fits the screen without scrolling.
-   Scoped by body[data-native-android] (set only on Capacitor Android) - PC/mobile web are untouched.
+   Scoped by body[data-home-layout="app"] (Capacitor Android + mobile web, set in index.html) - PC web is untouched.
    The bottom nav stays where it is: the screen already ends above it (bottom: 56px + safe area).
    ========================================================================== */
 @media (max-width: 768px) {
-  body[data-native-android="1"] .mobile-home-screen { overflow: hidden; }
-  body[data-native-android="1"] .home-title-row { display: none; }
-  body[data-native-android="1"] .home-header { padding-top: calc(8px + env(safe-area-inset-top)); }
-  body[data-native-android="1"] .home-main {
+  body[data-home-layout="app"] .mobile-home-screen { overflow: hidden; }
+  body[data-home-layout="app"] .home-title-row { display: none; }
+  body[data-home-layout="app"] .home-header { padding-top: calc(8px + env(safe-area-inset-top)); }
+  body[data-home-layout="app"] .home-main {
     min-height: 0; padding: 8px 20px 14px; gap: 12px; overflow: hidden; /* 14px: air between RIDE ON/credit and the bottom nav */
   }
-  body[data-native-android="1"] .home-filter-grid { margin-top: 0; gap: 8px; flex: 0 0 auto; }
-  body[data-native-android="1"] .home-field-label { margin-bottom: 4px; font-size: 12.5px; } /* was 10px (+25%) */
+  body[data-home-layout="app"] .home-filter-grid { margin-top: 0; gap: 8px; flex: 0 0 auto; }
+  body[data-home-layout="app"] .home-field-label { margin-bottom: 4px; font-size: 12.5px; } /* was 10px (+25%) */
   /* Big card absorbs ALL spare height (the old fixed 38dvh + margin-top:auto on RIDE ON left that spare height as an empty
      band between them). Extra height goes to the image; the mode panel keeps its own height. Shrinks first on short screens. */
-  body[data-native-android="1"] .home-map-card {
+  body[data-home-layout="app"] .home-map-card {
     flex: 1 1 0; height: auto; max-height: none; min-height: 200px; margin-top: 0;
   }
   /* Image fills the whole card (cover, no distortion); the opaque mode panel sits over its lower part, so no empty strip. */
-  body[data-native-android="1"] .home-map-image { height: 100%; }
-  body[data-native-android="1"] .home-map-bottom { margin-top: auto; }
-  body[data-native-android="1"] .home-offline-regions-panel { flex: 0 1 auto; min-height: 0; max-height: 30dvh; display: flex; flex-direction: column; }
-  body[data-native-android="1"] .home-offline-regions-panel[hidden] { display: none !important; }
-  body[data-native-android="1"] .home-offline-region-list { flex: 1 1 auto; min-height: 0; max-height: none; }
-  body[data-native-android="1"] .home-cta { flex: 0 0 auto; margin-top: 8px; padding: 0; } /* 12px gap + 8px = 20px between card and RIDE ON */
-  body[data-native-android="1"] .home-credit { flex: 0 0 auto; padding-bottom: 0; }
+  body[data-home-layout="app"] .home-map-image { height: 100%; }
+  body[data-home-layout="app"] .home-map-bottom { margin-top: auto; }
+  body[data-home-layout="app"] .home-offline-regions-panel { flex: 0 1 auto; min-height: 0; max-height: 30dvh; display: flex; flex-direction: column; }
+  body[data-home-layout="app"] .home-offline-regions-panel[hidden] { display: none !important; }
+  body[data-home-layout="app"] .home-offline-region-list { flex: 1 1 auto; min-height: 0; max-height: none; }
+  body[data-home-layout="app"] .home-cta { flex: 0 0 auto; margin-top: 8px; padding: 0; } /* 12px gap + 8px = 20px between card and RIDE ON */
+  body[data-home-layout="app"] .home-credit { flex: 0 0 auto; padding-bottom: 0; }
 }
 /* Smaller phones: tighter controls so nothing is cut off (content kept, only spacing/size shrink). */
 @media (max-width: 768px) and (max-height: 760px) {
-  body[data-native-android="1"] .home-select { padding: 9px 38px 9px 12px; font-size: 13px; }
-  body[data-native-android="1"] .home-ride-on-btn { padding: 10px 20px; border-radius: 14px; }
-  body[data-native-android="1"] .home-ride-on-btn span { font-size: 20px; }
-  body[data-native-android="1"] .home-map-top { padding: 8px 10px; }
-  body[data-native-android="1"] .home-map-bottom { padding: 6px 0 8px; }
-  body[data-native-android="1"] .home-map-mode-selector { gap: 5px; padding: 8px; }
-  body[data-native-android="1"] .home-map-mode-option { min-height: 44px; padding: 6px 8px; }
-  body[data-native-android="1"] .home-map-card { min-height: 176px; }
+  body[data-home-layout="app"] .home-select { padding: 9px 38px 9px 12px; font-size: 13px; }
+  body[data-home-layout="app"] .home-ride-on-btn { padding: 10px 20px; border-radius: 14px; }
+  body[data-home-layout="app"] .home-ride-on-btn span { font-size: 20px; }
+  body[data-home-layout="app"] .home-map-top { padding: 8px 10px; }
+  body[data-home-layout="app"] .home-map-bottom { padding: 6px 0 8px; }
+  body[data-home-layout="app"] .home-map-mode-selector { gap: 5px; padding: 8px; }
+  body[data-home-layout="app"] .home-map-mode-option { min-height: 44px; padding: 6px 8px; }
+  body[data-home-layout="app"] .home-map-card { min-height: 176px; }
 }
 @media (max-width: 768px) and (max-height: 640px) {
-  body[data-native-android="1"] .home-credit { display: none; }
-  body[data-native-android="1"] .home-field-label { font-size: 11px; margin-bottom: 2px; } /* was 9px */
-  body[data-native-android="1"] .home-map-mode-heading { display: none; }
-  body[data-native-android="1"] .home-map-card { min-height: 150px; }
-  body[data-native-android="1"] .home-main { padding-bottom: 8px; gap: 8px; }
+  body[data-home-layout="app"] .home-credit { display: none; }
+  body[data-home-layout="app"] .home-field-label { font-size: 11px; margin-bottom: 2px; } /* was 9px */
+  body[data-home-layout="app"] .home-map-mode-heading { display: none; }
+  body[data-home-layout="app"] .home-map-card { min-height: 150px; }
+  body[data-home-layout="app"] .home-main { padding-bottom: 8px; gap: 8px; }
 }
 /* Very short screens: drop the decoration (image + chips) first; selects, mode buttons and RIDE ON stay whole. */
 @media (max-width: 768px) and (max-height: 560px) {
-  body[data-native-android="1"] .home-map-image,
-  body[data-native-android="1"] .home-map-top { display: none; }
-  body[data-native-android="1"] .home-map-card { min-height: 0; height: auto; flex: 0 0 auto; }
+  body[data-home-layout="app"] .home-map-image,
+  body[data-home-layout="app"] .home-map-top { display: none; }
+  body[data-home-layout="app"] .home-map-card { min-height: 0; height: auto; flex: 0 0 auto; }
 }
 /* Home fits one screen (mobile web + Android). The screen already ends above the bottom nav
    (.mobile-standalone-screen bottom: 56px + safe area), so its height is 100dvh - nav.
@@ -7088,17 +7088,17 @@ body[data-pc-web="true"] .pc-withdraw-link:hover { background: rgba(255, 180, 17
   #mobileHomeScreen .home-map-top { position: absolute; top: 0; left: 0; right: 0; }
   #mobileHomeScreen .home-map-bottom { margin-top: 0; border-radius: 0 0 15px 15px; }
   #mobileHomeScreen .home-cta { margin-top: auto; }
-  body[data-native-android="1"] #mobileHomeScreen { overflow-y: auto; }
+  body[data-home-layout="app"] #mobileHomeScreen { overflow-y: auto; }
 }
 @media (max-width: 768px) and (max-height: 760px) {
-  body[data-native-android="1"] #mobileHomeScreen .home-map-card { min-height: 175px; } /* tighter mode panel (119px) */
+  body[data-home-layout="app"] #mobileHomeScreen .home-map-card { min-height: 175px; } /* tighter mode panel (119px) */
 }
 @media (max-width: 768px) and (max-height: 640px) {
-  body[data-native-android="1"] #mobileHomeScreen .home-map-card { min-height: 153px; } /* mode panel without heading (97px) */
+  body[data-home-layout="app"] #mobileHomeScreen .home-map-card { min-height: 153px; } /* mode panel without heading (97px) */
 }
 @media (max-width: 768px) and (max-height: 560px) {
-  body[data-native-android="1"] #mobileHomeScreen .home-map-card { min-height: 0; } /* image + chips hidden: panel only */
-  body[data-native-android="1"] #mobileHomeScreen .home-map-bottom { border-radius: 15px; }
+  body[data-home-layout="app"] #mobileHomeScreen .home-map-card { min-height: 0; } /* image + chips hidden: panel only */
+  body[data-home-layout="app"] #mobileHomeScreen .home-map-bottom { border-radius: 15px; }
 }
 
 /* My-location heading: translucent red sector (dot stays blue) (Google Maps style) instead of mapbox's arrowhead.
@@ -7258,7 +7258,50 @@ body[data-pc-web="true"] .pc-withdraw-link:hover { background: rgba(255, 180, 17
   font-size: 13px; font-weight: 800; white-space: nowrap; }
 .mobile-ride-hud .ride-bottom-deck .gps-record-dot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, .25); }
 .mobile-ride-hud .ride-bottom-deck .gps-record-chip.is-paused .gps-record-dot { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, .25); }
-.mobile-ride-hud .ride-bottom-deck #gpsRecordChipTime { font-variant-numeric: tabular-nums; color: #cbd5e1; font-weight: 700; }
+/* One button = recording state + pause / resume (same 40px pill as the former chip; the round 40px icon size does not apply). */
+.mobile-ride-hud .ride-bottom-deck .gps-record-icon-controls button.gps-record-chip {
+  width: auto; min-width: 0; height: 40px; min-height: 40px; padding: 0 12px; gap: 6px; border-radius: 999px;
+  display: inline-flex; align-items: center; font-size: 13px; font-weight: 800; white-space: nowrap; cursor: pointer;
+}
+.mobile-ride-hud .ride-bottom-deck .gps-record-icon-controls button.gps-record-chip[aria-busy="true"] { opacity: .75; }
+/* 절전 모드 켜기: leaf (eco) icon + label, sky-blue icon / text / outline, on the 라이딩 종료 row just left of it, same
+   38px pill height. The pair sits at the right; 8px apart (the row's gap). */
+.mobile-ride-hud .ride-bottom-deck .ride-bottom-row #ridePowerSaveBtn {
+  display: inline-flex; align-items: center; gap: 5px; margin-left: auto; height: 38px; min-height: 38px; padding: 0 14px; border-radius: 999px;
+  font-size: 13px; font-weight: 800; white-space: nowrap; color: #38bdf8; background: rgba(13, 20, 33, .86);
+  border: 1px solid rgba(56, 189, 248, .75); pointer-events: auto; cursor: pointer;
+}
+.mobile-ride-hud .ride-bottom-deck .ride-bottom-row #ridePowerSaveBtn[hidden] { display: none !important; }
+.mobile-ride-hud .ride-bottom-deck .ride-bottom-row #ridePowerSaveBtn:not([hidden]) + #rideEndBtn { margin-left: 0; }
+.mobile-ride-hud .ride-bottom-deck .ride-power-save-icon { flex: 0 0 auto; }
+/* PWA power-save screen: pure black, centre state, 절전 해제 at the bottom; covers the map, HUD and bottom nav. */
+.ride-power-save-screen {
+  position: fixed; inset: 0; z-index: 2147483000; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: #000000; color: #f1f5f9; touch-action: none; user-select: none; -webkit-user-select: none; overscroll-behavior: contain;
+}
+.ride-power-save-screen[hidden] { display: none !important; }
+.ride-power-save-state { display: inline-flex; align-items: center; gap: 10px; font: 700 18px/1.2 'Noto Sans KR', sans-serif; letter-spacing: .02em; }
+.ride-power-save-dot { width: 12px; height: 12px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 0 4px rgba(239, 68, 68, .22); }
+.ride-power-save-screen.is-paused .ride-power-save-dot { background: #f59e0b; box-shadow: 0 0 0 4px rgba(245, 158, 11, .22); }
+#ridePowerSaveExitBtn {
+  position: absolute; left: 50%; bottom: calc(40px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  min-width: 160px; height: 48px; padding: 0 24px; border-radius: 999px; border: 1px solid rgba(56, 189, 248, .75);
+  background: transparent; color: #38bdf8; font: 800 15px 'Noto Sans KR', sans-serif; cursor: pointer; touch-action: manipulation;
+}
+#ridePowerSaveExitBtn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 3px; }
+/* Nothing under the black screen needs compositing while it is shown (the map is not redrawn meanwhile). */
+body.ride-power-save-on #map { visibility: hidden; }
+/* Account screen: automatic ride power save (PWA only), below MY RIDE. The admin menu card itself (.mr-entry .admin-entry:
+   same padding, 44px icon, 16px title / 12px description, same height); only the sky-blue outline is hidden (border kept
+   transparent so the height stays identical), it is not clickable, and a 64 x 32 px select replaces the chevron. */
+.ride-power-save-settings[hidden] { display: none !important; }
+.mr-entry.ride-power-save-settings { border-color: transparent; cursor: default; }
+.mr-entry.ride-power-save-settings:hover { background: var(--mr-c); }
+.ride-power-save-settings .mr-entry-left { flex: 1 1 auto; }
+.ride-power-save-settings .mr-entry-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ride-power-save-settings .mr-entry-text label { cursor: default; }
+.ride-power-save-settings select { flex: 0 0 64px; width: 64px; height: 32px; min-height: 0; padding: 0 4px; box-sizing: border-box; border-radius: 8px;
+  border: 1px solid #1b4b73; background: #0d2a45; color: #fff; font-size: 12px; font-weight: 700; line-height: 30px; }
 .mobile-ride-hud .ride-bottom-deck #gpsRecordToggleIconBtn .rec-icon-play { display: none; }
 .mobile-ride-hud .ride-bottom-deck #gpsRecordToggleIconBtn.is-paused .rec-icon-pause { display: none; }
 .mobile-ride-hud .ride-bottom-deck #gpsRecordToggleIconBtn.is-paused .rec-icon-play { display: block; color: #4ade80; }
@@ -7559,6 +7602,10 @@ button.pl-push-banner-main { cursor: pointer; -webkit-tap-highlight-color: trans
 .pim-row input { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid #3a444d; border-radius: 10px; background: #262a30; color: #e0e2ea; font: inherit; }
 .pim-row input:focus { outline: 2px solid #38bdf8; outline-offset: 0; }
 .pim-status { min-height: 0; color: #8a939c; font-size: 12px; }
+/* 프로필 설정: the account email, read-only */
+.pim-email { display: flex; align-items: center; gap: 6px; margin: 0; min-width: 0; color: #94a3b8; font-size: 14px; }
+.pim-email .material-symbols-outlined { flex: none; font-size: 16px; }
+#pimEmailValue { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pim-status:empty { display: none; }
 .pim-choice-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .pim-choice-btns button.active { box-shadow: inset 0 0 0 2px #38bdf8; }
@@ -7586,6 +7633,10 @@ button.pl-push-banner-main { cursor: pointer; -webkit-tap-highlight-color: trans
 /* map preview: a thin terrain-like strip with the real party marker (26 px, colour ring, nickname below) */
 .pim-map-strip { display: flex; align-items: flex-start; justify-content: center; height: 58px; padding-top: 8px; box-sizing: border-box; border-radius: 10px; background: linear-gradient(135deg, #5b6b59 0%, #7d8a72 35%, #e8ecef 62%, #b9c4cc 100%); }
 .pim-map-strip .party-gps-marker { --pgm-size: 26px; cursor: default; }
+/* 원본 프로필 사진: square box, the picture whole (no circle crop, no distortion: object-fit contain) */
+.pim-original { display: flex; align-items: center; justify-content: center; height: 200px; padding: 8px; box-sizing: border-box; border-radius: 10px; background: #15191e; }
+.pim-original img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: 0; }
+.pim-original img[hidden] { display: none; }
 .pim-error { margin: 0; color: #ffb4ab; font-size: 13px; }
 .pim-error[hidden] { display: none; }
 .pim-save-main { width: 100%; min-height: 46px; font-size: 15px; }
@@ -8036,6 +8087,47 @@ body:not([data-auth-scope="pc"]) #mobileLoginView .mobile-auth-footer { margin-t
 #rideEndModal .gps-recording-finish-actions button:not(:disabled):active, #rideSavedModal .gps-recording-finish-actions button:active { transform: scale(.97); }
 #rideEndModal .gps-recording-finish-actions button:disabled { opacity: .55; cursor: default; box-shadow: none; }
 #rideEndModal .gps-recording-finish-actions button:focus-visible, #rideSavedModal .gps-recording-finish-actions button:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+/* Ride notice popup (#rideNoticeModal): the 저장 완료 popup's sheet, with the icon from data-icon; tone 'error' = red icon.
+   Above the PWA power-save screen, so an important notice (e.g. recording not saved) is seen without leaving it. */
+#rideNoticeModal { z-index: 2147483001; background: rgba(2, 6, 23, .62); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  align-items: center; place-items: center; padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)); }
+#rideNoticeModal .modal-dialog {
+  width: min(100%, 400px); max-width: 400px; margin: 0; padding: 22px 20px 20px; border: 1px solid rgba(56, 189, 248, .26); border-radius: 22px;
+  background: linear-gradient(180deg, #13223d 0%, #0b1527 100%); color: #e2e8f0; text-align: left;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+#rideNoticeTitle { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; color: #f8fafc; font-size: 18px; font-weight: 800; line-height: 1.35; letter-spacing: -.01em; }
+#rideNoticeTitle::before {
+  content: attr(data-icon); flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 13px;
+  background: rgba(56, 189, 248, .14); box-shadow: inset 0 0 0 1px rgba(56, 189, 248, .3); color: #38bdf8;
+  font-family: 'Material Symbols Outlined'; font-weight: normal; font-style: normal; font-size: 23px; line-height: 1;
+  letter-spacing: normal; text-transform: none; -webkit-font-feature-settings: 'liga'; font-feature-settings: 'liga';
+}
+#rideNoticeModal.is-error #rideNoticeTitle::before { background: rgba(248, 113, 113, .14); box-shadow: inset 0 0 0 1px rgba(248, 113, 113, .32); color: #f87171; }
+#rideNoticeText { margin: 0 0 18px; padding-left: 52px; color: #9fb3c8; font-size: 14px; line-height: 1.55; white-space: pre-line; }
+#rideNoticeModal .gps-recording-finish-actions { display: grid; grid-template-columns: 1fr; gap: 10px; margin: 0; }
+#rideNoticeOkBtn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 50px; margin: 0; padding: 0 14px;
+  border: 0; border-radius: 15px; background: linear-gradient(90deg, #38bdf8, #06b6d4); color: #082f49; box-shadow: 0 8px 20px rgba(6, 182, 212, .3);
+  font-size: 15px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; cursor: pointer; transition: transform .12s ease, filter .12s ease;
+}
+#rideNoticeOkBtn::before { content: 'check'; font-family: 'Material Symbols Outlined'; font-weight: normal; font-style: normal; font-size: 20px; line-height: 1;
+  letter-spacing: normal; text-transform: none; -webkit-font-feature-settings: 'liga'; font-feature-settings: 'liga'; }
+#rideNoticeOkBtn:hover { filter: brightness(1.06); }
+/* optional second button of a notice (e.g. 다시 시도), above 확인 */
+#rideNoticeActionBtn { display: inline-flex; align-items: center; justify-content: center; width: 100%; min-height: 50px; margin: 0; padding: 0 14px;
+  border: 1px solid rgba(148, 163, 184, .24); border-radius: 15px; background: #1c2a40; color: #e2e8f0; font-size: 15px; font-weight: 800; cursor: pointer; }
+#rideNoticeActionBtn[hidden] { display: none; }
+#rideNoticeActionBtn:hover { background: #243650; }
+#rideNoticeActionBtn:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+#rideNoticeOkBtn:active { transform: scale(.97); }
+#rideNoticeOkBtn:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+@media (max-width: 360px) { #rideNoticeText { padding-left: 0; } }
+/* Recording button busy (start / pause / resume being processed): visibly waiting instead of a toast. */
+.mobile-ride-hud .ride-bottom-deck .gps-record-icon-controls button.gps-record-chip[aria-busy="true"] { cursor: progress; }
+.mobile-ride-hud .ride-bottom-deck .gps-record-icon-controls button.gps-record-chip[aria-busy="true"] .gps-record-dot { animation: ride-record-busy 1s ease-in-out infinite; }
+@keyframes ride-record-busy { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .mobile-ride-hud .ride-bottom-deck .gps-record-icon-controls button.gps-record-chip[aria-busy="true"] .gps-record-dot { animation: none; } }
 @media (max-width: 768px) {
   /* centred on the screen (overrides the shared bottom alignment of these popups), clear of the safe areas */
   #rideEndModal, #rideSavedModal, #rideDiscardModal { align-items: center; place-items: center;

@@ -368,22 +368,64 @@ export async function renderShareCard(data, canvas = (typeof OffscreenCanvas !==
     }
     if (opts.note) { ctx.font = font(19, 600); ctx.fillStyle = '#F59E0B'; ctx.fillText(ellipsize(ctx, opts.note, x + w - tx - 8), tx, vy + 24); }
   };
+  // Stats by activity kind: winter = ski analysis; general = distance / time / speed / elevation (no lift values);
+  // no GPS = Garmin-provided values only and no map. Garmin values come first where they exist.
+  const g = a.garminStats || {};
+  const route = V.hasRoute(a), general = V.isGeneralSport(a);
+  const sMs = seconds => (seconds == null ? null : seconds * 1000);
   const colW = (CARD_W - PAD * 2) / 3;
-  stat(PAD, colW, row1Y, 'conversion_path', '활주 거리', V.km(s.runDistanceM), 'km', {color: CYAN});
-  stat(PAD + colW, colW, row1Y, 'speed', '최고 속도', V.kmh(s.maxSpeedMps), 'km/h');
-  stat(PAD + colW * 2, colW, row1Y, 'landscape', '최고 고도', V.whole(s.highestElevationM), 'm');
+  if (!route) {
+    stat(PAD, colW, row1Y, 'timer', '운동 시간', hm(sMs(g.durationS)), '', {color: CYAN});
+    stat(PAD + colW, colW, row1Y, 'local_fire_department', '소모 칼로리', V.whole(g.calories), 'kcal');
+    stat(PAD + colW * 2, colW, row1Y, 'favorite', '평균 심박수', V.whole(g.avgHeartRateBpm), 'bpm');
+  } else if (general) {
+    stat(PAD, colW, row1Y, 'conversion_path', '이동 거리', V.km(g.distanceM ?? s.totalDistanceM), 'km', {color: CYAN});
+    stat(PAD + colW, colW, row1Y, 'speed', '평균 속도', V.kmh(g.avgSpeedMps ?? s.averageSpeedMps), 'km/h');
+    stat(PAD + colW * 2, colW, row1Y, 'landscape', '최고 고도', V.whole(s.highestElevationM), 'm');
+  } else {
+    stat(PAD, colW, row1Y, 'conversion_path', '활주 거리', V.km(s.runDistanceM), 'km', {color: CYAN});
+    stat(PAD + colW, colW, row1Y, 'speed', '최고 속도', V.kmh(s.maxSpeedMps), 'km/h');
+    stat(PAD + colW * 2, colW, row1Y, 'landscape', '최고 고도', V.whole(s.highestElevationM), 'm');
+  }
   ctx.strokeStyle = LINE; ctx.lineWidth = 2;
   for (const i of [1, 2]) { ctx.beginPath(); ctx.moveTo(PAD + colW * i - 9, row1Y + 18); ctx.lineTo(PAD + colW * i - 9, row1Y + ROW1_H - 10); ctx.stroke(); }
   ctx.beginPath(); ctx.moveTo(PAD, row2Y - 12); ctx.lineTo(CARD_W - PAD, row2Y - 12); ctx.stroke();
   const col4 = (CARD_W - PAD * 2) / 4;
-  stat(PAD, col4, row2Y, 'downhill_skiing', '라이딩', n0(s.rideCount), '회', {small: true});
-  stat(PAD + col4, col4, row2Y, 'gondola_lift', '리프트', n0(s.liftCount), '회', {small: true, note: s.liftCountEstimated ? `추정 ${s.liftCountEstimated}회 포함` : ''});
-  stat(PAD + col4 * 2, col4, row2Y, 'hiking', '하이크업', hm(s.ascentDurationMs), '', {small: true});
-  stat(PAD + col4 * 3, col4, row2Y, 'schedule', '총 시간', hm(s.totalElapsedMs), '', {small: true});
+  if (!route) {
+    stat(PAD, col4, row2Y, 'conversion_path', '거리', V.km(g.distanceM), 'km', {small: true});
+    stat(PAD + col4, col4, row2Y, 'monitor_heart', '최대 심박수', V.whole(g.maxHeartRateBpm), 'bpm', {small: true});
+    stat(PAD + col4 * 2, col4, row2Y, 'speed', '평균 속도', V.kmh(g.avgSpeedMps), 'km/h', {small: true});
+    stat(PAD + col4 * 3, col4, row2Y, 'flag', '랩', g.laps?.length ? g.laps.length : null, '회', {small: true});
+  } else if (general) {
+    stat(PAD, col4, row2Y, 'timer', '이동 시간', hm(sMs(g.movingDurationS) ?? s.movingMs), '', {small: true});
+    stat(PAD + col4, col4, row2Y, 'bolt', '최고 속도', V.kmh(g.maxSpeedMps ?? s.totalMaxSpeedMps), 'km/h', {small: true});
+    stat(PAD + col4 * 2, col4, row2Y, 'trending_up', '누적 상승', V.whole(g.ascentM ?? s.totalAscentM), 'm', {small: true});
+    stat(PAD + col4 * 3, col4, row2Y, 'schedule', '총 시간', hm(sMs(g.durationS) ?? s.totalElapsedMs), '', {small: true});
+  } else {
+    stat(PAD, col4, row2Y, 'downhill_skiing', '라이딩', n0(s.rideCount), '회', {small: true});
+    stat(PAD + col4, col4, row2Y, 'gondola_lift', '리프트', n0(s.liftCount), '회', {small: true, note: s.liftCountEstimated ? `추정 ${s.liftCountEstimated}회 포함` : ''});
+    stat(PAD + col4 * 2, col4, row2Y, 'hiking', '하이크업', hm(s.ascentDurationMs), '', {small: true});
+    stat(PAD + col4 * 3, col4, row2Y, 'schedule', '총 시간', hm(s.totalElapsedMs), '', {small: true});
+  }
   for (const i of [1, 2, 3]) { ctx.beginPath(); ctx.moveTo(PAD + col4 * i - 8, row2Y + 12); ctx.lineTo(PAD + col4 * i - 8, row2Y + ROW2_H - 10); ctx.stroke(); }
   ctx.beginPath(); ctx.moveTo(PAD, row2Y + ROW2_H + 6); ctx.lineTo(CARD_W - PAD, row2Y + ROW2_H + 6); ctx.stroke();
 
-  // bottom panels: GPS track + elevation profile
+  // bottom panels: GPS track + elevation profile; without GPS one panel with the activity type instead of a map
+  if (!route) {
+    const px = PAD - 20, pwFull = CARD_W - PAD * 2 + 40;
+    roundRect(ctx, px, panelY, pwFull, panelH, 24); ctx.fillStyle = 'rgba(8, 16, 29, 0.68)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)'; ctx.lineWidth = 1; ctx.stroke();
+    const typeKey = V.activityTypeKey(a);
+    icon(ctx, V.activityTypeIcon(typeKey), px + 110, panelY + panelH / 2, 120, CYAN);
+    ctx.font = font(48, 700); ctx.fillStyle = INK;
+    ctx.fillText(ellipsize(ctx, tr(V.activityTypeLabel(typeKey)), pwFull - 260), px + 210, panelY + panelH / 2 - 6);
+    ctx.font = font(28, 500); ctx.fillStyle = MUTED;
+    ctx.fillText(ellipsize(ctx, tr('Garmin 기록 · GPS 경로 없음'), pwFull - 260), px + 210, panelY + panelH / 2 + 44);
+    footerMountains(ctx);
+    photo?.close?.();
+    if (timing) Object.assign(timing, {track: 0, profile: 0, compose: Math.round(now() - composeStart)});
+    return canvas;
+  }
   const gap = 24, pw = (CARD_W - PAD * 2 + 40 - gap) / 2, px0 = PAD - 20;
   for (const px of [px0, px0 + pw + gap]) {
     roundRect(ctx, px, panelY, pw, panelH, 24); ctx.fillStyle = 'rgba(8, 16, 29, 0.68)'; ctx.fill();

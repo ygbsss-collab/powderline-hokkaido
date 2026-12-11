@@ -1,4 +1,4 @@
-import {getRideActivity, saveRideActivityAnalysis} from './ride-activity-store.mjs';
+import {getRideActivity, rideSportKind, saveRideActivityAnalysis} from './ride-activity-store.mjs';
 
 export const RIDE_ANALYSIS_VERSION = 6; // 3: time-window smoothing, merged segments, explicit pauses only
 // 4: runs split only by a lift ride / hike-up / interruption, hike-up moving vs rest time, run-only statistics
@@ -732,8 +732,9 @@ function prepareTrack(track, liftLines, totals) {
   return {context, gapLifts: inferGapLifts(track.points, context.edges, context.badElevation, liftLines)};
 }
 
-// Stage 2 (GPS segment analysis): groups, merge passes, filler.
-function groupTrack({context, gapLifts}) {
+// Stage 2 (GPS segment analysis): groups, merge passes, filler. classify = false (general sports): no lift / hike-up /
+// run passes, only rest, movement and recording interruptions (used for times, never stored as segments).
+function groupTrack({context, gapLifts}, classify = true) {
   const {edges, features} = context;
   const edgeFeature = index => features[index]?.label ? features[index] : features[index + 1];
   let groups = [];
@@ -753,14 +754,19 @@ function groupTrack({context, gapLifts}) {
   }
   // Order matters: line-matched lift rides first, then GPS-estimated lift rides, hike-ups, runs; a confirmed segment is
   // never absorbed by a later pass.
-  for (const type of ['LIFT', 'LIFT_GPS', 'ASCENT', 'RUN']) groups = mergePass(groups, type, context);
+  if (classify) for (const type of ['LIFT', 'LIFT_GPS', 'ASCENT', 'RUN']) groups = mergePass(groups, type, context);
   return {groups: settleFiller(groups, context), context};
 }
 
 // onStage(name) is called at each stage boundary ('lift-match' only when there are lift lines, then 'gps', 'stats'):
 // the Web Worker reports it so the app can enforce the time limit of each stage.
+// General sports (rideSportKind 'general': running, hiking, cycling ...) get the same engine without lift lines and
+// without the lift / hike-up / run passes: route totals, moving time, average and top speed, elevation. No segments are
+// stored for them, so no lift or run is ever shown.
 export function analyzeRideActivity(activity, {liftGeojson = null, liftReferenceStatus = liftGeojson ? 'available' : 'unavailable', liftReference = null,
   onStage = null} = {}) {
+  const general = rideSportKind(activity) === 'general';
+  if (general) { liftGeojson = null; liftReferenceStatus = 'not_applicable'; liftReference = null; }
   const liftLines = prepareLiftLines(liftGeojson);
   const totals = emptyTotals();
   const segments = [];
@@ -771,7 +777,7 @@ export function analyzeRideActivity(activity, {liftGeojson = null, liftReference
   onStage?.(liftLines.length ? 'lift-match' : 'gps');
   const prepared = activity.tracks.map(track => prepareTrack(track, liftLines, totals));
   if (liftLines.length) onStage?.('gps');
-  const grouped = prepared.map(groupTrack);
+  const grouped = prepared.map(item => groupTrack(item, !general));
   onStage?.('stats');
   for (const [trackIndex] of activity.tracks.entries()) {
     const {groups, context} = grouped[trackIndex];
@@ -788,7 +794,7 @@ export function analyzeRideActivity(activity, {liftGeojson = null, liftReference
       classified.push({type: group.final, method: group.method || null, durationMs, distanceM, interruption: group.interruption || null, estimated: Boolean(group.estimated),
         stoppedMs: ['RUN', 'ASCENT'].includes(group.final) ? context.stopped(group.start, group.end) : 0,
         maxSpeedMps: stats?.maxSpeedMps ?? null, descentM: stats?.descentM ?? null});
-      segments.push({type: group.final, trackIndex, startPoint: group.start, endPoint: group.end,
+      if (!general) segments.push({type: group.final, trackIndex, startPoint: group.start, endPoint: group.end,
         confidence: group.interruption ? 0.1 : group.estimated ? 0.6 : {LIFT: 0.85, RUN: 0.8, ASCENT: 0.7, STOP: 0.7, UNKNOWN: 0.1}[group.final],
         method: group.method, liftId: group.liftId || null, evidence: group.evidence});
     }
@@ -805,8 +811,13 @@ export function analyzeRideActivity(activity, {liftGeojson = null, liftReference
   const totalMaxSpeedMps = totals.maxSensorSpeedMps === null ? totalPeakMps
     : totalPeakMps === null ? totals.maxSensorSpeedMps : Math.max(totals.maxSensorSpeedMps, totalPeakMps);
   const timed = value => hasTimedEdges ? value : null;
+  // Moving time of the whole record: elapsed minus rest, recorder pauses and GPS gaps (general-sport statistics).
+  const elapsedMs = totals.completeTime && hasTimedEdges ? totals.totalElapsedMs : null;
+  const movingMs = elapsedMs === null ? null : Math.max(0, elapsedMs - sum(of('STOP'))
+    - sum(classified.filter(group => group.interruption)));
   const summary = {
     analysisVersion: RIDE_ANALYSIS_VERSION,
+    sportKind: general ? 'general' : 'winter',
     liftReferenceStatus,
     liftReference, // which map regions / data sources the lifts came from
     // Whole recording (every valid point, including time that is not riding: walking, unknown movement, transport).
@@ -843,7 +854,9 @@ export function analyzeRideActivity(activity, {liftGeojson = null, liftReference
     unknownDurationMs: timed(sum(of('UNKNOWN').filter(group => !group.interruption))),
     pauseDurationMs: timed(sum(classified.filter(group => group.interruption === 'PAUSE'))),
     gpsGapDurationMs: timed(sum(classified.filter(group => group.interruption === 'GPS_GAP'))),
-    runStats // per RUN segment, in segment order (the run list reads these instead of computing them on screen)
+    runStats, // per RUN segment, in segment order (the run list reads these instead of computing them on screen)
+    movingMs,
+    averageSpeedMps: movingMs > 0 && totals.hasDistance ? totals.totalDistanceM / (movingMs / 1000) : null
   };
   return {segments, summary};
 }
@@ -910,7 +923,8 @@ export async function loadLiftData(regions, {loadSkiData = mapEngine()?.skiData,
 }
 
 // Map regions a recording passes through (best first, at most 3): what loadLiftData needs.
-export const matchedLiftRegions = (activity, catalog) => matchRegions(activity.tracks.flatMap(track => track.points), catalog).slice(0, 3)
+// General sports need no lift data: no region is matched, so nothing is downloaded for them.
+export const matchedLiftRegions = (activity, catalog) => rideSportKind(activity) === 'general' ? [] : matchRegions(activity.tracks.flatMap(track => track.points), catalog).slice(0, 3)
   .map(region => ({id: region.id, label: region.label, skiDataVersion: region.skiDataVersion || ''}));
 
 export async function loadLiftReference(activity, {catalog = mapEngine()?.regions?.() || [], loadSkiData = mapEngine()?.skiData, ...limits} = {}) {

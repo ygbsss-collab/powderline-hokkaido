@@ -435,6 +435,12 @@
     routeFollowStartedOnce: false, routeFollowRouteKey: null, // route follow really started once (for this route) → restart allowed
     routeFollowCompleted: false // reached the route end: route follow ended automatically, no off-route checks after it
   };
+  // PWA ride power save (black screen): while active the map is not moved or redrawn for GPS fixes (recording, party
+  // sharing, alerts continue). pendingFix = latest my-location fix received meanwhile, shown again on exit.
+  const ridePowerSave = { active: false, pendingFix: null, routeDirty: false };
+  let accountEventUid; // last signed-in user id announced as 'powderline:accountchange' (undefined = none yet)
+  // Ride entry is moving the map to the course's ski area (party paths do it before the session starts): no toast.
+  let rideEntryRegionQuiet = false;
   // PC has no dedicated Ride HUD, so party Ride On is tracked separately for the shared SOS overlay.
   const partyRideContext = { active: false, partyId: '' };
   function setPartyRideContext(active, partyId = '') {
@@ -562,6 +568,8 @@
       try { triggerMyLocationGps({ center: false }); } catch (error) { console.warn('Ride On location start failed:', error); }
     }
     autoStartRideRecording(); // new RIDE ON / PARTY RIDE session only (re-entering the screen returns above)
+    startRideWakeLock(); // PWA: keep the screen on while riding (Android app: nothing)
+    armRideAutoPowerSave();
     updateGpsRecordingUi(); // retry button / status chip for the new session
   }
   // Selected route of the session: a different route resets the prompt/follow state (session itself continues).
@@ -609,6 +617,10 @@
       routeFollowStartedOnce: false, routeFollowRouteKey: null, routeFollowCompleted: false
     });
     setPartyRideContext(false);
+    exitRidePowerSave({ ending: true }); // ride over: power save fully off
+    clearTimeout(ridePowerSaveAutoTimer);
+    ridePowerSaveAutoTimer = null;
+    stopRideWakeLock();
     resetRideApproach();
     resetRideProgress();
     hideRouteFollowPrompt(); // a prompt left open must not survive the session
@@ -640,6 +652,13 @@
   const GPS_DIAG_MAX_LINES = 200;
   const GPS_ROUTE_RENDER_INTERVAL_MS = 1000;
   const GPS_PERSIST_INTERVAL_MS = 5000;
+  // PWA recording cadence: moving = every accepted fix (~1 s), saved every 5 s; 5 min without movement = at most one point
+  // per 30 s, saved every 30 s; the first moving fix returns to the moving cadence. The GPS receiver itself never changes.
+  const GPS_STATIONARY_HOLD_MS = 5 * 60 * 1000;
+  const GPS_STATIONARY_RECORD_MS = 30000;
+  const GPS_STATIONARY_PERSIST_MS = 30000;
+  const GPS_STATIONARY_MOVE_METERS = 15;
+  const gpsRecordingCadence = { anchor: null, stationary: false };
   const gpsRecording = {
     id: '', ownerId: '', status: 'idle', points: [], segmentIndex: 0, region: '', startedAt: null,
     elapsedBeforePauseMs: 0, lastResumedAt: null, watcherId: null, webWatcherId: null,
@@ -650,7 +669,14 @@
     busy: () => Boolean(rideOnSession.active || gpsRecording.status === 'recording' || gpsRecording.status === 'paused' || isPartyRideActive())
   });
   // Read-only signed-in user id for MY RIDE (its local edit data is shown / written only for that account's records).
-  window.PowderlineAccount = Object.freeze({ userId: () => state.session?.user?.id || null });
+  window.PowderlineAccount = Object.freeze({
+    userId: () => state.session?.user?.id || null,
+    invokeGarmin: (name, body = {}) => {
+      if (!['garmin-oauth-start', 'garmin-status', 'garmin-disconnect', 'garmin-activities'].includes(name)
+          || !supabaseClient || !state.session?.user?.id) return Promise.reject(new Error('Garmin connection unavailable'));
+      return supabaseClient.functions.invoke(name, {body: body && typeof body === 'object' ? body : {}});
+    }
+  });
   let backgroundGeolocationPlugin = null;
   let localNotificationsPlugin = null;
   // Android APK: PowderlineLocationService is the one native GPS collector (party sharing uploads natively, My Riding
@@ -898,7 +924,11 @@ if (pwaOfflineStart) Object.assign(pwaOffline, { active: true, regionId: pwaOffl
 document.getElementById('region')?.addEventListener('change', event => {
   const id = event.target.value;
   if (!pwaOffline.active || !id || id === pwaOffline.regionId) return;
-  void activatePwaOfflineRegion(id).then(ok => { if (!ok) toast('이 지역은 오프라인 데이터가 없습니다. 오프라인 메뉴에서 다운로드해 주세요.'); });
+  void activatePwaOfflineRegion(id).then(ok => {
+    if (ok) return;
+    const message = '이 지역은 오프라인 데이터가 없습니다. 오프라인 메뉴에서 다운로드해 주세요.';
+    if (rideOnSession.active) showRideNotice('offline-map', { text: message }); else toast(message);
+  });
 });
 
 const mapboxToken=await loadMapboxToken();
@@ -1062,6 +1092,7 @@ if (typeof geolocateControl._onDeviceOrientation === 'function') {
     mapboxOnDeviceOrientation.call(geolocateControl, { webkitCompassHeading: shown });
   };
   geolocateControl._onDeviceOrientation = (e) => {
+    if (ridePowerSave.active) return; // power save: no heading arrow redraws (the next event after exit updates it)
     const screenAngle = Number(window.screen?.orientation?.angle ?? window.orientation ?? 0) || 0;
     const compass = Number(e.webkitCompassHeading);
     let heading = null;
@@ -1168,6 +1199,7 @@ function stopDisplayLocation() {
 function setDisplayLocationTarget(coords) {
   const lng = Number(coords?.longitude), lat = Number(coords?.latitude);
   if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
+  if (ridePowerSave.active) { ridePowerSave.pendingFix = coords; return; } // power save: no marker animation; drawn on exit
   const d = displayLocation;
   const accuracy = Number.isFinite(Number(coords.accuracy)) ? Number(coords.accuracy) : null;
   // The control re-draws the same fix (e.g. trigger()): not a new fix, just make sure the dot is shown.
@@ -1488,6 +1520,7 @@ function handleUserRotateGesture() {
 // Plain map (no route follow) in navigation: turn the bearing on every fix whose direction changed (rideFollowCam.bearing,
 // already deadbanded / smoothed), separately from the centre follow and its own gates. Bearing only: zoom / pitch kept.
 function applyPlainNavigationBearing() {
+  if (ridePowerSave.active) return; // power save: no camera turn (applied again on exit)
   const b = rideFollowCam.bearing;
   if (cameraBearingMode.mode !== 'navigation' || isRideRouteFollowing() || !Number.isFinite(b) || cameraBearingTransitioning()) return;
   if (state.nativeMap?.active) {
@@ -1593,7 +1626,7 @@ function requestCourseAutoBearing(points) {
   autoBearingFromDem(ticket, () => calc.demAlong(map, coords), 'course-dem');
 }
 function isRideRouteFollowing() { return rideOnSession.active && rideOnSession.routeFollowActive; }
-function rideFollowCameraAllowed() { return isRideRouteFollowing() && !rideOnSession.routeFollowPaused && !rideOnSession.followPaused && !state.nativeMap?.active; }
+function rideFollowCameraAllowed() { return !ridePowerSave.active && isRideRouteFollowing() && !rideOnSession.routeFollowPaused && !rideOnSession.followPaused && !state.nativeMap?.active; }
 function normalizeBearing(deg) { return ((deg % 360) + 360) % 360; }
 function shortestAngleDelta(from, to) { return ((((to - from) % 360) + 540) % 360) - 180; } // 359→1 = +2, 1→359 = -2
 function rideFixMeters(a, b) {
@@ -2188,11 +2221,14 @@ document.getElementById('offRouteMuteBtn')?.addEventListener('click', () => {
   renderOffRouteBanner();
 });
 let pendingLocateToast = true;
+// '현재 GPS 위치를 추적합니다.': map only; while riding the blue dot / recording button already show it.
+function showGpsActiveToast() { if (!rideOnSession.active) toast(t('toastGpsActive')); }
 // My-location follow: keeps zoom/pitch/bearing, moves only the center (marker ~10% below screen center)
 // once the marker leaves the safe area. Stops on manual pan/rotate/tilt; re-armed by the locate button.
 const myLocationFollow = { active: false, syntheticFix: false, recenterNext: false, lastOwnFixAt: 0, resumeAfterShow: false, dragging: false };
 function followMyLocation(lng, lat, force = false) {
   if (!Number.isFinite(lng) || !Number.isFinite(lat) || myLocationFollow.dragging) return;
+  if (ridePowerSave.active) return; // power save: camera stays where it is (follows the latest fix on exit)
   const canvas = map.getCanvas();
   const w = canvas.clientWidth, h = canvas.clientHeight;
   if (window.Capacitor?.isNativePlatform?.()) {
@@ -2390,7 +2426,7 @@ function triggerMyLocationGps({ center = true } = {}) {
       geolocateControl.trigger();
       if (pendingLocateToast && geolocateControl._lastKnownPosition) {
         pendingLocateToast = false;
-        toast(t('toastGpsActive'));
+        showGpsActiveToast();
       }
     }
     syncLocateButtonsActiveState();
@@ -2403,12 +2439,12 @@ function triggerMyLocationGps({ center = true } = {}) {
       myLocationFollow.active = false;
       geolocateControl._updateCamera(lastPos);
       pendingLocateToast = false;
-      toast(t('toastGpsActive'));
+      showGpsActiveToast();
     } else if (typeof partyGpsRuntime === 'object' && partyGpsRuntime?.lastFix && Number.isFinite(partyGpsRuntime.lastFix.lng) && Number.isFinite(partyGpsRuntime.lastFix.lat)) {
       myLocationFollow.active = true;
       followMyLocation(partyGpsRuntime.lastFix.lng, partyGpsRuntime.lastFix.lat, true);
       pendingLocateToast = false;
-      toast(t('toastGpsActive'));
+      showGpsActiveToast();
     }
   }
   syncLocateButtonsActiveState();
@@ -2418,7 +2454,7 @@ geolocateControl.on('trackuserlocationend', syncLocateButtonsActiveState);
 geolocateControl.on('geolocate', (e) => {
   if (pendingLocateToast) {
     pendingLocateToast = false;
-    toast(t('toastGpsActive'));
+    showGpsActiveToast();
   }
   syncLocateButtonsActiveState();
   if (!myLocationFollow.syntheticFix) myLocationFollow.lastOwnFixAt = Date.now();
@@ -2434,6 +2470,11 @@ geolocateControl.on('geolocate', (e) => {
 geolocateControl.on('error', (e) => {
   pendingLocateToast = false;
   syncLocateButtonsActiveState();
+  if (rideOnSession.active) {
+    if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') showRideNotice('gps-unavailable', { text: t('toastGpsInsecure') });
+    else if (e && e.code === 1) showRideNotice('gps-denied');
+    return; // temporary errors: the receiver reconnects; a long outage gets the 'gps-failing' popup
+  }
   if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
     toast(t('toastGpsInsecure'));
     return;
@@ -2517,9 +2558,9 @@ geolocateControl.on('error', (e) => {
     return !isNativeMobileApp() && !window.matchMedia('(max-width: 768px)').matches;
   }
   // Native app keeps its original width-based gate; every web browser is gated at every width.
-  function isAuthGateEnabled() {
-    return !isNativeMobileApp() || window.matchMedia('(max-width: 768px)').matches;
-  }
+  // Sign-in is required everywhere: PC / mobile web, the Android phone app and (since account separation) Android
+  // tablets (> 768 px), which used to start without it. The offline sign-in of the mobile flow is unchanged.
+  function isAuthGateEnabled() { return true; }
 
   function isApprovedAdmin() {
     return Boolean(
@@ -2535,7 +2576,14 @@ geolocateControl.on('error', (e) => {
     return typeof key === 'string' && (key.startsWith('sb_publishable_') || key.startsWith('eyJ'));
   }
 
+  function announceAccountChange() {
+    const uid = state.session?.user?.id || null;
+    if (uid === accountEventUid) return;
+    accountEventUid = uid;
+    try { window.dispatchEvent(new CustomEvent('powderline:accountchange', { detail: { userId: uid } })); } catch { /* old browser */ }
+  }
   function updateAuthUi(message = '') {
+    announceAccountChange();
     const configured = Boolean(supabaseClient);
     const signedIn = Boolean(state.session?.user);
     const profile = state.profile;
@@ -2773,11 +2821,53 @@ geolocateControl.on('error', (e) => {
       return Array.isArray(cached) ? cached.filter(route => route?.id && Array.isArray(route.points)) : [];
     } catch { return []; }
   }
+  // ---- Courses saved on this device (no account server copy), per account since account separation ----
+  // powderline.routes.v2.<uid>: that account's local courses (ownerId). The older device-wide 'powderline.routes' is
+  // moved once: courses with recordingOwnerId go to that account; courses without any owner go to
+  // 'powderline.routes.unclaimed.v1', kept untouched (not shown to anyone, recoverable). The old key is removed only
+  // after every copy was written.
+  const LOCAL_ROUTES_PREFIX = 'powderline.routes.v2.';
+  const LEGACY_LOCAL_ROUTES_KEY = 'powderline.routes';
+  const UNCLAIMED_LOCAL_ROUTES_KEY = 'powderline.routes.unclaimed.v1';
+  function readJsonArray(key) {
+    const value = JSON.parse(localStorage.getItem(key) || '[]'); // throws on damaged data: the caller keeps it
+    return Array.isArray(value) ? value : [];
+  }
+  function migrateLegacyLocalRoutes() {
+    let legacy;
+    try {
+      if (localStorage.getItem(LEGACY_LOCAL_ROUTES_KEY) === null) return;
+      legacy = readJsonArray(LEGACY_LOCAL_ROUTES_KEY);
+    } catch (error) { console.warn('Legacy local courses unreadable (kept):', error); return; }
+    try {
+      const byOwner = new Map();
+      const unclaimed = [];
+      for (const route of legacy) {
+        if (!route || typeof route !== 'object') continue;
+        const owner = typeof route.recordingOwnerId === 'string' && route.recordingOwnerId ? route.recordingOwnerId : '';
+        if (owner) { if (!byOwner.has(owner)) byOwner.set(owner, []); byOwner.get(owner).push({ ...route, ownerId: owner }); }
+        else unclaimed.push(route);
+      }
+      for (const [owner, routes] of byOwner) localStorage.setItem(LOCAL_ROUTES_PREFIX + owner, JSON.stringify([...readJsonArray(LOCAL_ROUTES_PREFIX + owner), ...routes]));
+      if (unclaimed.length) localStorage.setItem(UNCLAIMED_LOCAL_ROUTES_KEY, JSON.stringify([...readJsonArray(UNCLAIMED_LOCAL_ROUTES_KEY), ...unclaimed]));
+      localStorage.removeItem(LEGACY_LOCAL_ROUTES_KEY);
+    } catch (error) { console.warn('Local course migration deferred (old copy kept):', error); }
+  }
+  function readOwnLocalRoutes(ownerId) {
+    if (!ownerId) return [];
+    try { return readJsonArray(LOCAL_ROUTES_PREFIX + ownerId).filter(route => route && (route.ownerId === ownerId || route.recordingOwnerId === ownerId)); }
+    catch (error) { console.warn('Local courses unreadable:', error); return []; }
+  }
+  // This account's local courses as they are in state.saved (cloud copies and pending GPS routes have their own keys).
+  function writeOwnLocalRoutes(ownerId) {
+    localStorage.setItem(LOCAL_ROUTES_PREFIX + ownerId, JSON.stringify(state.saved.filter(route =>
+      route.source !== 'cloud' && route.syncStatus !== 'pending' && (route.ownerId === ownerId || route.recordingOwnerId === ownerId))));
+  }
   function useLocalRoutes() {
     window.PowderlineFavorites?.setAccount(state.session?.user?.id || '');
     const ownerId = state.session?.user?.id || '';
-    const localRoutes = JSON.parse(localStorage.getItem('powderline.routes') || '[]')
-      .filter(route => !route?.recordingOwnerId || route.recordingOwnerId === ownerId);
+    migrateLegacyLocalRoutes();
+    const localRoutes = readOwnLocalRoutes(ownerId);
     const pendingRoutes = ownerId ? getPendingGpsRoutes(ownerId) : [];
     const known = new Set([...pendingRoutes, ...localRoutes].map(route => route.id));
     // Courses saved to the account are shown from the last sync when the server cannot be reached.
@@ -2824,15 +2914,17 @@ geolocateControl.on('error', (e) => {
   function canDeleteSavedRoute(route) {
     if (!route || route.syncStatus === 'pending' || route.recordingOwnerId) return false;
     if (route.source === 'cloud') return Boolean(route.id && state.session?.user?.id && route.ownerId === state.session.user.id);
-    return route.source === 'local';
+    return route.source === 'local' && Boolean(state.session?.user?.id) && route.ownerId === state.session.user.id; // own local course only
   }
-  // Removes exactly this local course from 'powderline.routes'; cloud courses and other local courses stay untouched.
+  // Removes exactly this local course from the signed-in account's local courses; nothing else changes.
   function removeLocalSavedRoute(route) {
+    const ownerId = state.session?.user?.id;
+    if (!ownerId) return;
     try {
-      const stored = JSON.parse(localStorage.getItem('powderline.routes') || '[]');
+      const stored = readJsonArray(LOCAL_ROUTES_PREFIX + ownerId);
       const key = JSON.stringify(route);
       const at = stored.findIndex(item => JSON.stringify(item) === key);
-      if (at >= 0) { stored.splice(at, 1); localStorage.setItem('powderline.routes', JSON.stringify(stored)); }
+      if (at >= 0) { stored.splice(at, 1); localStorage.setItem(LOCAL_ROUTES_PREFIX + ownerId, JSON.stringify(stored)); }
     } catch (error) { console.warn('Local route removal failed:', error); }
   }
   // Returns true only when the course is really gone; on any failure the list, caches and local files stay as they were.
@@ -2928,7 +3020,7 @@ geolocateControl.on('error', (e) => {
 
 const PARTY_GPS_INTERVAL_OPTIONS = [5, 10, 30, 60];
 const PARTY_GPS_DEFAULT_INTERVAL_SECONDS = 30;
-const PARTY_GPS_STATIONARY_HOLD_MS = 60000;
+const PARTY_GPS_STATIONARY_HOLD_MS = 300000; // PWA: 5 min without movement -> one upload per 5 min (any movement: the party setting again)
 const PARTY_GPS_STATIONARY_INTERVAL_MS = 300000;
 const PARTY_GPS_MOVE_MIN_METERS = 15;
 const PARTY_GPS_FIX_MAX_AGE_MS = 120000;
@@ -5620,51 +5712,179 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     return [hours, minutes, seconds % 60].map(value => String(value).padStart(2, '0')).join(':');
   }
 
+  // ---- Active recording, kept on this device while riding (IndexedDB 'powderline-gps-recording').
+  // sessions: one row per user (keyPath ownerId) = recording state + pointCount. points: one row per GPS point
+  // (key [recordingId, seq], seq = index in gpsRecording.points). Each save writes only the points added since the last
+  // save, plus the small session row, in one transaction (a long ride is never rewritten as a whole). A failed save keeps
+  // its points for the next one. Older data (localStorage 'powderline.gpsRecording.v1.<uid>') is still read and moved over.
+  // Without IndexedDB (rare browsers) the previous localStorage copy is used.
+  const GPS_RECORDING_DB = 'powderline-gps-recording';
+  let gpsRecordingDbPromise = null;
+  let gpsRecordingWriteChain = Promise.resolve();
+  const gpsRecordingStore = { recordingId: '', count: 0, failedNotice: '', closedId: '', backend: '' }; // points of this recording already saved
+  function openGpsRecordingDb() {
+    if (typeof indexedDB === 'undefined') return Promise.reject(new Error('IndexedDB unavailable'));
+    gpsRecordingDbPromise ||= new Promise((resolve, reject) => {
+      const request = indexedDB.open(GPS_RECORDING_DB, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('sessions')) db.createObjectStore('sessions', { keyPath: 'ownerId' });
+        if (!db.objectStoreNames.contains('points')) db.createObjectStore('points', { keyPath: ['recordingId', 'seq'] });
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => { db.close(); gpsRecordingDbPromise = null; };
+        resolve(db);
+      };
+      request.onerror = () => reject(request.error || new Error('IndexedDB open failed'));
+      request.onblocked = () => reject(new Error('IndexedDB blocked'));
+    }).catch(error => { gpsRecordingDbPromise = null; throw error; });
+    return gpsRecordingDbPromise;
+  }
+  function gpsRecordingTx(db, mode, work) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['sessions', 'points'], mode);
+      let result;
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+      result = work(tx.objectStore('sessions'), tx.objectStore('points'));
+    });
+  }
+  const gpsRecordingPointRange = recordingId => IDBKeyRange.bound([recordingId, 0], [recordingId, Number.MAX_SAFE_INTEGER]);
+  function gpsRecordingMeta(pointCount) {
+    return {
+      version: 2, id: gpsRecording.id, ownerId: gpsRecording.ownerId, status: gpsRecording.status, pointCount,
+      segmentIndex: gpsRecording.segmentIndex, region: gpsRecording.region, startedAt: gpsRecording.startedAt,
+      elapsedBeforePauseMs: gpsRecording.elapsedBeforePauseMs, lastResumedAt: gpsRecording.lastResumedAt,
+      lastError: gpsRecording.lastError, savedAt: Date.now()
+    };
+  }
+  function persistGpsRecordingLegacy() { // no IndexedDB: previous full copy in localStorage
+    localStorage.setItem(gpsStorageKey(GPS_RECORDING_STORAGE_PREFIX, gpsRecording.ownerId), JSON.stringify({
+      ...gpsRecordingMeta(gpsRecording.points.length), version: 1, points: gpsRecording.points
+    }));
+  }
+  function noteGpsRecordingStoreFailure(error) {
+    console.warn('GPS recording persistence failed:', error);
+    gpsRecording.lastError = '기록을 이 기기에 저장하지 못했습니다. 저장 공간을 확인해 주세요.';
+    if (gpsRecordingStore.failedNotice !== gpsRecording.id) { // once per recording
+      gpsRecordingStore.failedNotice = gpsRecording.id;
+      showRideNotice('record-save-failed');
+    }
+    updateGpsRecordingUi();
+  }
+  // Queued (one write at a time, in order). Resolves when this save is done; never rejects.
   function persistGpsRecording() {
     if (gpsRecordingPersistTimer !== null) {
       clearTimeout(gpsRecordingPersistTimer);
       gpsRecordingPersistTimer = null;
     }
-    if (!gpsRecording.ownerId || gpsRecording.status === 'idle') return;
-    const startedAt = performance.now();
+    if (!gpsRecording.ownerId || gpsRecording.status === 'idle') return gpsRecordingWriteChain;
     gpsRecordingLastPersistAt = Date.now();
-    try {
-      localStorage.setItem(gpsStorageKey(GPS_RECORDING_STORAGE_PREFIX, gpsRecording.ownerId), JSON.stringify({
-        version: 1,
-        id: gpsRecording.id,
-        ownerId: gpsRecording.ownerId,
-        status: gpsRecording.status,
-        points: gpsRecording.points,
-        segmentIndex: gpsRecording.segmentIndex,
-        region: gpsRecording.region,
-        startedAt: gpsRecording.startedAt,
-        elapsedBeforePauseMs: gpsRecording.elapsedBeforePauseMs,
-        lastResumedAt: gpsRecording.lastResumedAt,
-        lastError: gpsRecording.lastError
-      }));
-    } catch (error) {
-      gpsRecording.lastError = '로컬 저장 공간이 부족합니다.';
-      console.warn('GPS recording persistence failed:', error);
-    } finally {
-      logGpsPerformance('active recording persist', startedAt);
-    }
+    const recordingId = gpsRecording.id;
+    const job = async () => {
+      // The recording ended / changed meanwhile: its own clean-up handles the storage.
+      if (gpsRecording.id !== recordingId || gpsRecording.status === 'idle' || !gpsRecording.ownerId) return;
+      if (gpsRecordingStore.closedId === recordingId) return; // saved to MY RIDE / discarded: never written again
+      const startedAt = performance.now();
+      if (gpsRecordingStore.recordingId !== recordingId) Object.assign(gpsRecordingStore, { recordingId, count: 0 });
+      const from = gpsRecordingStore.count, to = gpsRecording.points.length;
+      const added = gpsRecording.points.slice(from, to);
+      const meta = gpsRecordingMeta(to);
+      try {
+        let db = null;
+        try { db = await openGpsRecordingDb(); } catch (error) {
+          persistGpsRecordingLegacy();
+          if (gpsRecordingStore.recordingId === recordingId) gpsRecordingStore.count = to;
+          gpsRecordingStore.backend = 'localStorage';
+          return;
+        }
+        await gpsRecordingTx(db, 'readwrite', (sessions, points) => {
+          added.forEach((point, index) => points.put({ recordingId, seq: from + index, point }));
+          sessions.put(meta);
+        });
+        if (gpsRecordingStore.recordingId === recordingId) gpsRecordingStore.count = Math.max(gpsRecordingStore.count, to);
+        gpsRecordingStore.backend = 'indexeddb';
+        if (gpsRecording.lastError === '기록을 이 기기에 저장하지 못했습니다. 저장 공간을 확인해 주세요.') {
+          gpsRecording.lastError = '';
+          updateGpsRecordingUi();
+        }
+      } catch (error) {
+        noteGpsRecordingStoreFailure(error);
+      } finally {
+        logGpsPerformance('active recording persist', startedAt);
+      }
+    };
+    gpsRecordingWriteChain = gpsRecordingWriteChain.then(job, job);
+    return gpsRecordingWriteChain;
   }
 
+  // Removes this user's active recording (IndexedDB rows + the older localStorage copy). Waits for queued saves first.
   function clearPersistedGpsRecording(userId = gpsRecording.ownerId) {
-    if (userId) localStorage.removeItem(gpsStorageKey(GPS_RECORDING_STORAGE_PREFIX, userId));
+    if (!userId) return Promise.resolve();
+    if (userId === gpsRecording.ownerId && gpsRecording.id) {
+      gpsRecordingStore.closedId = gpsRecording.id;
+      clearTimeout(gpsRecordingPersistTimer);
+      gpsRecordingPersistTimer = null;
+    }
+    const job = async () => {
+      try { localStorage.removeItem(gpsStorageKey(GPS_RECORDING_STORAGE_PREFIX, userId)); } catch { /* blocked storage */ }
+      let db;
+      try { db = await openGpsRecordingDb(); } catch { return; }
+      const session = await gpsRecordingTx(db, 'readonly', sessions => {
+        const request = sessions.get(userId);
+        return { get value() { return request.result; } };
+      }).then(holder => holder.value).catch(() => null);
+      await gpsRecordingTx(db, 'readwrite', (sessions, points) => {
+        if (session?.id) points.delete(gpsRecordingPointRange(session.id));
+        sessions.delete(userId);
+      });
+    };
+    gpsRecordingWriteChain = gpsRecordingWriteChain.then(job, job);
+    return gpsRecordingWriteChain.catch(error => console.warn('GPS active recording cleanup failed:', error));
   }
 
+  // Saved active recording of this user: IndexedDB first, then the older localStorage copy (moved to IndexedDB on the
+  // next save). Returns { version: 1, ...state, points } or null.
+  async function loadPersistedGpsRecording(ownerId) {
+    try {
+      const db = await openGpsRecordingDb();
+      const holder = await gpsRecordingTx(db, 'readonly', (sessions, points) => {
+        const out = { session: null, rows: [] };
+        const sessionRequest = sessions.get(ownerId);
+        sessionRequest.onsuccess = () => {
+          out.session = sessionRequest.result || null;
+          if (!out.session?.id) return;
+          const rowsRequest = points.getAll(gpsRecordingPointRange(out.session.id)); // key order = seq order
+          rowsRequest.onsuccess = () => { out.rows = rowsRequest.result || []; };
+        };
+        return out;
+      });
+      const session = holder.session;
+      if (session?.version === 2 && session.ownerId === ownerId) {
+        const count = Number(session.pointCount) || 0;
+        const points = holder.rows.filter(row => row.seq < count).map(row => row.point);
+        return { ...session, version: 1, points, storedPointCount: count, source: 'indexeddb' };
+      }
+    } catch (error) { console.warn('GPS recording IndexedDB read failed:', error); }
+    const legacy = JSON.parse(localStorage.getItem(gpsStorageKey(GPS_RECORDING_STORAGE_PREFIX, ownerId)) || 'null');
+    return legacy ? { ...legacy, source: 'localStorage' } : null;
+  }
+
+  // Saves every 5 s while moving, every 30 s after 5 minutes without movement (PWA, gpsRecordingCadence).
   function scheduleGpsRecordingPersist() {
     if (gpsRecordingPersistTimer !== null) return;
+    const interval = gpsRecordingCadence.stationary ? GPS_STATIONARY_PERSIST_MS : GPS_PERSIST_INTERVAL_MS;
     const elapsed = Date.now() - gpsRecordingLastPersistAt;
-    if (elapsed >= GPS_PERSIST_INTERVAL_MS) {
-      persistGpsRecording();
+    if (elapsed >= interval) {
+      void persistGpsRecording();
       return;
     }
     gpsRecordingPersistTimer = setTimeout(() => {
       gpsRecordingPersistTimer = null;
-      persistGpsRecording();
-    }, GPS_PERSIST_INTERVAL_MS - elapsed);
+      void persistGpsRecording();
+    }, interval - elapsed);
   }
 
   function resetGpsRecordingState() {
@@ -5676,6 +5896,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     gpsRecordingLastPersistAt = 0;
     gpsRecordingDistanceKmValue = 0;
     gpsRecordingAction = '';
+    resetGpsRecordingCadence();
     Object.assign(gpsRecording, {
       id: '', ownerId: '', status: 'idle', points: [], segmentIndex: 0, region: '', startedAt: null,
       elapsedBeforePauseMs: 0, lastResumedAt: null, watcherId: null, webWatcherId: null,
@@ -5722,6 +5943,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   }
 
   function scheduleGpsRecordingRouteRender() {
+    if (ridePowerSave.active) { ridePowerSave.routeDirty = true; return; } // power save: drawn once on exit
     gpsRecordingMapDirty = true;
     if (gpsRecordingMapTimer !== null) return;
     const elapsed = performance.now() - gpsRecordingLastMapRenderAt;
@@ -5746,14 +5968,12 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     // (start failed, permission / GPS off, battery-saver popup declined). Hidden while recording, paused or starting.
     const mainButton = $('#rideShareBtn');
     if (mainButton) mainButton.hidden = active || !rideOnSession.active || rideRecordAutoPending;
-    // Ride map status chip: 기록 중 / 일시정지 / 시작 중… + elapsed time (separate spans: the label is translated, the time is not).
+    // Ride map: one button = recording state (red dot + 기록 중 / amber + 일시정지 중) and pause / resume. The elapsed time is
+    // no longer shown there (still kept: getGpsRecordingElapsedMs, saved with the ride).
     const chipStatus = $('#gpsRecordChipStatus');
-    const chipStatusText = gpsRecordingAction === 'starting' ? '시작 중…' : recording ? '기록 중' : '일시정지 중';
+    const chipStatusText = gpsRecordingAction === 'starting' ? '시작 중…' : gpsRecordingAction ? '처리 중…' : recording ? '기록 중' : '일시정지 중';
     if (chipStatus && chipStatus.textContent !== chipStatusText) chipStatus.textContent = chipStatusText;
-    $('#gpsRecordChip')?.classList.toggle('is-paused', gpsRecording.status === 'paused');
-    const chipTime = $('#gpsRecordChipTime');
-    const chipTimeText = formatGpsElapsed(getGpsRecordingElapsedMs());
-    if (chipTime && chipTime.textContent !== chipTimeText) chipTime.textContent = chipTimeText;
+    syncRidePowerSaveScreen();
     const status = $('#gpsRecordingStatus');
     const statusText = gpsRecordingAction === 'starting' ? '시작 중…'
       : gpsRecordingAction === 'pausing' ? '일시정지 중…'
@@ -5775,13 +5995,15 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     // Ride map: small icon buttons (⏸/▶ + ⏹) in place of 내 경로 기록; the big panel is not shown there (CSS).
     const iconControls = $('#gpsRecordIconControls');
     if (iconControls) iconControls.hidden = !active;
+    const powerSaveButton = $('#ridePowerSaveBtn'); // 절전 모드 켜기: on the 라이딩 종료 row, shown with the recording controls
+    if (powerSaveButton) powerSaveButton.hidden = !active;
     const iconToggle = $('#gpsRecordToggleIconBtn');
     if (iconToggle) {
       const paused = gpsRecording.status === 'paused';
       iconToggle.classList.toggle('is-paused', paused);
       iconToggle.setAttribute('aria-label', paused ? '기록 재개' : '기록 일시정지');
       iconToggle.setAttribute('aria-busy', String(Boolean(gpsRecordingAction)));
-      iconToggle.disabled = gpsRecordingAction === 'starting';
+      iconToggle.disabled = Boolean(gpsRecordingAction); // loading state instead of a 'please wait' toast
     }
     const pauseButton = $('#gpsRecordPauseBtn');
     if (pauseButton) {
@@ -5900,6 +6122,25 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   }
   window.powderlineGpsDiag = () => gpsDiagLines.slice();
 
+  // Movement from good fixes only (<= 35 m accuracy): >= 15 m (or the accuracy) from where the stop began, or >= 1 m/s.
+  function updateGpsRecordingCadence(fix) {
+    const c = gpsRecordingCadence;
+    if (!Number.isFinite(fix.accuracy) || fix.accuracy > GPS_MAX_ACCURACY_METERS) return;
+    if (!c.anchor) { c.anchor = { lat: fix.lat, lng: fix.lng, since: fix.timeMs }; return; }
+    const threshold = Math.max(GPS_STATIONARY_MOVE_METERS, Math.min(fix.accuracy, GPS_MAX_ACCURACY_METERS));
+    const moved = horizontalMeters(c.anchor, fix) >= threshold || (fix.speed !== null && fix.speed >= 1);
+    if (moved) {
+      c.anchor = { lat: fix.lat, lng: fix.lng, since: fix.timeMs };
+      if (c.stationary) {
+        c.stationary = false;
+        if (gpsRecordingPersistTimer !== null) { clearTimeout(gpsRecordingPersistTimer); gpsRecordingPersistTimer = null; scheduleGpsRecordingPersist(); }
+      }
+    } else if (!c.stationary && fix.timeMs - c.anchor.since >= GPS_STATIONARY_HOLD_MS) {
+      c.stationary = true;
+    }
+  }
+  function resetGpsRecordingCadence() { gpsRecordingCadence.anchor = null; gpsRecordingCadence.stationary = false; }
+
   function acceptGpsRecordingLocation(location) {
     if (gpsRecording.status !== 'recording' || !location || location.simulated === true) return;
     const lat = Number(location.latitude ?? location.coords?.latitude);
@@ -5915,6 +6156,12 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     const rawSpeed = location.speed ?? location.coords?.speed;
     const speed = rawSpeed == null || !Number.isFinite(Number(rawSpeed)) || Number(rawSpeed) < 0 ? null : Number(rawSpeed);
     const fix = { lng, lat, elevation: altitude, altitude, speed, time: new Date(time).toISOString(), timeMs: time, accuracy };
+    if (window.Capacitor?.getPlatform?.() !== 'android') { // PWA cadence (the APK keeps its native 1 s recording)
+      updateGpsRecordingCadence(fix);
+      const lastPoint = gpsRecording.points.at(-1);
+      // Stationary: at most one point per 30 s; fixes in between are skipped (nothing is made up for the gap).
+      if (gpsRecordingCadence.stationary && lastPoint && time - new Date(lastPoint.time).getTime() < GPS_STATIONARY_RECORD_MS) return;
+    }
     const previous = gpsRecording.points.at(-1);
     const previousTimed = previous ? { ...previous, timeMs: new Date(previous.time).getTime() } : null;
     const result = gpsFixFilter.evaluate(fix, { previous: previousTimed, receivedAt, resumeAt: gpsRecordingResumeAt, startedAtMs: new Date(gpsRecording.startedAt || receivedAt).getTime() });
@@ -5982,6 +6229,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   async function handleGpsRecordingError(error) {
     const unauthorized = error?.code === 'NOT_AUTHORIZED' || error?.code === 1 || /permission|authoriz|denied/i.test(String(error?.message || error || ''));
     gpsRecording.lastError = unauthorized ? '위치 권한이 필요합니다.' : (error?.message || 'GPS 신호를 받을 수 없습니다.');
+    if (unauthorized) showRideNotice('gps-denied'); // other errors: temporary, the status line shows them
     if (unauthorized && gpsRecording.status === 'recording' && !gpsRecordingAction) {
       gpsRecording.elapsedBeforePauseMs = getGpsRecordingElapsedMs();
       gpsRecording.lastResumedAt = null;
@@ -6006,6 +6254,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   async function startGpsRecordingWatcher() {
     await stopGpsRecordingWatcher();
     gpsFixFilter.reset();
+    resetGpsRecordingCadence();
     const generation = gpsRecording.watcherGeneration;
     if (window.Capacitor?.getPlatform?.() === 'android') {
       await ensureAndroidNotificationPermission();
@@ -6038,10 +6287,10 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   }
 
   async function startGpsRecording() {
-    if (gpsRecordingAction) return toast('GPS 요청을 처리 중입니다. 잠시만 기다려 주세요.');
+    if (gpsRecordingAction) return; // already being processed: the recording button shows it (busy)
     if (gpsRecording.status !== 'idle') return;
     const ownerId = state.session?.user?.id;
-    if (!ownerId) return toast('승인된 계정 확인 후 경로를 기록할 수 있습니다.');
+    if (!ownerId) return showRideNotice('account-required');
     gpsRecordingAction = 'starting';
     const finishTransition = beginGpsWatcherTransition();
     const finishProcessing = beginGpsProcessing('panel');
@@ -6059,14 +6308,16 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       gpsRecording.status = 'recording';
       armMyLocationFollow();
       gpsRecording.lastResumedAt = Date.now();
-      persistGpsRecording();
-      toast(window.Capacitor?.getPlatform?.() === 'android' ? '백그라운드 GPS 경로 기록을 시작했습니다.' : '웹 포그라운드 GPS 기록을 시작했습니다.');
+      persistGpsRecording(); // started: the recording button shows 기록 중 (no toast)
     } catch (error) {
       const message = error?.message || 'GPS 기록을 시작하지 못했습니다.';
       gpsRecording.lastError = message;
       await stopGpsRecordingWatcher();
       resetGpsRecordingState();
-      toast(message);
+      const denied = error?.code === 'NOT_AUTHORIZED' || error?.code === 1 || /permission|authoriz|denied/i.test(String(error?.message || ''));
+      if (denied) showRideNotice('gps-denied');
+      else if (!navigator.geolocation && window.Capacitor?.getPlatform?.() !== 'android') showRideNotice('gps-unavailable', { text: message });
+      else showRideNotice('record-error', { text: message });
     } finally {
       if (gpsRecordingAction === 'starting') gpsRecordingAction = '';
       finishTransition();
@@ -6077,7 +6328,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   }
 
   async function pauseGpsRecording() {
-    if (gpsRecordingAction) return toast('GPS 요청을 처리 중입니다. 잠시만 기다려 주세요.');
+    if (gpsRecordingAction) return; // busy: shown on the recording button
     if (gpsRecording.status !== 'recording') return;
     gpsRecordingAction = 'pausing';
     const finishTransition = beginGpsWatcherTransition();
@@ -6092,12 +6343,11 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       gpsRecording.elapsedBeforePauseMs = getGpsRecordingElapsedMs();
       gpsRecording.lastResumedAt = null;
       gpsRecording.status = 'paused';
-      persistGpsRecording();
-      toast('경로 기록을 일시정지했습니다.');
+      persistGpsRecording(); // paused: the button shows 일시정지 중 (no toast)
     } catch (error) {
       gpsRecording.lastError = error?.message || 'GPS 일시정지를 완료하지 못했습니다.';
       persistGpsRecording();
-      toast(gpsRecording.lastError);
+      showRideNotice('record-error', { text: gpsRecording.lastError });
     } finally {
       if (gpsRecordingAction === 'pausing') gpsRecordingAction = '';
       finishTransition();
@@ -6108,7 +6358,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   }
 
   async function resumeGpsRecording() {
-    if (gpsRecordingAction) return toast('GPS 요청을 처리 중입니다. 잠시만 기다려 주세요.');
+    if (gpsRecordingAction) return; // busy: shown on the recording button
     if (gpsRecording.status !== 'paused') return;
     gpsRecordingAction = 'resuming';
     const finishTransition = beginGpsWatcherTransition();
@@ -6121,6 +6371,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         await startGpsRecordingWatcher(); // no watcher (restored after restart / permission error): start one
       } else {
         gpsFixFilter.reset(); // same watcher continues; positions from the pause are not added afterwards
+        resetGpsRecordingCadence();
         gpsRecordingResumeAt = Date.now();
       }
       if (gpsRecordingAction !== 'resuming' || gpsRecording.status !== 'paused') return;
@@ -6129,12 +6380,11 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       armMyLocationFollow();
       gpsRecording.lastResumedAt = Date.now();
       gpsRecording.lastError = '';
-      persistGpsRecording();
-      toast('경로 기록을 재개했습니다.');
+      persistGpsRecording(); // resumed: the button shows 기록 중 (no toast)
     } catch (error) {
       gpsRecording.lastError = error?.message || 'GPS 기록을 재개하지 못했습니다.';
       persistGpsRecording();
-      toast(gpsRecording.lastError);
+      showRideNotice('record-error', { text: gpsRecording.lastError });
     } finally {
       if (gpsRecordingAction === 'resuming') gpsRecordingAction = '';
       finishTransition();
@@ -6171,7 +6421,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       activityId = result?.activity?.id || null;
     }
     await stopGpsRecordingWatcher();
-    try { clearPersistedGpsRecording(ownerId); } catch (error) { console.warn('GPS active recording cleanup failed:', error); }
+    await clearPersistedGpsRecording(ownerId); // only after MY RIDE confirmed the save above
     resetGpsRecordingState();
     return activityId;
   }
@@ -6209,9 +6459,9 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   }
   async function saveAndEndRide() {
     if (rideEndFlow.saving) return; // double tap
-    if (gpsRecordingAction === 'starting') return toast('GPS 기록 시작을 처리 중입니다. 잠시만 기다려 주세요.');
     rideEndFlow.saving = true;
-    setRideEndModalBusy(true);
+    setRideEndModalBusy(true); // 저장 중… (a recording start still being processed is waited for, no toast)
+    await waitForGpsWatcherTransition();
     const error = $('#rideEndError');
     if (error) error.hidden = true;
     let activityId = null;
@@ -6238,7 +6488,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     cancelRideVibration();
     setMobileAppView('map'); // back to the plain map (camera, party sharing untouched); MY RIDE is not opened from here
     if (activityId) openRideSavedModal();
-    else toast('라이딩을 종료했습니다. 저장할 GPS 기록이 없습니다.');
+    else showRideNotice('ride-not-saved');
   }
   // 저장 완료 popup: the raw GPS is already in MY RIDE (run analysis continues in the background). 확인 only closes it.
   function openRideSavedModal() {
@@ -6252,6 +6502,250 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (!modal || modal.hidden) return false;
     modal.hidden = true;
     return true;
+  }
+
+  // ---- Ride notices (RIDE ON / PARTY RIDE / ride end, Android app and PWA): a centred popup instead of a toast for the
+  // messages a rider must read (connection, permission, GPS, Wake Lock, storage, account, party, offline map, power save).
+  // Routine confirmations are not shown at all. One popup at a time: a notice already shown or waiting is not added again,
+  // nothing is overwritten (the next one opens after 확인). While another popup is open (라이딩 종료 / 저장 완료 ...)
+  // notices wait. In PWA power save only an important notice (data may be lost) opens over the black screen; the others
+  // wait until 절전 해제 (power save is never ended by a notice). Text is Korean; i18n.js shows the English (i18n/en.js).
+  const RIDE_NOTICES = {
+    offline: { icon: 'wifi_off', title: '인터넷 연결 없음', text: '인터넷에 연결되어 있지 않습니다. 이전에 본 지도 일부만 표시됩니다. 다운로드한 지도는 오프라인 3D로 이용해 주세요.' },
+    'region-required': { icon: 'location_on', title: '지역 선택 필요', text: '스키장(지역)을 먼저 선택해 주세요.' },
+    'gps-denied': { icon: 'location_disabled', tone: 'error', title: '위치 권한 필요', text: '위치 권한이 거부되어 GPS 기록을 할 수 없습니다. 브라우저 또는 휴대폰 설정에서 위치 권한을 허용해 주세요.' },
+    'gps-failing': { icon: 'gps_off', tone: 'error', title: 'GPS 신호 수신 실패', text: 'GPS 위치를 계속 받지 못하고 있습니다. 하늘이 열린 곳으로 이동하거나 휴대폰의 위치 설정을 확인해 주세요. 신호가 돌아오면 기록이 자동으로 이어집니다.' },
+    'gps-unavailable': { icon: 'location_off', tone: 'error', title: 'GPS 사용 불가' },
+    'wakelock-unsupported': { icon: 'light_mode', title: '화면 켜짐 유지 불가', text: '이 브라우저는 화면 켜짐 유지를 지원하지 않습니다. 화면이 꺼지거나 다른 앱으로 전환하면 GPS 기록이 멈출 수 있습니다.' },
+    'wakelock-failed': { icon: 'light_mode', title: '화면 켜짐 유지 불가', text: '화면 켜짐 유지를 사용할 수 없습니다. 화면이 꺼지거나 다른 앱으로 전환하면 GPS 기록이 멈출 수 있습니다.' },
+    'record-save-failed': { icon: 'error', tone: 'error', critical: true, title: '기록 저장 실패', text: '기록을 이 기기에 저장하지 못했습니다. 저장 공간을 확인해 주세요. 라이딩 중에는 계속 저장을 다시 시도합니다.' },
+    'record-restored': { icon: 'restore', title: '라이딩 기록 복구', text: '종료되지 않은 라이딩 기록을 복구했습니다.' },
+    'record-error': { icon: 'error', tone: 'error', title: 'GPS 기록 오류' },
+    'account-required': { icon: 'lock', title: '계정 확인 필요', text: '승인된 계정 확인 후 경로를 기록할 수 있습니다.' },
+    party: { icon: 'group', tone: 'error', title: '파티 라이딩' },
+    'offline-map': { icon: 'map', tone: 'error', title: '오프라인 지도' },
+    'power-save-failed': { icon: 'battery_alert', tone: 'error', title: '절전 모드 전환 실패' },
+    'battery-settings': { icon: 'battery_alert', tone: 'error', overPopups: true, title: '배터리 설정', text: '배터리 설정 화면을 열 수 없습니다. 휴대폰 설정에서 절전 모드를 해제해 주세요.' },
+    'ride-not-saved': { icon: 'info', title: '라이딩 종료', text: '저장할 GPS 기록이 없어 MY RIDE에 저장하지 않았습니다.' },
+    'withdraw-ride-active': { icon: 'downhill_skiing', title: '라이딩 진행 중', text: '라이딩을 종료한 뒤 회원탈퇴를 진행해 주세요.' },
+    'account-cleanup': { icon: 'error', tone: 'error', overPopups: true, title: '기기 데이터 정리 미완료' }
+  };
+  const rideNotice = { queue: [], current: null, shownThisPage: new Set(), waitTimer: null };
+  // id = RIDE_NOTICES key; text replaces the catalogue text (error messages); oncePerPage = never again until reload.
+  function showRideNotice(id, { text = null, oncePerPage = false, action = null } = {}) {
+    const spec = RIDE_NOTICES[id];
+    if (!spec) return;
+    if (oncePerPage && rideNotice.shownThisPage.has(id)) return;
+    if (rideNotice.current?.id === id || rideNotice.queue.some(item => item.id === id)) return; // no duplicates
+    rideNotice.shownThisPage.add(id);
+    rideNotice.queue.push({ id, ...spec, text: text || spec.text || '', action });
+    openNextRideNotice();
+  }
+  function otherPopupOpen() {
+    return [...document.querySelectorAll('.modal-backdrop, [role="dialog"], [role="alertdialog"]')]
+      .some(el => el.id !== 'rideNoticeModal' && !el.closest('#rideNoticeModal') && el.id !== 'ridePowerSaveScreen'
+        && !el.hidden && el.getClientRects().length > 0);
+  }
+  function openNextRideNotice() {
+    clearTimeout(rideNotice.waitTimer);
+    rideNotice.waitTimer = null;
+    const modal = $('#rideNoticeModal');
+    if (!modal || rideNotice.current || !rideNotice.queue.length) return;
+    // In power save only an important notice opens now; the others wait for 절전 해제 (exitRidePowerSave).
+    const index = ridePowerSave.active ? rideNotice.queue.findIndex(item => item.critical) : 0;
+    if (index < 0) return;
+    // Another popup open: wait (an answer to that popup itself, overPopups, opens on top of it).
+    if (!rideNotice.queue[index].overPopups && otherPopupOpen()) { rideNotice.waitTimer = setTimeout(openNextRideNotice, 600); return; }
+    const [item] = rideNotice.queue.splice(index, 1);
+    rideNotice.current = item;
+    const title = $('#rideNoticeTitle'), text = $('#rideNoticeText');
+    if (title) { title.textContent = item.title; title.dataset.icon = item.icon || 'info'; }
+    if (text) text.textContent = item.text;
+    const actionButton = $('#rideNoticeActionBtn');
+    if (actionButton) { actionButton.hidden = !item.action; actionButton.textContent = item.action?.label || ''; }
+    modal.classList.toggle('is-error', item.tone === 'error');
+    modal.hidden = false;
+    requestAnimationFrame(() => $('#rideNoticeOkBtn')?.focus());
+  }
+  function closeRideNotice() {
+    const modal = $('#rideNoticeModal');
+    if (!modal || modal.hidden) return false;
+    modal.hidden = true;
+    rideNotice.current = null;
+    setTimeout(openNextRideNotice, 150);
+    if (rideOnSession.active && !ridePowerSave.active) armRideAutoPowerSave(); // countdown starts after 확인
+    return true;
+  }
+  $('#rideNoticeOkBtn')?.addEventListener('click', closeRideNotice);
+  $('#rideNoticeActionBtn')?.addEventListener('click', () => { const run = rideNotice.current?.action?.run; closeRideNotice(); if (typeof run === 'function') run(); });
+  // PWA shared GPS receiver: no fix for a long time (not a permission denial) = one popup per episode while riding.
+  let rideGpsFailingAt = 0;
+  window.addEventListener('powderline:gps-health', event => {
+    if (event?.detail?.healthy !== false || !rideOnSession.active) return;
+    if (Date.now() - rideGpsFailingAt < 5 * 60 * 1000) return; // at most one per 5 minutes
+    rideGpsFailingAt = Date.now();
+    showRideNotice('gps-failing');
+  });
+
+  // ---- 절전 모드 (RIDE ON / PARTY RIDE) ----
+  // PWA: a black in-app screen over everything (red dot + 기록 중 / 일시정지, 절전 해제 only). The map is not moved or redrawn
+  // meanwhile (camera follow, blue-dot animation and the recorded line wait); GPS recording, saving and party sharing go on.
+  // It is not the phone's screen lock: the screen stays on (Wake Lock), and a locked phone / other app may stop browser GPS.
+  // Android app: the same button sends the app to the background (App.minimizeApp = moveTaskToBack(true)); the native GPS
+  // service and party sharing keep running and the ride screen is unchanged when the app is opened again. No black
+  // screen, no automatic power save and no web Wake Lock there.
+  const RIDE_POWER_SAVE_AUTO_KEY = 'powderline.ridePowerSaveAuto.v1';
+  const RIDE_POWER_SAVE_AUTO_OPTIONS = [0, 30, 60, 180, 300]; // seconds; 0 = OFF
+  const RIDE_POWER_SAVE_AUTO_DEFAULT = 60;
+  let ridePowerSaveAutoTimer = null;
+  const isAndroidAppShell = () => window.Capacitor?.getPlatform?.() === 'android';
+  function ridePowerSaveAutoSeconds() {
+    let raw = null;
+    try { raw = localStorage.getItem(RIDE_POWER_SAVE_AUTO_KEY); } catch { /* blocked storage */ }
+    const value = raw === null ? RIDE_POWER_SAVE_AUTO_DEFAULT : Number(raw);
+    return RIDE_POWER_SAVE_AUTO_OPTIONS.includes(value) ? value : RIDE_POWER_SAVE_AUTO_DEFAULT;
+  }
+  function rideRecordingShown() { return rideOnSession.active && ['recording', 'paused'].includes(gpsRecording.status); }
+  function syncRidePowerSaveScreen() {
+    const screen = $('#ridePowerSaveScreen');
+    if (!screen || screen.hidden) return;
+    const paused = gpsRecording.status === 'paused';
+    screen.classList.toggle('is-paused', paused);
+    const label = $('#ridePowerSaveStatus');
+    const text = paused ? '일시정지 중' : '기록 중';
+    if (label && label.textContent !== text) label.textContent = text;
+  }
+  async function minimizeAndroidApp() {
+    const app = window.Capacitor?.Plugins?.App;
+    if (typeof app?.minimizeApp !== 'function') { showRideNotice('power-save-failed', { text: '이 앱 버전에서는 절전 모드를 사용할 수 없습니다.' }); return; }
+    try { await app.minimizeApp(); } catch (error) { console.warn('minimizeApp failed:', error); showRideNotice('power-save-failed', { text: '절전 모드로 전환하지 못했습니다.' }); }
+  }
+  function enterRidePowerSave({ auto = false } = {}) {
+    if (isAndroidAppShell()) { if (!auto) void minimizeAndroidApp(); return; }
+    if (ridePowerSave.active || !rideRecordingShown()) return;
+    const screen = $('#ridePowerSaveScreen');
+    if (!screen) return;
+    clearTimeout(ridePowerSaveAutoTimer);
+    ridePowerSaveAutoTimer = null;
+    Object.assign(ridePowerSave, { active: true, pendingFix: null, routeDirty: gpsRecordingMapDirty });
+    clearTimeout(gpsRecordingMapTimer); // a pending line redraw waits for the exit
+    gpsRecordingMapTimer = null;
+    void persistGpsRecording(); // unsaved points before the screen goes dark
+    screen.hidden = false;
+    document.body.classList.add('ride-power-save-on');
+    syncRidePowerSaveScreen();
+    requestAnimationFrame(() => $('#ridePowerSaveExitBtn')?.focus());
+  }
+  function exitRidePowerSave({ ending = false } = {}) {
+    if (!ridePowerSave.active) return;
+    ridePowerSave.active = false;
+    const screen = $('#ridePowerSaveScreen');
+    if (screen) screen.hidden = true;
+    document.body.classList.remove('ride-power-save-on');
+    const fix = ridePowerSave.pendingFix;
+    const routeDirty = ridePowerSave.routeDirty;
+    Object.assign(ridePowerSave, { pendingFix: null, routeDirty: false });
+    if (ending) return;
+    // Back to the map as it was (zoom / bearing / 2D-3D untouched): latest position, follow as usual, recorded line.
+    if (fix) {
+      setDisplayLocationTarget(fix);
+      if (rideFollowCameraAllowed()) applyRideFollowCamera(fix);
+      else if (myLocationFollow.active) followMyLocation(Number(fix.longitude), Number(fix.latitude), true);
+      applyPlainNavigationBearing();
+    }
+    if (routeDirty || gpsRecordingMapDirty) { gpsRecordingMapDirty = false; renderGpsRecordingRoute(); }
+    try { syncPartyMemberMapMarkers(); } catch { /* no party */ }
+    updateGpsRecordingUi();
+    armRideAutoPowerSave();
+    openNextRideNotice(); // notices that waited during power save
+  }
+  function rideOverlayOpen() {
+    return [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], .modal-backdrop')]
+      .some(el => el.id !== 'ridePowerSaveScreen' && !el.hidden && el.getClientRects().length > 0);
+  }
+  // Restarted by every touch / key while riding; enters only on the ride map, visible page, no popup open.
+  function armRideAutoPowerSave() {
+    clearTimeout(ridePowerSaveAutoTimer);
+    ridePowerSaveAutoTimer = null;
+    if (isAndroidAppShell() || ridePowerSave.active || !rideOnSession.active) return;
+    const seconds = ridePowerSaveAutoSeconds();
+    if (!seconds) return;
+    ridePowerSaveAutoTimer = setTimeout(() => {
+      ridePowerSaveAutoTimer = null;
+      if (!rideOnSession.active || ridePowerSave.active) return;
+      if (document.hidden || document.body.dataset.mobileView !== 'ride' || !rideRecordingShown() || gpsRecordingAction
+          || rideOverlayOpen() || myLocationTouch.maxTouches > 0) { armRideAutoPowerSave(); return; }
+      enterRidePowerSave({ auto: true });
+    }, seconds * 1000);
+  }
+
+  // ---- Screen Wake Lock (PWA, while a RIDE ON / PARTY RIDE session runs: map and power-save screen alike) ----
+  const rideWakeLock = { wanted: false, sentinel: null, noticeShown: false };
+  function noteRideWakeLockUnavailable(id) {
+    if (rideWakeLock.noticeShown) return; // once per ride
+    rideWakeLock.noticeShown = true;
+    showRideNotice(id, { oncePerPage: id === 'wakelock-unsupported' }); // unsupported browser: once until reload
+  }
+  async function acquireRideWakeLock() {
+    if (isAndroidAppShell() || !rideWakeLock.wanted || rideWakeLock.sentinel || document.hidden) return;
+    if (!navigator.wakeLock?.request) {
+      noteRideWakeLockUnavailable('wakelock-unsupported');
+      return;
+    }
+    try {
+      const sentinel = await navigator.wakeLock.request('screen');
+      if (!rideWakeLock.wanted) { void sentinel.release().catch(() => {}); return; }
+      rideWakeLock.sentinel = sentinel;
+      sentinel.addEventListener('release', () => { if (rideWakeLock.sentinel === sentinel) rideWakeLock.sentinel = null; });
+    } catch (error) {
+      console.warn('Wake Lock request failed:', error?.name || error);
+      noteRideWakeLockUnavailable('wakelock-failed');
+    }
+  }
+  function startRideWakeLock() {
+    if (isAndroidAppShell()) return;
+    rideWakeLock.wanted = true;
+    rideWakeLock.noticeShown = false;
+    void acquireRideWakeLock();
+  }
+  function stopRideWakeLock() {
+    rideWakeLock.wanted = false;
+    const sentinel = rideWakeLock.sentinel;
+    rideWakeLock.sentinel = null;
+    if (sentinel) void sentinel.release().catch(() => {});
+  }
+  // The browser drops the lock when the page is hidden: take it again on return (power save or map).
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    void acquireRideWakeLock();
+    armRideAutoPowerSave();
+  });
+  function initRidePowerSaveInteractions() {
+    $('#ridePowerSaveBtn')?.addEventListener('click', () => enterRidePowerSave());
+    $('#ridePowerSaveExitBtn')?.addEventListener('click', () => exitRidePowerSave());
+    // Only 절전 해제 reacts on the power-save screen: every other touch / gesture is swallowed there.
+    const screen = $('#ridePowerSaveScreen');
+    if (screen) {
+      const block = event => { if (!event.target.closest?.('#ridePowerSaveExitBtn')) { event.preventDefault(); event.stopPropagation(); } };
+      for (const type of ['pointerdown', 'pointerup', 'click', 'dblclick', 'contextmenu', 'wheel']) screen.addEventListener(type, block, { capture: true });
+      for (const type of ['touchstart', 'touchmove']) screen.addEventListener(type, block, { capture: true, passive: false });
+    }
+    // Any touch / key while riding restarts the automatic power-save countdown.
+    const activity = () => { if (rideOnSession.active && !ridePowerSave.active) armRideAutoPowerSave(); };
+    for (const type of ['pointerdown', 'keydown', 'wheel']) document.addEventListener(type, activity, { capture: true, passive: true });
+    // Setting (account screen, PWA only): OFF / 30 s / 1 / 3 / 5 min, default 1 min, kept on this device.
+    const settings = $('#ridePowerSaveSettings');
+    if (settings) settings.hidden = isAndroidAppShell();
+    const select = $('#ridePowerSaveAutoSelect');
+    if (select) {
+      select.value = String(ridePowerSaveAutoSeconds());
+      select.addEventListener('change', () => {
+        const value = Number(select.value);
+        if (!RIDE_POWER_SAVE_AUTO_OPTIONS.includes(value)) return;
+        try { localStorage.setItem(RIDE_POWER_SAVE_AUTO_KEY, String(value)); } catch { /* kept for this page only */ }
+        armRideAutoPowerSave();
+      });
+    }
   }
 
   // ---- 저장 없이 종료 (라이딩 종료 popup -> confirm): discards only the active recording (the one kept in this
@@ -6276,8 +6770,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     return true;
   }
   async function discardAndEndRide() {
-    if (rideDiscardFlow.busy || rideEndFlow.saving) return;
-    if (gpsRecordingAction === 'starting') return toast('GPS 기록 시작을 처리 중입니다. 잠시만 기다려 주세요.');
+    if (rideDiscardFlow.busy || rideEndFlow.saving) return; // a start in progress is waited for below
     rideDiscardFlow.busy = true;
     const confirmBtn = $('#rideDiscardConfirmBtn'), cancelBtn = $('#rideDiscardCancelBtn');
     if (confirmBtn) confirmBtn.disabled = true;
@@ -6287,7 +6780,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       if (['recording', 'paused'].includes(gpsRecording.status)) {
         const ownerId = gpsRecording.ownerId;
         await stopGpsRecordingWatcher();
-        try { clearPersistedGpsRecording(ownerId); } catch (error) { console.warn('GPS active recording cleanup failed:', error); }
+        await clearPersistedGpsRecording(ownerId);
         resetGpsRecordingState();
       }
     } finally {
@@ -6300,8 +6793,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (modal) modal.hidden = true;
     endRideOnSession();
     cancelRideVibration();
-    setMobileAppView('map');
-    toast('라이딩을 종료했습니다. 기록은 저장하지 않았습니다.');
+    setMobileAppView('map'); // the rider chose this: no toast
   }
 
   async function syncPendingGpsRoutes() {
@@ -6366,7 +6858,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     const ownerId = state.session?.user?.id;
     if (!ownerId) return updateGpsRecordingUi();
     try {
-      const saved = JSON.parse(localStorage.getItem(gpsStorageKey(GPS_RECORDING_STORAGE_PREFIX, ownerId)) || 'null');
+      const saved = await loadPersistedGpsRecording(ownerId);
       if (saved?.version !== 1 || saved.ownerId !== ownerId || !['recording', 'paused'].includes(saved.status) || !Array.isArray(saved.points)) {
         updateGpsRecordingUi();
         return;
@@ -6381,6 +6873,16 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         lastError: saved.lastError || ''
       });
       gpsRecordingDistanceKmValue = distanceKm(gpsRecording.points);
+      // Points already stored = the restored ones (same order): later saves only append. Older localStorage copy:
+      // written to IndexedDB once, then removed.
+      const stored = saved.source === 'indexeddb' && saved.storedPointCount === gpsRecording.points.length;
+      Object.assign(gpsRecordingStore, { recordingId: gpsRecording.id, count: stored ? gpsRecording.points.length : 0, closedId: '' });
+      if (saved.source === 'localStorage') {
+        await persistGpsRecording();
+        if (gpsRecordingStore.count === gpsRecording.points.length && gpsRecordingStore.backend === 'indexeddb') {
+          try { localStorage.removeItem(gpsStorageKey(GPS_RECORDING_STORAGE_PREFIX, ownerId)); } catch { /* kept */ }
+        }
+      }
       renderGpsRecordingRoute();
       updateGpsRecordingUi();
       if (gpsRecording.status === 'recording') {
@@ -6396,7 +6898,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
           updateGpsRecordingUi();
         }
       }
-      toast('저장된 GPS 경로 기록을 복구했습니다.');
+      showRideNotice('record-restored');
     } catch (error) {
       console.warn('GPS recording restore failed:', error);
       updateGpsRecordingUi();
@@ -6440,9 +6942,9 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
           powerSaveGate.awaitingSettingsReturn = true;
           powerSaveGate.sawHidden = false;
           modal.hidden = true;
-        } else toast('배터리 설정 화면을 열 수 없습니다. 휴대폰 설정에서 절전 모드를 해제해 주세요.');
+        } else showRideNotice('battery-settings');
       } catch {
-        toast('배터리 설정 화면을 열 수 없습니다. 휴대폰 설정에서 절전 모드를 해제해 주세요.');
+        showRideNotice('battery-settings');
       } finally {
         btn.disabled = false;
       }
@@ -6515,14 +7017,15 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       if (gpsRecording.status === 'idle') void requestGpsRecordingStart();
     });
     $('#gpsRecordPauseBtn')?.addEventListener('click', () => {
-      if (gpsRecordingAction) return toast('GPS 요청을 처리 중입니다. 잠시만 기다려 주세요.');
+      if (gpsRecordingAction) return; // busy: the recording button shows it
       if (gpsRecording.status === 'recording') void pauseGpsRecording();
       else if (gpsRecording.status === 'paused') void resumeGpsRecording();
     });
     // Icon button reuses the panel button's handler (same pause / resume flow). Ending = 라이딩 종료 only.
     $('#gpsRecordToggleIconBtn')?.addEventListener('click', () => $('#gpsRecordPauseBtn')?.click());
-    gpsRecordingUiTimer = setInterval(() => {
-      if (gpsRecording.status === 'recording') updateGpsRecordingUi();
+    initRidePowerSaveInteractions();
+    gpsRecordingUiTimer = setInterval(() => { // nothing on screen to refresh while hidden or in power save
+      if (gpsRecording.status === 'recording' && !ridePowerSave.active && !document.hidden) updateGpsRecordingUi();
     }, 1000);
     if (!gpsRecordingLifecycleListenersRegistered) {
       gpsRecordingLifecycleListenersRegistered = true;
@@ -6839,7 +7342,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     }
   }
   function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2500) }
-  function setRegion() { const region = $('#region').value, r = regions[region]; if (!r) return; requestRegionAutoBearing(region); map.flyTo({ center: r.center, zoom: r.zoom, bearing: regionFlyBearing(region, r.bearing), pitch: r.pitch, duration: 1400 }); loadSkiData(region); refreshTerrainAnalysis(); clearLine(); toast(t('toastRegionMoved', r.label)) }
+  function setRegion() { const region = $('#region').value, r = regions[region]; if (!r) return; requestRegionAutoBearing(region); map.flyTo({ center: r.center, zoom: r.zoom, bearing: regionFlyBearing(region, r.bearing), pitch: r.pitch, duration: 1400 }); loadSkiData(region); refreshTerrainAnalysis(); clearLine(); if (!rideOnSession.active && !rideEntryRegionQuiet) toast(t('toastRegionMoved', r.label)) }
   function clearLine() {
     pushHistory();
     state.points = [];
@@ -7317,12 +7820,16 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       const cached = upsertCachedCloudRoute(state.session.user.id, savedRoute);
       toast(cached ? t('toastSavedCloud') : 'Supabase에는 저장되었지만 이 기기에 오프라인용 사본을 저장하지 못했습니다. 온라인에서 코스 목록을 다시 불러오면 저장됩니다.');
     } else {
-      const savedRoute = { name, region: courseRegion, km, points: state.points.map(point => ({ ...point })), source: 'local' };
+      // Offline sign-in (no server): saved on this device for the signed-in account only.
+      const ownerId = state.session?.user?.id;
+      if (!ownerId) { toast('로그인 후 코스를 저장할 수 있습니다.'); return false; }
+      if (mobileEditingSavedRoute?.source === 'local' && mobileEditingSavedRoute.ownerId !== ownerId) { toast('다른 계정의 코스는 수정할 수 없습니다.'); return false; }
+      const savedRoute = { name, region: courseRegion, km, points: state.points.map(point => ({ ...point })), source: 'local', ownerId };
       const previousIndex = state.saved.indexOf(mobileEditingSavedRoute);
       if (previousIndex >= 0) state.saved.splice(previousIndex, 1, savedRoute);
       else state.saved.unshift(savedRoute);
       let localStored = true;
-      try { localStorage.setItem('powderline.routes', JSON.stringify(state.saved.filter(route => route.source !== 'cloud' && !route.recordingOwnerId))); }
+      try { writeOwnLocalRoutes(ownerId); }
       catch (error) { localStored = false; console.warn('Local route save failed:', error); }
       toast(localStored ? t('toastSavedLocal') : '코스를 이 기기에 저장하지 못했습니다. 저장 공간을 확인해 주세요. (앱을 종료하면 사라질 수 있습니다)');
     }
@@ -8115,7 +8622,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     $('#mobileZoomOutBtn')?.addEventListener('click', () => { if (!nativeCameraCommand('zoomOut')) rideBaseZoomButton(-1, () => map.zoomOut({ duration: 300 })); });
     $('#mobileLocateBtn')?.addEventListener('click', () => triggerMyLocationGps({ center: true }));
     $('#mobileInfoBtn')?.addEventListener('click', () => $('#mobileMapProfileToggle')?.click());
-    $('#mobileMapRideOnBtn')?.addEventListener('click', () => mobileHomeRideOn('ride', 'map'));
+    $('#mobileMapRideOnBtn')?.addEventListener('click', () => mapRideOn());
 
     $('#mobileCreateCourseBtn')?.addEventListener('click', () => {
       openCourseEditor();
@@ -8294,18 +8801,187 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       : 'Account deleted. Profile photo cleanup is pending; please contact an administrator.';
     return state.lang === 'ko' ? '회원탈퇴가 완료되었습니다.' : 'Your account has been deleted.';
   }
-  async function finishOwnAccountDeletion(uid) {
-    clearOfflineAccessGrant(uid);
-    for (const prefix of [GPS_RECORDING_STORAGE_PREFIX, GPS_PENDING_ROUTES_PREFIX, CLOUD_ROUTES_CACHE_PREFIX, 'powderline.favorites.v1.', 'powderline.powderAlerts.v1.']) {
-      try { localStorage.removeItem(`${prefix}${uid}`); } catch { }
-    }
-    // A different account may have signed in while the request was in flight.
-    if (state.session?.user?.id !== uid) return;
-    try { await supabaseClient.auth.signOut({ scope: 'local' }); } catch { }
-    if (state.session?.user && state.session.user.id !== uid) return;
-    state.session = null; state.profile = null; state.pendingUsers = [];
-    updateAuthUi(); useLocalRoutes();
+  // ---- Account deletion: this device's data of the deleted account (only after the server confirmed the deletion) ----
+  // Every step is checked; the job is kept in localStorage 'powderline.accountCleanup.v1' until all steps succeeded, so an
+  // app restart finishes what is left (failed items are listed with 다시 시도). Other accounts' data, ownerless older
+  // records / courses (kept for recovery), the shared region catalogue and the app's own files are never touched.
+  const ACCOUNT_CLEANUP_KEY = 'powderline.accountCleanup.v1';
+  const ACCOUNT_CLEANUP_ORDER = ['stop', 'myRide', 'gpsRecording', 'localRoutes', 'routeCaches', 'favorites', 'partyCache',
+    'profileCache', 'offlineMaps', 'push', 'loginEmail', 'settings', 'auth'];
+  const ACCOUNT_CLEANUP_LABELS = {
+    stop: '실행 중인 기능 종료', myRide: 'MY RIDE 기록·메모·사진', gpsRecording: 'GPS 임시 기록', localRoutes: '로컬 코스',
+    routeCaches: '코스 캐시', favorites: '즐겨찾기·알림 캐시', partyCache: '파티 공유 캐시', profileCache: '프로필 사진 캐시',
+    offlineMaps: '오프라인 지도', push: '푸시 등록', loginEmail: '기억된 로그인 이메일', settings: '개인 설정·오프라인 사용 허가',
+    auth: '로그인 정보'
+  };
+  const ACCOUNT_CLEANUP_LABELS_EN = {
+    stop: 'Stopping running features', myRide: 'MY RIDE records, memos and photos', gpsRecording: 'GPS draft recording',
+    localRoutes: 'Local courses', routeCaches: 'Course caches', favorites: 'Favourites and alert caches', partyCache: 'Party cache',
+    profileCache: 'Profile photo cache', offlineMaps: 'Offline maps', push: 'Push registration', loginEmail: 'Remembered sign-in email',
+    settings: 'Personal settings and offline access', auth: 'Sign-in data'
+  };
+  let accountCleanupRunning = null;
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  async function waitForValue(read, timeoutMs) {
+    const started = Date.now();
+    for (;;) { const value = read(); if (value || Date.now() - started > timeoutMs) return value || null; await pause(300); }
   }
+  async function accountEmailHash(email) {
+    const text = String(email || '').trim().toLowerCase();
+    if (!text || !crypto?.subtle) return '';
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  function readAccountCleanup() {
+    try { const job = JSON.parse(localStorage.getItem(ACCOUNT_CLEANUP_KEY) || 'null'); return job?.v === 1 && job.uid && Array.isArray(job.pending) ? job : null; }
+    catch { return null; }
+  }
+  function writeAccountCleanup(job) { try { localStorage.setItem(ACCOUNT_CLEANUP_KEY, JSON.stringify(job)); } catch (error) { console.warn('Account cleanup state not stored:', error); } }
+  function removeAccountKeys(keys) {
+    for (const key of keys) { try { localStorage.removeItem(key); } catch { /* checked below */ } }
+    return keys.every(key => { try { return localStorage.getItem(key) === null; } catch { return false; } });
+  }
+  const accountKeysOf = uid => ({
+    localRoutes: [LOCAL_ROUTES_PREFIX + uid],
+    routeCaches: [gpsStorageKey(GPS_PENDING_ROUTES_PREFIX, uid), gpsStorageKey(CLOUD_ROUTES_CACHE_PREFIX, uid), gpsStorageKey(GPS_RECORDING_STORAGE_PREFIX, uid)],
+    favorites: [`powderline.favorites.v1.${uid}`, `powderline.powderAlerts.v1.${uid}`],
+    partyCache: [partySharedCacheKey(uid)],
+    profileCache: [profileMineKey(uid), profileOwnPhotoKey(uid), `${LEGACY_PROFILE_CACHE_PREFIX}${uid}`],
+    myRide: [`powderline.myRideAnalysis.v1.${uid}`, `powderline.garminImport.v1.${uid}`]
+  });
+  const ACCOUNT_CLEANUP_STEPS = {
+    // Everything that could still write for this account stops first (late results are refused afterwards).
+    async stop({ uid }) {
+      try { if (rideOnSession.active) endRideOnSession(); } catch (error) { console.warn('Ride end on deletion failed:', error); }
+      try { exitRidePowerSave({ ending: true }); } catch { /* not in power save */ }
+      clearTimeout(ridePowerSaveAutoTimer); ridePowerSaveAutoTimer = null;
+      stopRideWakeLock();
+      await stopGpsRecordingWatcher(); // web watcher and the Android background recording watcher
+      if (gpsRecording.ownerId === uid) { gpsRecordingStore.closedId = gpsRecording.id; resetGpsRecordingState(); }
+      try { stopPartyGpsRuntime({ clearMarkers: true }); } catch (error) { console.warn('Party GPS stop failed:', error); }
+      stopNativePartySharing({ clearAuth: true }); // native party service + its stored token pair
+      try { if (typeof stopPartySosRuntime === 'function') stopPartySosRuntime({ clearMarkers: true }); } catch { /* no SOS */ }
+      try { if (geolocateControl?._geolocationWatchID != null) geolocateControl._clearWatch(); geolocateControl._watchState = 'OFF'; } catch { /* map control */ }
+      return true;
+    },
+    // MY RIDE records + title / memo / photo + analysis / Garmin import state (stops its Garmin import and analyses).
+    async myRide({ uid }) {
+      const api = await waitForValue(() => window.PowderlineRideActivity?.deleteOwnerData, 10000);
+      if (!api) return false;
+      const result = await api(uid);
+      return result?.ok === true && removeAccountKeys(accountKeysOf(uid).myRide);
+    },
+    async gpsRecording({ uid }) {
+      await clearPersistedGpsRecording(uid);
+      return !(await loadPersistedGpsRecording(uid));
+    },
+    async localRoutes({ uid }) { return removeAccountKeys(accountKeysOf(uid).localRoutes); },
+    async routeCaches({ uid }) { return removeAccountKeys(accountKeysOf(uid).routeCaches); },
+    async favorites({ uid }) { return removeAccountKeys(accountKeysOf(uid).favorites); },
+    async partyCache({ uid }) { return removeAccountKeys(accountKeysOf(uid).partyCache); },
+    async profileCache({ uid }) { return removeAccountKeys(accountKeysOf(uid).profileCache); },
+    // Downloaded regions (Android TileStore regions + ski / meta files, or the PWA's per-region caches + meta), through
+    // the same deleteRegion as the region list. Shared style packs / fonts, the catalogue and the app shell stay.
+    async offlineMaps() {
+      const plugin = offlineDownloadPlugin();
+      if (!plugin?.listOfflineRegions || !plugin?.deleteRegion) return true; // nothing downloadable on this device
+      offlineDownloadQueue.length = 0;
+      const job = offlineActiveJob;
+      if (job && plugin.cancelRegionDownload) { try { await plugin.cancelRegionDownload({ regionId: job.id, jobId: job.jobId }); } catch { /* finished meanwhile */ } }
+      try { await deactivateNativeMap(); } catch { /* not shown */ }
+      try { deactivatePwaOffline({ force: true }); } catch { /* not shown */ }
+      const regions = (await plugin.listOfflineRegions())?.regions || [];
+      for (const region of regions) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try { await plugin.deleteRegion({ regionId: region.regionId }); break; }
+          catch { await pause(1500); } // a cancelled download may still be finishing
+        }
+      }
+      offlineRegionStatuses.clear();
+      try { localStorage.removeItem('powderline.pwaOffline.lastRegion'); } catch { /* storage */ }
+      const left = (await plugin.listOfflineRegions())?.regions || [];
+      return left.length === 0;
+    },
+    async push() {
+      await releasePushRegistration(); // server registration (already removed with the account; harmless when offline)
+      try { await window.Capacitor?.Plugins?.PushNotifications?.unregister?.(); } catch { /* not the app */ }
+      try {
+        for (const registration of (await navigator.serviceWorker?.getRegistrations?.()) || []) {
+          const subscription = await registration.pushManager?.getSubscription?.();
+          if (subscription) await subscription.unsubscribe();
+        }
+      } catch { /* no web push */ }
+      return removeAccountKeys(['powderline.push.deviceKey']);
+    },
+    async loginEmail({ emailHash }) {
+      let stored = '';
+      try { stored = localStorage.getItem('powderline.mobileLoginEmail') || ''; } catch { return false; }
+      if (!stored || !emailHash || await accountEmailHash(stored) !== emailHash) return true; // another account's / none
+      return removeAccountKeys(['powderline.mobileLoginEmail']);
+    },
+    async settings({ uid }) {
+      let grantOwner = null;
+      try { grantOwner = JSON.parse(localStorage.getItem(OFFLINE_ACCESS_STORAGE) || 'null')?.userId || null; } catch { /* unreadable: removed */ }
+      if (!grantOwner || grantOwner === uid) clearOfflineAccessGrant(uid);
+      else { try { localStorage.removeItem(`${LEGACY_PROFILE_CACHE_PREFIX}${uid}`); } catch { /* storage */ } }
+      return removeAccountKeys(['powderline.ridePowerSaveAuto.v1', 'powderline.pcSavedCollapsedFolders'])
+        && (grantOwner && grantOwner !== uid ? true : localStorage.getItem(OFFLINE_ACCESS_STORAGE) === null);
+    },
+    // Sign-in data last: only this account's stored session (another account signed in meanwhile keeps its own).
+    async auth({ uid }) {
+      const stored = getStoredSupabaseSession();
+      if (stored?.user?.id && stored.user.id !== uid) return true;
+      try { await supabaseClient?.auth?.signOut({ scope: 'local' }); } catch { /* offline: removed below */ }
+      return removeAccountKeys([SUPABASE_AUTH_STORAGE]);
+    }
+  };
+  async function runAccountCleanup(job) {
+    if (accountCleanupRunning) return accountCleanupRunning;
+    accountCleanupRunning = (async () => {
+      const failed = [];
+      for (const step of ACCOUNT_CLEANUP_ORDER) {
+        if (!job.pending.includes(step)) continue;
+        let ok = false;
+        try { ok = await ACCOUNT_CLEANUP_STEPS[step](job); } catch (error) { console.warn(`Account cleanup step ${step} failed:`, error?.name || error); }
+        if (ok) { job.pending = job.pending.filter(item => item !== step); writeAccountCleanup(job); } else failed.push(step);
+      }
+      // late writes (a request that was already running) are swept once more
+      const keys = accountKeysOf(job.uid);
+      for (const group of ['localRoutes', 'routeCaches', 'favorites', 'partyCache', 'profileCache', 'myRide']) removeAccountKeys(keys[group]);
+      if (failed.length) { job.pending = failed; job.attempts = (job.attempts || 0) + 1; writeAccountCleanup(job); }
+      else { try { localStorage.removeItem(ACCOUNT_CLEANUP_KEY); } catch { /* storage */ } }
+      return { ok: !failed.length, failed };
+    })().finally(() => { accountCleanupRunning = null; });
+    return accountCleanupRunning;
+  }
+  function showAccountCleanupResult(report) {
+    if (report.ok) return;
+    const en = state.lang === 'en';
+    const items = report.failed.map(step => `· ${en ? ACCOUNT_CLEANUP_LABELS_EN[step] || step : ACCOUNT_CLEANUP_LABELS[step] || step}`).join('\n');
+    showRideNotice('account-cleanup', {
+      text: en ? `The account was deleted, but this device's data below could not be removed yet.\n${items}\nIt is retried automatically the next time the app starts.`
+        : `계정은 삭제되었지만 이 기기의 다음 데이터를 정리하지 못했습니다.\n${items}\n앱을 다시 실행하면 자동으로 다시 정리합니다.`,
+      action: { label: '다시 시도', run: () => { const job = readAccountCleanup(); if (job) void runAccountCleanup(job).then(showAccountCleanupResult); } }
+    });
+  }
+  // App start: a deletion whose device clean-up did not finish (closed, crashed, failed step) is finished now.
+  async function resumeAccountCleanup() {
+    const job = readAccountCleanup();
+    if (!job) return;
+    const report = await runAccountCleanup(job);
+    showAccountCleanupResult(report);
+  }
+  async function finishOwnAccountDeletion(uid, email = '') {
+    const job = { v: 1, uid, emailHash: await accountEmailHash(email), pending: [...ACCOUNT_CLEANUP_ORDER], startedAt: new Date().toISOString() };
+    writeAccountCleanup(job); // before the first step: a restart continues from here
+    const report = await runAccountCleanup(job);
+    if (!state.session?.user || state.session.user.id === uid) {
+      state.session = null; state.profile = null; state.pendingUsers = [];
+      updateAuthUi(); useLocalRoutes();
+    }
+    return report;
+  }
+  function rideRunningForWithdraw() { return rideOnSession.active || ['recording', 'paused'].includes(gpsRecording.status); }
   function confirmAccountDeletion(targetEmail, admin = false) {
     return new Promise(resolve => {
       const dialog = document.createElement('dialog');
@@ -8313,6 +8989,8 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       dialog.style.cssText = 'max-width:420px;width:calc(100% - 32px);padding:24px;border-radius:16px;background:#172028;color:#fff;border:1px solid #64748b';
       dialog.innerHTML = `<form><h3>${admin ? '서비스 계정 영구 삭제' : '회원탈퇴 본인 확인'}</h3>
         <p>계정과 개인 데이터가 영구 삭제됩니다. 다른 멤버가 남은 파티나 공유 코스가 있으면 삭제가 차단됩니다.</p>
+        ${admin ? '' : `<p style="font-size:13px;line-height:1.5;color:#cbd5e1">삭제 범위: 계정·프로필·내 코스·파티 참여·즐겨찾기·알림 설정, 그리고 이 기기의 MY RIDE 기록(메모·사진 포함), 로컬 코스, 다운로드한 오프라인 지도, GPS 임시 기록, 로그인 정보.</p>
+        <p style="font-size:13px;line-height:1.5;color:#cbd5e1">Garmin Connect 연결은 자동으로 해제되고 POWDERLINE이 받은 Garmin 데이터도 삭제됩니다. Garmin Connect의 원본 운동 기록은 그대로 남습니다.</p>`}
         ${admin ? `<p>${escapeHtml(targetEmail)}</p><label>삭제 대상 이메일을 다시 입력하세요<input name="email" type="email" required autocomplete="off" style="display:block;width:100%;color:#111"></label>` : ''}
         <label>${admin ? '관리자 본인' : '본인'} 비밀번호<input name="password" type="password" required maxlength="256" autocomplete="current-password" style="display:block;width:100%;color:#111"></label>
         <p><label><input name="confirm" type="checkbox" required> 영구 삭제됨을 확인했습니다.</label></p>
@@ -8382,6 +9060,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       NOT_FOUND: ko ? '삭제 대상 계정을 찾지 못했습니다. 계정 상태를 확인해 주세요.' : 'Account not found. Verify the account status.',
       ROUTE_IN_USE: ko ? '내 코스가 다른 회원의 파티에서 사용 중입니다. 해당 파티에서 코스를 변경한 뒤 다시 시도해 주세요.' + untouched : 'One of your courses is used by another member\'s party. Change it there first.' + untouched,
       UNAUTHORIZED: ko ? '로그인이 만료되었습니다. 다시 로그인한 뒤 시도해 주세요.' : 'Your session expired. Sign in again and retry.',
+      CLEANUP_PREPARE_FAILED: ko ? 'Garmin 연결 정보를 확인하지 못해 탈퇴를 진행하지 않았습니다. 잠시 후 다시 시도해 주세요.' + untouched : 'Your Garmin link could not be checked, so the account was not deleted. Please try again shortly.' + untouched,
       NOT_DEPLOYED: ko ? '회원탈퇴 서버 기능이 아직 설정되지 않았습니다. 관리자에게 문의해 주세요.' + untouched : 'The account deletion service is not set up yet. Please contact the administrator.' + untouched,
       NETWORK: ko ? '서버 응답을 확인하지 못했습니다. 로그아웃 후 다시 로그인해 계정 상태를 확인해 주세요.' : 'No response from the server. Sign out and back in to check the account status.',
     };
@@ -8392,6 +9071,8 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (pcWithdrawBusy || document.body.dataset.pcWeb !== 'true') return;
     const uid = state.session?.user?.id, password = $('#pcWithdrawPassword').value;
     if (!supabaseClient || !uid || !password || !$('#pcWithdrawAck').checked) return;
+    if (rideRunningForWithdraw()) { showRideNotice('withdraw-ride-active'); return; }
+    const email = state.session?.user?.email || '';
     const errEl = $('#pcWithdrawError'); errEl.hidden = true;
     pcWithdrawBusy = true; syncPcWithdrawSubmit(); $('#pcWithdrawSubmitBtn').textContent = withdrawText().busy;
     let failure = null, result = null;
@@ -8404,10 +9085,10 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     if (failure) { // nothing local is touched when the server did not confirm the deletion
       errEl.textContent = withdrawErrorMessage(failure); errEl.hidden = false; return;
     }
-    // Server confirmed: remove this user's local caches and the session, then back to the login screen.
-    await finishOwnAccountDeletion(uid);
+    // Server confirmed: this device's data of the account is removed step by step (checked), then the login screen.
+    const report = await finishOwnAccountDeletion(uid, email);
     closePcWithdrawModal(); closePcAccountModal(); closePcAdminModal();
-    toast(accountDeletionMessage(result));
+    if (report.ok) toast(accountDeletionMessage(result)); else showAccountCleanupResult(report);
   }
 
   function openPcAccountModal() {
@@ -10818,6 +11499,8 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         if (confirmDeleteBtn.disabled) return;
         const uid = state.session?.user?.id;
         if (!supabaseClient || !uid) return toast(withdrawErrorMessage('UNAUTHORIZED'));
+        if (rideRunningForWithdraw()) { showRideNotice('withdraw-ride-active'); return; } // end the ride first
+        const email = state.session?.user?.email || '';
         confirmDeleteBtn.disabled = true;
         confirmDeleteBtn.innerHTML = '<span class="material-symbols-outlined animate-spin text-[20px]">sync</span> 처리 중...';
 
@@ -10826,9 +11509,9 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
           if (!confirmation) { resetDeleteAccountView(); return; }
           const result = await invokeAccountDeletion('delete-my-account', { password: confirmation.password, confirm: true,
             request_id: accountDeletionRequestId(`self:${uid}`) });
-          await finishOwnAccountDeletion(uid);
-          alert(accountDeletionMessage(result));
-          location.reload();
+          const report = await finishOwnAccountDeletion(uid, email);
+          if (report.ok) { alert(accountDeletionMessage(result)); location.reload(); } // reload = a fresh signed-out screen
+          else { resetDeleteAccountView(); showAccountCleanupResult(report); }
         } catch (err) {
           alert(err.message || withdrawErrorMessage('NETWORK'));
           resetDeleteAccountView();
@@ -11721,10 +12404,11 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
 
   async function openOfflineHomeRegion(destinationView = 'ride') {
     if (offlineRegionOpenInProgress) return;
+    const notify = message => (destinationView === 'ride' ? showRideNotice('offline-map', { text: message }) : toast(message));
     if (!getOfflineMapTestPlugin() && isPwaBrowser()) { // browser PWA: stored region on the same main map
       const pwaRegionId = $('#homeRegionSelect')?.value || '';
       if (!await activatePwaOfflineRegion(pwaRegionId)) {
-        toast('선택 지역의 오프라인 다운로드를 먼저 완료해 주세요.');
+        notify('선택 지역의 오프라인 다운로드를 먼저 완료해 주세요.');
         return;
       }
       mobileHomeRideOn(destinationView, 'offline');
@@ -11735,7 +12419,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     const plugin = getOfflineMapTestPlugin();
     const { payload, unavailableReason } = createOfflineRegionPayload(regionId, details || {});
     if (!payload || !plugin?.getOfflineStatus || !plugin?.showEmbeddedMap) {
-      toast(unavailableReason || 'Android 앱에서만 오프라인 지도를 열 수 있습니다.');
+      notify(unavailableReason || 'Android 앱에서만 오프라인 지도를 열 수 있습니다.');
       return;
     }
     offlineRegionOpenInProgress = true;
@@ -11745,7 +12429,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       const status = await withTimeout(plugin.getOfflineStatus({ regionId }), 8000, '상태 조회 시간이 초과되었습니다.');
       offlineRegionStatuses.set(regionId, status || {});
       if (!offlineUsable(status)) {
-        toast('선택 지역의 오프라인 다운로드를 먼저 완료해 주세요.');
+        notify('선택 지역의 오프라인 다운로드를 먼저 완료해 주세요.');
         return;
       }
       const embedded = nativeMapPlugin();
@@ -11754,10 +12438,10 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         await withTimeout(showNativeRegion(regionId, payload), 25000, '오프라인 지도를 여는 시간이 초과되었습니다.');
         mobileHomeRideOn(destinationView, 'offline');
       } else {
-        toast('이 앱 버전에서는 오프라인 지도를 열 수 없습니다. 앱을 업데이트해 주세요.');
+        notify('이 앱 버전에서는 오프라인 지도를 열 수 없습니다. 앱을 업데이트해 주세요.');
       }
     } catch (error) {
-      toast(error?.message || '오프라인 지도를 열지 못했습니다.');
+      notify(error?.message || '오프라인 지도를 열지 못했습니다.');
     } finally {
       offlineRegionOpenInProgress = false;
       updateMobileHomeMapModeUi();
@@ -11832,7 +12516,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       map.fitBounds(bounds, { padding: 90, duration: 900, maxZoom: 13 });
         requestCourseAutoBearing(state.points);
     }
-    toast(t('toastLoadedSaved'));
+    if (destinationView !== 'ride') toast(t('toastLoadedSaved')); // ride: the course name on the ride screen says it
     if (window.matchMedia('(max-width: 768px)').matches) {
       if (typeof setMobileAppView === 'function') {
         setMobileAppView(destinationView);
@@ -11865,8 +12549,22 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     }
   }
 
+  // 지도 → RIDE ON: the map exactly as it is (ski area, camera position / zoom / bearing, the course chosen on the map or
+  // none); no region fly and no course from the home screen. Recording starts with or without a course.
+  function mapRideOn() {
+    const select = $('#mobileMapCourseSelect');
+    const item = select && select.value !== '' ? state.saved[Number(select.value)] : null;
+    startRideOnSession('map');
+    const rideName = $('#rideCourseName');
+    if (rideName) rideName.textContent = item ? item.name : '코스를 선택하세요';
+    setMobileAppView('ride');
+  }
+
   function mobileHomeRideOn(destinationView = 'ride', rideSource = 'home') {
-    if (rideSource === 'home' && !$('#homeRegionSelect')?.value) { toast('지역을 선택하세요'); return; }
+    if (rideSource === 'home' && !$('#homeRegionSelect')?.value) {
+      if (destinationView === 'ride') showRideNotice('region-required'); else toast('지역을 선택하세요');
+      return;
+    }
     if (destinationView === 'ride') startRideOnSession(rideSource);
     const regionSel = $('#homeRegionSelect');
     const courseSel = $('#homeCourseSelect');
@@ -11984,7 +12682,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       else {
         void deactivateNativeMap();
         deactivatePwaOffline(); // browser PWA: back to the online style (no-op when it was not shown)
-        if (navigator.onLine === false) toast('인터넷에 연결되어 있지 않습니다. 이전에 본 지도 일부만 표시됩니다. 다운로드한 지도는 오프라인 3D로 이용해 주세요.');
+        if (navigator.onLine === false) showRideNotice('offline');
         mobileHomeRideOn('ride', 'home');
       }
     });
@@ -12549,6 +13247,10 @@ function buildProfileImageEditor() {
       <div class="pim-row"><input id="pimNicknameInput" type="text" minlength="1" maxlength="50" autocomplete="nickname" aria-labelledby="pimNicknameTitle" /><button id="pimNicknameSaveBtn" type="button" class="pim-secondary">저장</button></div>
       <small id="pimNicknameStatus" class="pim-status" role="status" aria-live="polite"></small>
     </section>
+    <section id="pimEmailSection" class="pim-section" aria-labelledby="pimEmailTitle" hidden>
+      <h3 id="pimEmailTitle" class="pim-section-title">이메일</h3>
+      <p class="pim-email"><span class="material-symbols-outlined" aria-hidden="true">lock</span><span id="pimEmailValue"></span></p>
+    </section>
     <section class="pim-section" aria-labelledby="pimImageTitle">
       <h3 id="pimImageTitle" class="pim-section-title">프로필 사진 등록</h3>
       <div class="pim-choice-btns"><button type="button" class="pim-secondary" data-pim-panel="photo" aria-expanded="false"><span class="material-symbols-outlined" aria-hidden="true">add_a_photo</span>사진 업로드</button><button type="button" class="pim-secondary" data-pim-panel="avatar" aria-expanded="false"><span class="material-symbols-outlined" aria-hidden="true">face</span>아바타 설정</button></div>
@@ -12568,6 +13270,10 @@ function buildProfileImageEditor() {
     <section class="pim-section pim-section-preview" aria-labelledby="pimPreviewTitle">
       <h3 id="pimPreviewTitle" class="pim-section-title">지도 표시 미리보기</h3>
       <div class="pim-map-strip"><div class="party-gps-marker pim-marker-sample" id="pimPreviewMarker"><span class="pgm-avatar"></span><span class="pgm-name"></span></div></div>
+    </section>
+    <section class="pim-section" aria-labelledby="pimOriginalTitle">
+      <h3 id="pimOriginalTitle" class="pim-section-title">원본 프로필 사진</h3>
+      <div class="pim-original"><img id="pimOriginalImg" alt="" draggable="false" hidden /><small id="pimOriginalEmpty" class="pim-hint">등록된 프로필 사진이 없습니다.</small></div>
     </section>
     <p id="pimError" class="pim-error" role="alert" hidden></p>
     <button id="pimSaveBtn" type="button" class="pim-primary pim-save-main">프로필 저장</button>
@@ -12618,6 +13324,7 @@ function openProfileImageEditor({ mode = 'edit' } = {}) {
   const uid = state.session?.user?.id;
   const mine = profileImageState.mine || (uid ? readMineCache(uid) : null);
   const currentSrc = profileImageSrc(mine, uid);
+  setProfileEditorOriginalUrl(null); // a photo picked in an earlier opening is not shown again
   Object.assign(profileEditor, { mode, avatarId: mine?.avatar_id ?? null, img: null, zoom: 1, ox: 0, oy: 0, saving: false, panel: null,
     // the image already on the server (edit mode) is shown, but only a NEW confirmed choice can be saved
     choice: null, current: currentSrc ? { kind: mine?.photo_path ? 'photo' : 'avatar', src: currentSrc } : null });
@@ -12626,11 +13333,16 @@ function openProfileImageEditor({ mode = 'edit' } = {}) {
   modal.hidden = false;
   document.body.classList.add('profile-image-open');
   const setup = mode === 'setup';
-  document.getElementById('pimTitle').textContent = setup ? '프로필 설정' : '프로필 이미지 변경';
+  document.getElementById('pimTitle').textContent = '프로필 설정';
   document.getElementById('pimIntro').hidden = !setup;
   document.getElementById('pimCloseBtn').hidden = setup;
   document.getElementById('pimLogoutBtn').hidden = !setup; // setup: the only way out besides saving
-  document.getElementById('pimNicknameSection').hidden = !setup; // account screen keeps its own nickname edit
+  // 프로필 설정 (account screen): nickname (saved with 저장), photo / avatar and the email, read-only (no change here)
+  document.getElementById('pimNicknameSection').hidden = false;
+  document.getElementById('pimNicknameTitle').textContent = setup ? '닉네임 등록' : '닉네임';
+  document.getElementById('pimNicknameSaveBtn').hidden = !setup; // edit: one 저장 for nickname + image
+  document.getElementById('pimEmailSection').hidden = setup;
+  document.getElementById('pimEmailValue').textContent = state.session?.user?.email || '';
   document.getElementById('pimNicknameInput').value = state.profile?.nickname || '';
   document.getElementById('pimNicknameStatus').textContent = '';
   document.getElementById('pimChoiceStatus').textContent = '';
@@ -12654,13 +13366,26 @@ function showProfileEditorError(message) {
   el.textContent = message || '';
   el.hidden = !message;
 }
-function profileEditorNickname() {
+function profileEditorNickname() { // the nickname field is shown in setup and in 프로필 설정 (account screen) alike
   const input = document.getElementById('pimNicknameInput');
-  return (profileEditor.mode === 'setup' && input ? input.value : state.profile?.nickname || '').trim();
+  return (input ? input.value : state.profile?.nickname || '').trim();
 }
+const profileEditorNicknameChanged = () => profileEditorNickname() !== (state.profile?.nickname || '');
 // Image shown in the preview: confirmed choice, else the image already saved (edit), else none (initial).
 function profileEditorChoiceSrc() {
   return profileEditor.choice?.src || profileEditor.current?.src || '';
+}
+function setProfileEditorOriginalUrl(url) {
+  if (profileEditor.originalUrl) URL.revokeObjectURL(profileEditor.originalUrl);
+  profileEditor.originalUrl = url || null;
+}
+// 원본 프로필 사진 card: a chosen avatar (confirmed, or highlighted in the avatar list) / the newly picked photo, whole /
+// the registered image (photo or avatar). Display only; what is saved is unchanged.
+function profileEditorOriginalSrc() {
+  if (profileEditor.choice?.kind === 'avatar') return profileEditor.choice.src;
+  if (profileEditor.panel === 'avatar' && PROFILE_AVATAR_IDS.includes(profileEditor.avatarId)) return profileAvatarSrc(profileEditor.avatarId);
+  if (profileEditor.img && profileEditor.originalUrl) return profileEditor.originalUrl;
+  return profileEditor.current?.src || '';
 }
 function renderProfileEditor() {
   if (!profileEditor.built) return;
@@ -12693,8 +13418,15 @@ function renderProfileEditor() {
   marker.style.setProperty('--pgm-color', partyMarkerColor(state.session?.user?.id || 'me'));
   marker.querySelector('.pgm-avatar').innerHTML = `<span class="pl-avatar"><span class="pl-avatar-initial">${escapeHtml(profileInitial(nickname))}</span>${src ? `<img class="pl-avatar-img" src="${escapeHtml(src)}" alt="" />` : ''}</span>`;
   marker.querySelector('.pgm-name').textContent = nickname;
-  const nickOk = profileEditor.mode !== 'setup' || (profileEditorNickname().length >= 1 && profileEditorNickname().length <= 50);
-  document.getElementById('pimSaveBtn').disabled = profileEditor.saving || !profileEditor.choice || !nickOk;
+  const originalSrc = profileEditorOriginalSrc();
+  const originalImg = document.getElementById('pimOriginalImg');
+  if (originalSrc && originalImg.getAttribute('src') !== originalSrc) originalImg.setAttribute('src', originalSrc);
+  originalImg.hidden = !originalSrc;
+  document.getElementById('pimOriginalEmpty').hidden = Boolean(originalSrc);
+  const nickOk = profileEditorNickname().length >= 1 && profileEditorNickname().length <= 50;
+  // setup: an image is required. 프로필 설정: a new image and / or a changed nickname.
+  const changed = Boolean(profileEditor.choice) || (profileEditor.mode !== 'setup' && profileEditorNicknameChanged());
+  document.getElementById('pimSaveBtn').disabled = profileEditor.saving || !changed || !nickOk;
 }
 // 선택 저장 (photo): the current crop becomes the confirmed choice (kept in memory, uploaded by 프로필 저장).
 async function confirmProfileEditorPhoto() {
@@ -12750,6 +13482,12 @@ async function loadProfileEditorPhoto(file) {
     c.height = Math.max(1, Math.round(img.naturalHeight * scale));
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
     Object.assign(profileEditor, { img: c, zoom: 1, ox: 0, oy: 0, panel: 'photo' });
+    // 원본 프로필 사진: the whole picture (not the circle crop), shown as soon as it is chosen
+    c.toBlob(blob => {
+      if (profileEditor.img !== c || !blob) return;
+      setProfileEditorOriginalUrl(URL.createObjectURL(blob));
+      renderProfileEditor();
+    }, 'image/jpeg', 0.9);
     document.getElementById('pimZoom').value = '1';
     renderProfileEditor();
   } catch {
@@ -12849,18 +13587,28 @@ async function saveProfileImage() {
   const client = supabaseClient;
   const uid = state.session?.user?.id;
   showProfileEditorError('');
-  if (!profileEditor.choice) { showProfileEditorError('프로필 사진 또는 아바타를 고른 뒤 [선택 저장]을 눌러 주세요.'); return; }
+  const nicknameChanged = profileEditorNicknameChanged();
+  if (!profileEditor.choice && (profileEditor.mode === 'setup' || !nicknameChanged)) {
+    showProfileEditorError(profileEditor.mode === 'setup' ? '프로필 사진 또는 아바타를 고른 뒤 [선택 저장]을 눌러 주세요.' : '변경된 내용이 없습니다.');
+    return;
+  }
   if (!client || !uid || offlineAccessActive || navigator.onLine === false) { showProfileEditorError('온라인 상태에서 저장할 수 있습니다. 네트워크 연결을 확인해 주세요.'); return; }
-  if (profileImageState.supported === false) { showProfileEditorError('서버 설정이 아직 적용되지 않아 저장할 수 없습니다. (관리자 적용 후 사용 가능)'); return; }
+  if (profileEditor.choice && profileImageState.supported === false) { showProfileEditorError('서버 설정이 아직 적용되지 않아 저장할 수 없습니다. (관리자 적용 후 사용 가능)'); return; }
   profileEditor.saving = true;
   renderProfileEditor();
   let uploadedPath = null, ownDataUrl = null;
   try {
     // required values first: a changed but unsaved nickname goes through the existing nickname logic
-    if (profileEditor.mode === 'setup') {
+    if (profileEditor.mode === 'setup' || nicknameChanged) {
       const nickname = profileEditorNickname();
       if (nickname.length < 1 || nickname.length > 50) throw new Error('닉네임은 1~50자로 입력해 주세요.');
       if (nickname !== (state.profile?.nickname || '') && !(await saveProfileEditorNickname())) throw new Error('닉네임을 저장하지 못했습니다. 닉네임 영역의 안내를 확인해 주세요.');
+    }
+    if (!profileEditor.choice) { // 프로필 설정: only the nickname changed (saved above by the existing nickname logic)
+      closeProfileImageEditor(true);
+      renderAccountProfileImage();
+      toast('프로필을 저장했습니다.');
+      return;
     }
     const choice = profileEditor.choice;
     let args;
@@ -12894,7 +13642,7 @@ async function saveProfileImage() {
     closeProfileImageEditor(true); // all required values saved -> the map screen is reachable
     renderAccountProfileImage();
     if (typeof renderPartyMain === 'function' && state.currentParty) renderPartyMain();
-    toast(wasSetup ? '프로필 설정을 완료했습니다.' : '프로필 이미지를 저장했습니다.');
+    toast(wasSetup ? '프로필 설정을 완료했습니다.' : '프로필을 저장했습니다.');
   } catch (error) {
     if (uploadedPath) void client.storage.from(PROFILE_PHOTO_BUCKET).remove([uploadedPath]).catch(() => {});
     showProfileEditorError(error?.message || '저장하지 못했습니다. 이전 프로필이 유지됩니다.');
@@ -13395,6 +14143,9 @@ function handlePartyGpsCoords(coords, timestamp = Date.now()) {
 }
 
 function handlePartyGeolocateEvent(event) {
+  // PWA: the party subscription and the map control share one GPS receiver, so the same fix arrives twice: handle it once.
+  if (event?.coords && Number(event.timestamp) === Number(partyGpsRuntime.lastFix?.timestamp)
+      && Number(event.coords.latitude) === partyGpsRuntime.lastFix?.lat && Number(event.coords.longitude) === partyGpsRuntime.lastFix?.lng) return;
   if (event?.coords) {
     handlePartyGpsCoords(event.coords, event.timestamp);
   }
@@ -14097,7 +14848,7 @@ function renderPartyLeader() {
     const setCourseError = message => {
       party.courseError = message;
       renderPartyLeader();
-      toast(message);
+      showRideNotice('party', { text: message }); // PARTY RIDE could not start: centred popup
     };
     if (!party.id || !supabaseClient || !state.session?.user || state.profile?.status !== 'approved' || party.leader_id !== state.session.user.id) {
       setCourseError('파티장 권한이 있는 승인 회원만 파티 RIDE ON을 실행할 수 있습니다.');
@@ -14153,7 +14904,8 @@ function renderPartyLeader() {
         const srcRegion = $('#region');
         if (targetRegion && srcRegion && srcRegion.value !== targetRegion && regions[targetRegion]) {
           srcRegion.value = targetRegion;
-          srcRegion.dispatchEvent(new Event('change'));
+          rideEntryRegionQuiet = true; // the ride starts right below: no region toast
+          try { srcRegion.dispatchEvent(new Event('change')); } finally { rideEntryRegionQuiet = false; }
         }
         applySavedRoute(selectedCourse, 'ride', 'party-leader');
       }
@@ -14345,7 +15097,8 @@ async function enterPartyCourseRide(course) {
   const targetRegion = course.region || (state.nativeMap.active ? state.nativeMap.regionId : '');
   if (targetRegion && srcRegion && srcRegion.value !== targetRegion && regions[targetRegion]) {
     srcRegion.value = targetRegion;
-    srcRegion.dispatchEvent(new Event('change'));
+    rideEntryRegionQuiet = true; // the ride starts right below: no region toast
+    try { srcRegion.dispatchEvent(new Event('change')); } finally { rideEntryRegionQuiet = false; }
   }
   applySavedRoute(course, 'ride', 'party-member');
 }
@@ -14384,11 +15137,11 @@ async function startPartyMemberRideOn() {
     party.sharedCourses = resolvePartySharedCourses(party);
     const activeCandidate = resolvePartyActiveCourse(party);
     if (!activeCandidate) {
-      toast('현재 활성화된 파티 코스가 없습니다.');
+      showRideNotice('party', { text: '현재 활성화된 파티 코스가 없습니다.' });
       return;
     }
     if (!isRideablePartyCourse(activeCandidate)) {
-      toast('활성 파티 코스의 경로 정보가 없습니다.');
+      showRideNotice('party', { text: '활성 파티 코스의 경로 정보가 없습니다.' });
       return;
     }
     const activeCourse = activeCandidate;
@@ -14399,8 +15152,8 @@ async function startPartyMemberRideOn() {
       syncPartyGpsRuntimeForCurrentParty();
       refreshCurrentPartyMemberLocations();
     }
-  } catch (error) {
-    toast(error?.message || '파티 활성 코스를 불러오지 못했습니다.');
+  } catch (error) { // incl. offline-map errors of enterPartyCourseRide
+    showRideNotice('party', { text: error?.message || '파티 활성 코스를 불러오지 못했습니다.' });
   } finally {
     if (button.isConnected) {
       button.removeAttribute('aria-busy');
@@ -14416,7 +15169,7 @@ async function startPartyMemberSelectedRideOn() {
   if (!party?.id || (button && button.disabled)) return;
   const course = getPartySelectedCourse(party);
   if (!course) {
-    toast('먼저 공유 코스를 선택하세요.');
+    showRideNotice('party', { text: '먼저 공유 코스를 선택하세요.' });
     updatePartyJoinedRideButtons();
     return;
   }
@@ -14427,7 +15180,7 @@ async function startPartyMemberSelectedRideOn() {
   try {
     await enterPartyCourseRide(course);
   } catch (error) {
-    toast(error?.message || '파티 코스를 열지 못했습니다.');
+    showRideNotice('party', { text: error?.message || '파티 코스를 열지 못했습니다.' });
   } finally {
     if (button?.isConnected) {
       button.removeAttribute('aria-busy');
@@ -15390,7 +16143,7 @@ async function startPartyMemberSelectedRideOn() {
   initBrowserBackGuard();
   initAuthConnectivityRevalidation();
 
-  initializeSupabase().finally(() => { void restoreGpsRecording(); });
+  initializeSupabase().finally(() => { void restoreGpsRecording(); void resumeAccountCleanup(); });
   // Android: regions downloaded on this device are known right at start-up, without waiting for the server.
   if (offlineDownloadPlugin()?.listOfflineRegions) void ensureLocalOfflineCatalog();
 })();

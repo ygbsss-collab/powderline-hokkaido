@@ -1,6 +1,9 @@
 import {convertRideFile, RideImportError} from '../dist/ride-activity-import.mjs';
 import {listRideActivities, getRideActivity, getRideActivityByFingerprint, fingerprintFile, saveRideActivity, deleteRideActivity,
-  listRideActivityEdits, saveRideActivityEdit, canEditRideActivity, RIDE_EDIT_LIMITS} from '../dist/ride-activity-store.mjs';
+  upsertGarminActivity, RIDE_ACTIVITY_SCHEMA_VERSION,
+  listRideActivityEdits, saveRideActivityEdit, canEditRideActivity, RIDE_EDIT_LIMITS, getOwnedRideActivity,
+  listUnownedGarminActivities, claimRideActivities, deleteOwnerRideActivities, countOwnerRideActivities,
+  closeRideActivityOwner} from '../dist/ride-activity-store.mjs';
 import {compressRidePhoto} from './ride-activity-photo.mjs';
 import {preloadShareCardAssets, renderShareCard, shareCardBlob} from './ride-activity-share-card.mjs';
 import {saveRideOnRecording} from '../dist/ride-on-activity.mjs';
@@ -8,14 +11,15 @@ import {GPS_LIFT_METHOD, loadLiftReference, RIDE_ANALYSIS_VERSION} from '../dist
 import {cancelAnalysisJob, runAnalysisInWorker} from './ride-analysis-runner.mjs';
 import * as V from '../dist/ride-activity-view.mjs';
 import * as RideMap from './ride-activity-map.mjs';
-import {garminState, onGarminChange, connectGarmin, importGarminActivities, GARMIN_STATUS} from './ride-garmin.mjs';
+import {garminState, onGarminChange, connectGarmin, disconnectGarmin, refreshGarminConnection, consumeGarminReturn,
+  setGarminImporter, GARMIN_STATUS, closeGarminAccount, syncGarminNow} from './ride-garmin.mjs';
 import {rideActivityToGpx, rideGpxFileName} from './ride-activity-gpx.mjs';
 
 // ---- ①~④ pipeline (unchanged behaviour) ----
 // Analyse again for a new analysis version, when lift data was unavailable (a failed request), or when a record that
 // matched no map region now matches one (the server region list arrived or a region was added after the record was
 // analysed). A region with no lift data at all (no_lift_data) and a ride with no runs are finished analyses.
-const needsAnalysis = activity => Boolean(activity)
+const needsAnalysis = activity => Boolean(activity) && activity.analysisState !== 'NO_GPS' // no route: Garmin statistics only
   && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== 'unavailable'
     && !(activity.summary.liftReferenceStatus === 'outside_known_regions' && V.resortOf(activity))
     && !activity.segments.some(segment => segment.type === 'LIFT' && !segment.liftId && segment.method !== GPS_LIFT_METHOD)); // lift id not stored yet: fill it once (a GPS-estimated lift has none)
@@ -29,17 +33,25 @@ const needsAnalysis = activity => Boolean(activity)
 // screen render never starts it again. A finished analysis whose lift data could not be loaded (request failed or timed
 // out: unavailable) keeps its GPS-only results; the lift data is tried again on later launches, at most MAX_AUTO_ATTEMPTS
 // times in all (liftTries).
+// Per account since account separation: powderline.myRideAnalysis.v1.<uid> (the older device-wide key is dropped once:
+// it only held retry counters). Nothing is read or written without a signed-in account.
 const ANALYSIS_RUNS_KEY = 'powderline.myRideAnalysis.v1';
 const MAX_AUTO_ATTEMPTS = 3;
+const closedOwners = new Set(); // accounts deleted on this device: nothing of theirs is written again
+const analysisRunsKey = () => { const uid = currentUserId(); return uid && !closedOwners.has(uid) ? `${ANALYSIS_RUNS_KEY}.${uid}` : null; };
 function analysisRuns() {
-  try { const runs = JSON.parse(localStorage.getItem(ANALYSIS_RUNS_KEY) || '{}'); return runs && typeof runs === 'object' ? runs : {}; }
+  const key = analysisRunsKey();
+  if (!key) return {};
+  try { const runs = JSON.parse(localStorage.getItem(key) || '{}'); return runs && typeof runs === 'object' ? runs : {}; }
   catch { return {}; }
 }
 function setAnalysisRun(id, run) {
+  const key = analysisRunsKey();
+  if (!key) return;
   try {
     const runs = analysisRuns();
     if (run) runs[id] = run; else delete runs[id];
-    localStorage.setItem(ANALYSIS_RUNS_KEY, JSON.stringify(runs));
+    localStorage.setItem(key, JSON.stringify(runs));
   } catch { /* storage unavailable: the session guards below still apply */ }
 }
 const analysisRun = id => { const run = analysisRuns()[id]; return run?.v === RIDE_ANALYSIS_VERSION ? run : null; };
@@ -91,11 +103,14 @@ const whenIdle = () => new Promise(resolve => {
   else setTimeout(resolve, 300);
 });
 
+const analysisOwner = new Map(); // queued id -> account it was queued for
 function queueAnalysis(activity, {manual = false} = {}) {
   if (!activity?.id || !needsAnalysis(activity) || analysisQueued.has(activity.id)) return;
+  if (!activity.ownerId || activity.ownerId !== currentUserId()) return; // only the signed-in account's own records
   if (!manual && (analysisTried.has(activity.id) || analysisGaveUp(activity.id) || liftRetriesUsedUp(activity))) return;
   analysisTried.add(activity.id);
   analysisQueued.add(activity.id);
+  analysisOwner.set(activity.id, activity.ownerId);
   analysisQueue.push(activity.id);
   void pumpAnalysis();
 }
@@ -107,9 +122,10 @@ async function pumpAnalysis() {
     while (analysisQueue.length) {
       const id = analysisQueue.shift();
       await whenIdle(); // the map / popup / other screens paint first
-      try { await analyzeLocally(id); }
+      try { if (analysisOwner.get(id) === currentUserId()) await analyzeLocally(id); } // account changed: skipped
       finally {
         analysisQueued.delete(id);
+        analysisOwner.delete(id);
         state.activities = null;
         if (screen && !screen.hidden && (state.view === 'list' || state.detailId === id)) void render({focus: false});
       }
@@ -120,7 +136,7 @@ async function pumpAnalysis() {
 function retryAnalysis(id) {
   analysisFailedNow.delete(id);
   setAnalysisRun(id, null);
-  void getRideActivity(id).then(activity => {
+  void getOwnedRideActivity(id, currentUserId()).then(activity => {
     queueAnalysis(activity, {manual: true});
     if (screen && !screen.hidden) void render({focus: false});
   });
@@ -130,6 +146,8 @@ function retryAnalysis(id) {
 // states of an older analysis version. Only with the full IndexedDB list in hand (a failed read deletes nothing); only
 // these states are removed, never an activity. An activity waiting / running in the queue keeps its state.
 function pruneAnalysisRuns(activities) {
+  const key = analysisRunsKey();
+  if (!key) return;
   const byId = new Map(activities.map(activity => [activity.id, activity]));
   const runs = analysisRuns();
   let changed = false;
@@ -141,15 +159,19 @@ function pruneAnalysisRuns(activities) {
     changed = true;
   }
   if (!changed) return;
-  try { localStorage.setItem(ANALYSIS_RUNS_KEY, JSON.stringify(runs)); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(key, JSON.stringify(runs)); } catch { /* storage unavailable */ }
 }
 
 // App start: resume what was left unfinished (saved but not analysed, interrupted, lift data retry, older records
 // stuck in the previous endless analysis). Waits for the map's region list / lift data source.
 let resumeTries = 0;
+// Only once the account is known (signed in / offline sign-in): its own unfinished records. Run again on account change.
 function resumePendingAnalyses() {
   if (!globalThis.PowderlineMapEngine) { if (++resumeTries < 10) setTimeout(resumePendingAnalyses, 3000); return; }
-  listRideActivities().then(all => {
+  const uid = currentUserId();
+  if (!uid || closedOwners.has(uid)) return; // 'powderline:accountchange' starts it when an account signs in
+  listRideActivities(uid).then(all => {
+    if (currentUserId() !== uid) return;
     pruneAnalysisRuns(all);
     all.forEach(activity => queueAnalysis(activity));
   }).catch(error => console.warn('RideActivity analysis resume skipped:', error));
@@ -157,6 +179,7 @@ function resumePendingAnalyses() {
 
 // 라이딩 종료 -> 저장: the raw GPS is stored and the save returns; the analysis follows in the background.
 async function saveAndAnalyzeRideOn(recording, details) {
+  if (!recording?.ownerId || closedOwners.has(recording.ownerId)) throw new Error('RIDE ON recording needs its account');
   const result = await saveRideOnRecording(recording, details);
   invalidate();
   if (result.activity) queueAnalysis(result.activity);
@@ -177,10 +200,39 @@ const F = (ko, ...args) => (I18N()?.format ? I18N().format(ko, ...args) : ko.rep
 const val = (value, unit) => { const u = unit ? (I18N()?.trIn ? I18N().trIn('unit', unit) : unit) : ''; return value == null ? '<span class="mr-na">—</span>' : `${esc(value)}${u ? `<small>${esc(u)}</small>` : ''}`; };
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
-const ALL_FILTERS = () => ({query: '', order: 'desc', year: 'all'});
+const ALL_FILTERS = () => ({query: '', order: 'desc', year: 'all', type: 'all'});
+
+// Garmin-provided statistics (garminStats) vs POWDERLINE's own analysis (summary): Garmin values are shown first where
+// they exist; absent values stay "—", nothing is computed in their place.
+const gStat = (a, field) => a.garminStats?.[field] ?? null;
+const sToMs = seconds => seconds == null ? null : seconds * 1000;
+function garminStatCells(a, stat, time) {
+  const g = a.garminStats || {};
+  const cells = [
+    ['운동 시간', g.durationS != null ? time(sToMs(g.durationS)) : null, 'mr-time'],
+    ['이동 시간', g.movingDurationS != null ? time(sToMs(g.movingDurationS)) : null, 'mr-time mr-accent'],
+    ['거리', g.distanceM != null ? val(V.km(g.distanceM), 'km') : null, 'mr-mid mr-accent'],
+    ['소모 칼로리', g.calories != null ? val(V.whole(g.calories), 'kcal') : null, 'mr-mid'],
+    ['평균 심박수', g.avgHeartRateBpm != null ? val(V.whole(g.avgHeartRateBpm), 'bpm') : null, 'mr-mid'],
+    ['최대 심박수', g.maxHeartRateBpm != null ? val(V.whole(g.maxHeartRateBpm), 'bpm') : null, 'mr-mid'],
+    ['평균 속도', g.avgSpeedMps != null ? val(V.kmh(g.avgSpeedMps), 'km/h') : null, 'mr-mid'],
+    ['최고 속도', g.maxSpeedMps != null ? val(V.kmh(g.maxSpeedMps), 'km/h') : null, 'mr-mid'],
+    ['누적 상승 고도', g.ascentM != null ? val(V.whole(g.ascentM), 'm') : null, 'mr-mid'],
+    ['누적 하강 고도', g.descentM != null ? val(V.whole(g.descentM), 'm') : null, 'mr-mid']];
+  return cells.filter(([, value]) => value != null).map(([label, value, cls]) => stat(L(label), value, cls)).join('');
+}
+function garminLaps(a) {
+  const laps = a.garminStats?.laps || [];
+  if (!laps.length) return '';
+  return `<div class="mr-runs">${laps.map((lap, i) => `<div class="mr-sub mr-pad-sm mr-row">
+    <div class="mr-h2"><span class="mr-run-no">L${i + 1}</span><div><b class="mr-block">${esc(lap.durationS != null ? V.formatDuration(lap.durationS * 1000) : '—')}</b>
+      <span class="mr-small">${esc([lap.distanceM != null ? `${V.km(lap.distanceM)} km` : null, lap.avgHeartRateBpm != null ? `${V.whole(lap.avgHeartRateBpm)} bpm` : null,
+        lap.calories != null ? `${V.whole(lap.calories)} kcal` : null].filter(Boolean).join(' · ') || '—')}</span></div></div>
+    <div class="mr-right"><b class="mr-accent mr-block">${lap.avgSpeedMps != null ? `${V.kmh(lap.avgSpeedMps)} km/h` : '—'}</b><span class="mr-small">${L('평균 속도')}</span></div></div>`).join('')}</div>`;
+}
 const state = {view: 'list', activities: null, detailId: null, filters: ALL_FILTERS(),
   pending: null, importing: false, returnFocus: null, sizes: new Map(), runModal: null, gpsModal: false, chart: null, runChart: null,
-  folds: {runs: false, stats: false}, // 개별 라이딩 구간 / 라이딩 통계: folded by default
+  folds: {runs: false, stats: false, garmin: false}, // 개별 라이딩 구간 / 라이딩 통계 / Garmin 제공 통계: folded by default
   edits: new Map(), editsUser: undefined, edit: null, // edits: visible title / memo / photo per activity; edit: the open draft
   share: null, deleteConfirm: false, deleting: false, deleteError: null, // share preview / detail deletion dialog
   gpx: null}; // GPX export sheet: {fileName, canShare, busy, error}
@@ -188,18 +240,118 @@ let screen = null;
 
 function invalidate() { state.activities = null; if (screen && !screen.hidden) void render({focus: false}); else void refreshEntry(); }
 
+// Garmin automatic import. Every activity type is kept; one MY RIDE record per Garmin activity
+// (source.fingerprint 'garmin:<activityKey>'), whichever of summary / file arrives first:
+//   importGarminSummary  summary only (no file yet, or none at all): a record with Garmin statistics, no route
+//   importGarminFile     the file: adds the route (if any) and the FIT session / lap statistics to the same record
+// Garmin statistics (garminStats) stay apart from POWDERLINE's analysis (summary); only received values are kept, no
+// GPS point is ever made up. A record with a route goes to the usual background analysis queue.
+const garminKey = item => (typeof item.activityKey === 'string' && item.activityKey ? item.activityKey : `row-${item.id}`);
+const garminText = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
+function garminSummaryStats(item) {
+  const stats = item.summaryStats && typeof item.summaryStats === 'object' ? item.summaryStats : {};
+  const values = {...stats, ...(item.durationSeconds != null && stats.durationS == null ? {durationS: item.durationSeconds} : {})};
+  return Object.keys(values).length ? {...values, sources: ['summary']} : null;
+}
+function mergeGarminStats(summary, fit) {
+  if (!summary && !fit) return null;
+  return {...(summary || {}), ...(fit || {}), laps: fit?.laps || [], sources: [...(summary?.sources || []), ...(fit?.sources || [])]};
+}
+const GARMIN_OUTCOME = {created: 'imported', updated: 'updated', unchanged: 'duplicate'};
+
+// Late summary (the file was already imported): only completes the existing record; never creates one, so a record
+// the user deleted is not brought back.
+const GARMIN_FINISHED = new Set(['imported', 'duplicate', 'skipped']);
+// owner = the account the Garmin sync run belongs to; it must still be the signed-in account (else nothing is written).
+function garminOwner(owner) {
+  const uid = currentUserId();
+  if (!owner || owner !== uid || closedOwners.has(owner)) throw Object.assign(new Error('Garmin import account changed'), {name: 'AccountChangedError'});
+  return owner;
+}
+async function importGarminSummary(item, owner = currentUserId()) {
+  owner = garminOwner(owner);
+  const stats = garminSummaryStats(item);
+  const type = garminText(item.activityType), name = garminText(item.activityName);
+  if (!stats && !type && !name) return null; // nothing received yet worth a record
+  const key = garminKey(item);
+  if (GARMIN_FINISHED.has(item.status) && !await getRideActivityByFingerprint(`garmin:${key}`, owner)) return null;
+  const startedAt = item.startTime || null;
+  const result = await upsertGarminActivity({schemaVersion: RIDE_ACTIVITY_SCHEMA_VERSION, id: crypto.randomUUID(), ownerId: owner,
+    name: name || L(V.activityTypeLabel(type ? type.toUpperCase() : 'RIDE')),
+    source: {format: 'GARMIN', fingerprint: `garmin:${key}`, provider: 'garmin', activityKey: key, activityType: type, activityName: name},
+    startedAt, endedAt: startedAt && stats?.durationS != null ? new Date(Date.parse(startedAt) + stats.durationS * 1000).toISOString() : null,
+    tracks: [], segments: [], garminStats: stats});
+  if (result.status !== 'unchanged') invalidate();
+  return GARMIN_OUTCOME[result.status];
+}
+
+async function importGarminFile(file, item = {}, owner = currentUserId()) {
+  owner = garminOwner(owner);
+  const format = (file.name.split('.').pop() || '').toUpperCase();
+  if (!['FIT', 'TCX', 'GPX'].includes(format)) return {result: 'unreadable', reason: 'unsupported_format'};
+  if (!file.size || file.size > MAX_FILE_BYTES) return {result: 'unreadable', reason: 'invalid_size'};
+  const fileFingerprint = await fingerprintFile(format, file);
+  const key = garminKey(item);
+  const own = await getRideActivityByFingerprint(`garmin:${key}`, owner);
+  // The same file chosen by hand earlier by this account (not via Garmin): already in its MY RIDE.
+  if (!own && await getRideActivityByFingerprint(fileFingerprint, owner)) return {result: 'duplicate', reason: null};
+  let activity;
+  try {
+    activity = await convertRideFile(file, {fingerprint: fileFingerprint, garmin: {activityKey: key,
+      activityType: garminText(item.activityType), activityName: garminText(item.activityName), startTime: item.startTime || null}});
+  } catch (error) {
+    if (!(error instanceof RideImportError)) throw error;
+    return {result: 'unreadable', reason: String(error.code || 'invalid_file').toLowerCase().slice(0, 40)};
+  }
+  garminOwner(owner); // still the same account after reading the file
+  const result = await upsertGarminActivity({...activity, ownerId: owner, garminStats: mergeGarminStats(garminSummaryStats(item), activity.garminStats)});
+  if (result.activity?.analysisState === 'READY' && needsAnalysis(result.activity)) queueAnalysis(result.activity);
+  if (result.status !== 'unchanged') invalidate();
+  return {result: GARMIN_OUTCOME[result.status], reason: null};
+}
+
 // Signed-in user (app.js, read-only); null when signed out. Edits of records owned by another account stay hidden.
 const currentUserId = () => { try { return window.PowderlineAccount?.userId?.() || null; } catch { return null; } };
 
+// The signed-in account's own records only; nothing without an account (not even while the sign-in is being checked).
 async function loadActivities() {
+  syncAccount();
   const uid = currentUserId();
+  if (!uid) { state.activities = []; state.edits = new Map(); state.editsUser = null; return state.activities; }
   if (!state.activities || state.editsUser !== uid) {
-    state.activities = await listRideActivities();
+    const list = await listRideActivities(uid);
+    let edits;
+    try { edits = await listRideActivityEdits({userId: uid}); } catch (error) { console.warn('MY RIDE edits unavailable:', error?.name); edits = new Map(); }
+    if (currentUserId() !== uid) return []; // the account changed while reading: show nothing of the previous one
+    state.activities = list;
     revokePhotoUrls();
-    try { state.edits = await listRideActivityEdits({userId: uid}); } catch (error) { console.warn('MY RIDE edits unavailable:', error?.name); state.edits = new Map(); }
+    state.edits = edits;
     state.editsUser = uid;
   }
   return state.activities;
+}
+const ownedActivity = id => getOwnedRideActivity(id, currentUserId());
+
+// ---- account change (sign-in / sign-out / another account): the previous account's work stops, nothing of it stays on
+// screen; queued or running analyses are cancelled (a late result only updates that account's own existing record).
+let activeAccount;
+function syncAccount() {
+  const uid = currentUserId();
+  if (uid === activeAccount) return false;
+  const first = activeAccount === undefined;
+  activeAccount = uid;
+  for (const id of analysisQueued) { try { cancelAnalysisJob(id); } catch { /* not running */ } }
+  analysisQueue.length = 0;
+  analysisQueued.clear();
+  analysisOwner.clear();
+  analysisTried.clear();
+  analysisFailedNow.clear();
+  state.activities = null; state.edits = new Map(); state.editsUser = null;
+  revokePhotoUrls();
+  if (!first && screen && !screen.hidden) close();
+  if (uid) setTimeout(resumePendingAnalyses, 1500);
+  void refreshEntry();
+  return true;
 }
 
 // ---- edits: shown title / photo / memo (the activity record keeps its own name) ----
@@ -269,11 +421,22 @@ function legend(activity) {
 }
 
 // Both charts share the stored activity's real-time axis. Gap values are display-only linear estimates.
+function plainPieces(series, key) {
+  const pieces = [];
+  let piece = null;
+  for (const p of series) {
+    if (!piece || p.gapBefore) pieces.push(piece = {type: 'RUN', points: []});
+    if (Number.isFinite(p[key])) piece.points.push({x: p.x, y: p[key]});
+  }
+  return pieces;
+}
 function chart(series, key, x0, x1, timeline, activity, {fill = false} = {}) {
   const span = Math.max(x1 - x0, 1);
   const X = x => ((x - x0) / span * 300).toFixed(1);
   const value = (t, estimated) => V.displayValueAt(series, key, t, {interpolate: estimated});
-  const pieces = timeline.map(e => {
+  // General sports have no segments (no timeline): the recorded samples themselves, one line per stretch between GPS
+  // gaps / pauses, in the accent colour. Winter activities keep the per-segment pieces below.
+  const pieces = !timeline.length ? plainPieces(series, key) : timeline.map(e => {
     const inferred = e.gap || e.estimated || !e.measured;
     const samples = inferred ? [] : series.filter(p => p.x > e.t0 && p.x < e.t1 && Number.isFinite(p[key]));
     const points = [{x: e.t0, y: value(e.t0, inferred)}, ...samples.map(p => ({x: p.x, y: p[key]})),
@@ -302,18 +465,29 @@ function rideCard(activity) {
     : {pending: `<span class="mr-badge">${L('분석 대기')}</span>`, running: `<span class="mr-badge">${L('분석 중')}</span>`,
       failed: `<span class="mr-badge">${L('분석 실패')}</span>`}[analysisStatus(activity)] || '';
   const thumb = photoUrl(activity, 'thumb');
+  const typeKey = V.activityTypeKey(activity), route = V.hasRoute(activity);
+  const typeTag = typeKey !== 'RIDE' ? `<span class="mr-source mr-type-tag">${icon(V.activityTypeIcon(typeKey))}${esc(L(V.activityTypeLabel(typeKey)))}</span>` : '';
   return `<button type="button" class="mr-card mr-ride-card" data-action="open-detail" data-id="${esc(activity.id)}">
-    <div class="mr-ride-thumb">${thumb ? `<img class="mr-thumb-photo" src="${thumb}" alt="" loading="lazy" decoding="async">` : routeSvg(activity, {w: 320, h: 160, cls: 'mr-thumb-svg'})}
-      <div class="mr-thumb-tags"><span class="mr-source ${V.isExternal(activity) ? 'mr-source-ext' : ''}">${esc(L(V.sourceLabel(activity)))}</span>${status}</div>
-      <span class="mr-thumb-note">${L(thumb ? '라이딩 사진' : 'GPS 경로 썸네일')}</span></div>
+    <div class="mr-ride-thumb">${thumb ? `<img class="mr-thumb-photo" src="${thumb}" alt="" loading="lazy" decoding="async">`
+      : route ? routeSvg(activity, {w: 320, h: 160, cls: 'mr-thumb-svg'}) : `<div class="mr-thumb-svg mr-thumb-type">${icon(V.activityTypeIcon(typeKey))}</div>`}
+      <div class="mr-thumb-tags"><span class="mr-source ${V.isExternal(activity) ? 'mr-source-ext' : ''}">${esc(L(V.sourceLabel(activity)))}</span>${typeTag}${status}</div>
+      <span class="mr-thumb-note">${L(thumb ? '라이딩 사진' : route ? 'GPS 경로 썸네일' : 'GPS 경로 없음')}</span></div>
     <div class="mr-ride-body">
       <div><div class="mr-ride-meta"><span class="mr-resort">${esc(L(resort?.name || '위치 미확인'))}</span><span class="mr-date">${esc(L(V.dateLabel(activity)))}</span></div>
       <h3 class="mr-ride-name">${esc(shownTitle(activity))}</h3></div>
-      <div class="mr-ride-stats">
+      <div class="mr-ride-stats">${!route ? `
+        <div><span>${LS('운동 시간')}</span><b>${esc(V.formatShortDuration(sToMs(gStat(activity, 'durationS'))))}</b></div>
+        <div><span>${LS('거리')}</span><b>${val(V.km(gStat(activity, 'distanceM')), 'km')}</b></div>
+        <div><span>${LS('소모 칼로리')}</span><b>${val(V.whole(gStat(activity, 'calories')), 'kcal')}</b></div>
+        <div><span>${LS('평균 심박수')}</span><b class="mr-accent">${val(V.whole(gStat(activity, 'avgHeartRateBpm')), 'bpm')}</b></div>` : V.isGeneralSport(activity) ? `
+        <div><span>${LS('이동 거리')}</span><b>${val(V.km(gStat(activity, 'distanceM') ?? s.totalDistanceM), 'km')}</b></div>
+        <div><span>${LS('이동 시간')}</span><b>${esc(V.formatShortDuration(sToMs(gStat(activity, 'movingDurationS')) ?? s.movingMs))}</b></div>
+        <div><span>${LS('평균 속도')}</span><b>${val(V.kmh(gStat(activity, 'avgSpeedMps') ?? s.averageSpeedMps), 'km/h')}</b></div>
+        <div><span>${LS('누적 상승')}</span><b class="mr-accent">${val(V.whole(gStat(activity, 'ascentM') ?? s.totalAscentM), 'm')}</b></div>` : `
         <div><span>${LS('활주 거리')}</span><b>${val(V.km(s.runDistanceM), 'km')}</b></div>
         <div><span>${LS('최고 속도')}</span><b>${val(V.kmh(s.maxSpeedMps), 'km/h')}</b></div>
         <div><span>${LS('하강 고도')}</span><b class="mr-accent">${val(V.whole(s.descentM), 'm')}</b></div>
-        <div><span>${LS('라이딩')}</span><b>${val(s.rideCount, '회')}</b></div>
+        <div><span>${LS('라이딩')}</span><b>${val(s.rideCount, '회')}</b></div>`}
       </div></div></button>`;
 }
 
@@ -321,6 +495,8 @@ function listView(all) {
   const f = state.filters;
   const years = V.yearsOf(all);
   if (f.year !== 'all' && !years.includes(Number(f.year))) f.year = 'all'; // the last record of that year was deleted
+  const types = V.activityTypeOptions(all);
+  if (f.type !== 'all' && !types.some(t => t.key === f.type)) f.type = 'all'; // the last record of that type was deleted
   const shown = V.filterActivities(all.map(a => editOf(a)?.title ? {...a, name: titleOf(a)} : a), f); // search covers season ("25/26"), date, resort and (edited) title
   const stats = V.seasonStats(shown);
   const isAll = !f.query.trim() && f.order === 'desc' && f.year === 'all';
@@ -351,6 +527,9 @@ function listView(all) {
       <p>${L('RIDE ON으로 직접 기록하거나, 외부 GPS 파일 또는 Garmin 연동으로 기록을 가져와 상세 분석을 시작하세요.')}</p>
       <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon('upload_file')}<span>${L('외부 GPS 기록 가져오기')}</span></button>
     </section>` : `<section class="mr-controls">
+      <label class="mr-type${f.type !== 'all' ? ' is-on' : ''}">${icon(f.type === 'all' ? 'apps' : V.activityTypeIcon(f.type), 'mr-type-icon')}<select data-input="type" aria-label="${L('활동 종류 선택')}">
+        <option value="all"${f.type === 'all' ? ' selected' : ''}>${esc(F('전체 활동 ({0})', all.length))}</option>${types.map(t => `<option value="${esc(t.key)}"${t.key === f.type ? ' selected' : ''}>${esc(`${L(t.label)} (${t.count})`)}</option>`).join('')}
+      </select>${icon('expand_more', 'mr-type-caret')}</label>
       <div class="mr-search-row">
         <label class="mr-search">${icon('search')}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="${L('시즌(25/26), 날짜, 스키장명, 제목 검색')}" aria-label="${L('라이딩 기록 검색')}"></label>
         <button type="button" class="mr-tool" data-action="sort">${icon('swap_vert', 'mr-accent')}<span>${L(f.order === 'desc' ? '최신순' : '오래된 순')}</span></button>
@@ -360,23 +539,38 @@ function listView(all) {
   </main>`;
 }
 
-// Garmin Connect: the whole card is one button (Garmin Connect app icon + label). State and actions live in ride-garmin.mjs.
-// 미연동 -> "Garmin Connect 연결" (connect handler; before API approval it only shows the 준비 중 notice).
-// 연동됨 / 동기화 중 are reached only by a real link: never shown as connected otherwise.
+// Garmin notice: fixed text, or result parts {text, values} (counts stay values; only the wording is translated).
+const garminNotice = notice => Array.isArray(notice)
+  ? notice.map(part => typeof part === 'string' ? L(part) : F(part.text, ...(part.values || []))).join(' ') : L(notice);
+
+// Garmin account connection controls. The connected state is confirmed by the server.
 const GARMIN_LOGO = './images/garmin-connect.png';
 function garminCard() {
   const g = garminState();
-  const syncing = g.status === GARMIN_STATUS.SYNCING;
+  const busy = g.status === GARMIN_STATUS.CONNECTING || g.status === GARMIN_STATUS.DISCONNECTING;
   const connected = g.status === GARMIN_STATUS.CONNECTED;
-  const label = syncing ? 'Garmin 기록 가져오는 중' : connected ? 'Garmin 기록 가져오기' : 'Garmin Connect 연결';
-  const action = syncing ? '' : connected ? 'garmin-import' : 'garmin-connect';
-  const logo = syncing ? icon('progress_activity', 'mr-spin')
-    : `<img class="mr-garmin-logo" src="${GARMIN_LOGO}" alt="" width="24" height="24" decoding="async">${icon('watch', 'mr-garmin-fallback')}`;
-  return `<button type="button" class="mr-card mr-garmin-btn is-${esc(g.status)}"${action ? ` data-action="${action}"` : ' disabled aria-busy="true"'}>
-      ${logo}<span>${L(label)}</span></button>
-    ${g.notice ? `<p class="mr-garmin-notice" role="status" aria-live="polite">${icon('info')}<span>${L(g.notice)}</span></p>` : ''}`;
+  const title = g.status === GARMIN_STATUS.CONNECTING ? 'Garmin Connect 연결 중'
+    : g.status === GARMIN_STATUS.DISCONNECTING ? 'Garmin Connect 연결 해제 중'
+    : connected && g.syncing ? 'Garmin 기록 가져오는 중'
+    // "Connected" only once ACTIVITY_EXPORT is confirmed; until then the card says what is still missing.
+    : connected && g.reauthRequired ? 'Garmin 재연결 필요'
+    : connected && g.permission === 'denied' ? 'Garmin 활동 공유 권한 필요'
+    : connected && g.permission !== 'granted' ? 'Garmin 권한 확인 중'
+    : connected ? 'Garmin Connect 연결 완료'
+    : g.status === GARMIN_STATUS.FAILED ? 'Garmin Connect 연결 실패' : 'Garmin Connect';
+  // Connected: two 32 px icon buttons (no text): sky-blue sync = import new Garmin activities now (spins while running),
+  // red sync_disabled = disconnect (asks first). Otherwise the connect button as before.
+  const actions = connected
+    ? `<div class="mr-garmin-icons">
+      <button type="button" class="mr-garmin-icon-btn is-sync" data-action="garmin-sync" aria-label="${esc(L('Garmin 새 기록 가져오기'))}" title="${esc(L('Garmin 새 기록 가져오기'))}"${g.syncing ? ' disabled aria-busy="true"' : ''}>${icon('sync', g.syncing ? 'mr-spin' : '')}</button>
+      <button type="button" class="mr-garmin-icon-btn is-disconnect" data-action="garmin-disconnect" aria-label="${esc(L('Garmin 연결 해제'))}" title="${esc(L('Garmin 연결 해제'))}"${g.syncing ? ' disabled' : ''}>${icon('sync_disabled')}</button></div>`
+    : `<button type="button" class="mr-btn mr-btn-primary mr-garmin-action" data-action="garmin-connect"${busy ? ' disabled aria-busy="true"' : ''}>${busy ? icon('progress_activity', 'mr-spin') : ''}<span>${L('Garmin Connect 연결')}</span></button>`;
+  return `<section class="mr-card mr-garmin-panel is-${esc(g.status)}">
+    <div class="mr-garmin-heading"><img class="mr-garmin-logo" src="${GARMIN_LOGO}" alt="" width="24" height="24" decoding="async">${icon('watch', 'mr-garmin-fallback')}<span>${L(title)}</span></div>
+    ${actions}
+    ${g.notice ? `<p class="mr-garmin-notice" role="status" aria-live="polite">${icon('info')}<span>${esc(garminNotice(g.notice))}</span></p>` : ''}
+  </section>`;
 }
-
 // ---- 10. import ----
 function importView() {
   const p = state.pending;
@@ -460,10 +654,19 @@ function detailView(a) {
   const photo = photoUrl(a, 'blob'), memo = editOf(a)?.memo;
   const stat = (label, value, cls = '', hl = false) => `<div class="mr-stat${hl ? ' mr-stat-hl' : ''}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
   const time = ms => esc(V.formatDuration(ms));
-  const notice = untimed ? `<p class="mr-note">${icon('schedule')}${L('시각 정보가 없는 기록입니다. 전체 경로 표시만 지원하며 통계·구간 분석·리플레이는 제공되지 않습니다.')}</p>`
+  const general = V.isGeneralSport(a); // Garmin non-winter activity: general GPS statistics, no lift / run analysis
+  const route = V.hasRoute(a); // false: Garmin manual / indoor activity, no map / route / replay
+  const garminBody = a.garminStats ? `<div class="mr-stat-grid mr-stat-4">${garminStatCells(a, stat, time)}</div>
+      ${garminLaps(a) ? `<div class="mr-sub mr-pad-sm"><b class="mr-h3-sm">${esc(F('랩 {0}개', a.garminStats.laps.length))}</b></div>${garminLaps(a)}` : ''}
+      <p class="mr-small">${L(route ? 'Garmin이 기록한 값입니다. 아래 POWDERLINE 분석은 GPS 경로로 따로 계산합니다.' : 'Garmin이 기록한 값입니다.')}</p>` : '';
+  // With a route the Garmin values are a fold next to POWDERLINE's analysis; without one they are the whole record.
+  const garminFold = !garminBody ? '' : route ? fold('garmin', 'Garmin 제공 통계', L('Garmin 기록'), garminBody)
+    : `<section class="mr-card mr-pad mr-stack-sm"><div class="mr-h2">${icon('watch', 'mr-accent')}<h3 class="mr-h2-text">${L('Garmin 제공 통계')}</h3></div>${garminBody}</section>`;
+  const notice = !route ? `<p class="mr-note">${icon('location_off')}${L('GPS 경로가 없는 활동입니다. 지도와 경로 분석 없이 Garmin이 제공한 운동 통계만 표시합니다.')}</p>`
+    : untimed ? `<p class="mr-note">${icon('schedule')}${L('시각 정보가 없는 기록입니다. 전체 경로 표시만 지원하며 통계·구간 분석·리플레이는 제공되지 않습니다.')}</p>`
     : analysisStatus(a) === 'failed' ? `<div class="mr-note" role="alert">${icon('error')}<span>${L('구간 분석을 완료하지 못했습니다. 저장된 GPS 기록으로 다시 분석할 수 있습니다.')}</span><button type="button" class="mr-pill" data-action="retry-analysis">${L('다시 시도')}</button></div>`
     : analysisStatus(a) !== 'done' ? `<p class="mr-note">${icon('progress_activity', 'mr-spin')}${L('구간 분석 중입니다…')}</p>`
-    : s.liftReferenceStatus && s.liftReferenceStatus !== 'available' ? `<p class="mr-note">${icon('info')}${L('리프트 데이터가 없는 지역이라 리프트는 이동 패턴으로만 구분했습니다.')}</p>` : '';
+    : !general && s.liftReferenceStatus && s.liftReferenceStatus !== 'available' ? `<p class="mr-note">${icon('info')}${L('리프트 데이터가 없는 지역이라 리프트는 이동 패턴으로만 구분했습니다.')}</p>` : '';
   return `${header({kicker: 'RIDE DETAILS', title: '라이딩 상세 분석',
     actions: `${editable ? `<button type="button" class="mr-pill" data-action="edit">${icon('edit')}<span>${L('편집')}</span></button>`
       : `<button type="button" class="mr-pill mr-soon" disabled aria-disabled="true" title="${L('다른 계정의 기록은 편집할 수 없습니다')}">${icon('edit')}<span>${L('편집')}</span></button>`}${editable
@@ -474,7 +677,19 @@ function detailView(a) {
         <span class="mr-source ${V.isExternal(a) ? 'mr-source-ext' : ''}">${a.source.format === 'RIDE_ON' ? 'RIDE ON' : esc(L(V.sourceLabel(a)))}</span></div>
       ${photo ? `<img class="mr-hero-photo" src="${photo}" alt="${L('라이딩 사진')}" decoding="async">` : ''}
       <h2>${esc(shownTitle(a))}</h2>
-      ${untimed ? '' : `<div class="mr-key-stats">
+      ${!route ? `<div class="mr-key-stats">
+        <div><span>${LS('운동 시간')}</span><b class="mr-accent">${esc(V.formatShortDuration(sToMs(gStat(a, 'durationS'))))}</b></div>
+        <div><span>${LS('거리')}</span><b>${val(V.km(gStat(a, 'distanceM')), 'km')}</b></div>
+        <div><span>${LS('소모 칼로리')}</span><b>${val(V.whole(gStat(a, 'calories')), 'kcal')}</b></div>
+        <div><span>${LS('평균 심박수')}</span><b>${val(V.whole(gStat(a, 'avgHeartRateBpm')), 'bpm')}</b></div>
+        <div><span>${LS('최대 심박수')}</span><b class="mr-ok">${val(V.whole(gStat(a, 'maxHeartRateBpm')), 'bpm')}</b></div>
+      </div>` : untimed ? '' : general ? `<div class="mr-key-stats">
+        <div><span>${LS('이동 거리')}</span><b class="mr-accent">${val(V.km(gStat(a, 'distanceM') ?? s.totalDistanceM), 'km')}</b></div>
+        <div><span>${LS('이동 시간')}</span><b>${esc(V.formatShortDuration(sToMs(gStat(a, 'movingDurationS')) ?? s.movingMs))}</b></div>
+        <div><span>${LS('평균 속도')}</span><b>${val(V.kmh(gStat(a, 'avgSpeedMps') ?? s.averageSpeedMps), 'km/h')}</b></div>
+        <div><span>${LS('최고 속도')}</span><b>${val(V.kmh(gStat(a, 'maxSpeedMps') ?? s.totalMaxSpeedMps), 'km/h')}</b></div>
+        <div><span>${LS('누적 상승')}</span><b class="mr-ok">${val(V.whole(gStat(a, 'ascentM') ?? s.totalAscentM), 'm')}</b></div>
+      </div>` : `<div class="mr-key-stats">
         <div><span>${LS('활주 거리')}</span><b class="mr-accent">${val(V.km(s.runDistanceM), 'km')}</b></div>
         <div><span>${LS('최고 고도')}</span><b>${val(V.whole(s.highestElevationM), 'm')}</b></div>
         <div><span>${LS('최고 속도')}</span><b>${val(V.kmh(s.maxSpeedMps), 'km/h')}</b></div>
@@ -483,11 +698,27 @@ function detailView(a) {
       </div>`}
     </section>
     ${notice}
-    <section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon('terrain', 'mr-accent')}<h3>${L('GPS 경로')}</h3></div>
+    ${route ? `<section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon('terrain', 'mr-accent')}<h3>${L('GPS 경로')}</h3></div>
       <button type="button" class="mr-fold-btn" data-action="open-gps" aria-haspopup="dialog">${L('상세보기')}${icon('open_in_full')}</button></div></section>
     <button type="button" class="mr-card mr-gps-summary mr-gpx-export" data-action="export-gpx" aria-haspopup="dialog">
-      <span class="mr-h2">${icon('download', 'mr-accent')}<span class="mr-h2-text">${L('GPX 경로 내보내기')}</span></span>${icon('chevron_right', 'mr-gpx-chevron')}</button>
-    ${untimed ? '' : `${fold('runs', '개별 라이딩 구간', F('총 {0}회', runs.length), `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
+      <span class="mr-h2">${icon('download', 'mr-accent')}<span class="mr-h2-text">${L('GPX 경로 내보내기')}</span></span>${icon('chevron_right', 'mr-gpx-chevron')}</button>` : ''}
+    ${garminFold}
+    ${untimed ? '' : general ? fold('stats', '활동 통계', hr ? L('심박 데이터 기록됨') : '', `<div class="mr-stat-grid mr-stat-4">
+        ${stat(L('총 이동 거리'), val(V.km(s.totalDistanceM), 'km'), 'mr-mid mr-accent', true)}
+        ${stat(L('평균 속도'), val(V.kmh(s.averageSpeedMps), 'km/h'), 'mr-mid')}
+        ${stat(L('최고 속도'), val(V.kmh(s.totalMaxSpeedMps), 'km/h'), 'mr-mid')}
+        ${stat(L('최고 고도'), val(V.whole(s.highestElevationM), 'm'), 'mr-mid')}
+        ${stat(L('누적 상승 고도'), val(V.whole(s.totalAscentM), 'm'), 'mr-mid mr-accent')}
+        ${stat(L('누적 하강 고도'), val(V.whole(s.totalDescentM), 'm'), 'mr-mid')}
+        ${stat(L('전체 시간'), time(s.totalElapsedMs), 'mr-time')}
+        ${stat(L('이동 시간'), time(s.movingMs), 'mr-time mr-accent')}
+        ${stat(L('휴식 시간'), time(s.stopDurationMs), 'mr-time mr-rest')}
+        ${stat(L('일시정지 시간'), time(s.pauseDurationMs), 'mr-time mr-muted')}
+        ${stat(L('기록 공백 시간'), time(s.gpsGapDurationMs), 'mr-time mr-gap')}
+      </div>
+      ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon('favorite', 'mr-err mr-fill')}<div><b class="mr-block">${L('심박수 (HEART RATE)')}</b><span class="mr-small">${L('기록 파일의 심박 데이터')}</span></div></div>
+        <div class="mr-right"><b class="mr-block">${esc(F('평균 {0} bpm', hr.avg))}</b><span class="mr-small">${esc(F('최대 {0} bpm', hr.max))}</span></div></div>` : ''}`)
+      : `${fold('runs', '개별 라이딩 구간', F('총 {0}회', runs.length), `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
         <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${esc(runTitle(r))}</b>
           <span class="mr-small">${esc(F('거리 {0}km · 하강 {1}m · {2}', V.km(r.distanceM) ?? '—', V.whole(r.dropM) ?? '—', V.formatDuration(r.durationMs)))}</span></div></div>
         <div class="mr-right"><b class="mr-accent mr-block">${V.kmh(r.maxSpeedMps) ?? '—'} km/h</b><span class="mr-small">${L('최고 속도')}</span></div></button>`).join('')
@@ -818,11 +1049,12 @@ function toggleFold(button) {
 
 // Readout + elevation / speed charts of one chart context (the whole ride, or one run in the modal).
 function chartsBlock(c, s, range) {
+  const maxSpeed = s.sportKind === 'general' ? s.totalMaxSpeedMps : s.maxSpeedMps; // general: no runs, the whole record
   return `<div class="mr-charts" data-charts>
     <div class="mr-readout" data-readout aria-live="polite">${L('시각 · 고도 · 속도')}</div>
     <div class="mr-chart-grid">
       <div class="mr-chart-row"><div class="mr-row"><b>${L('고도')}</b><span class="mr-mono mr-accent">${range ? `${V.whole(range.min)}m – ${V.whole(range.max)}m` : '—'}</span></div>${chart(c.series, 'elevation', c.x0, c.x1, c.timeline, c.activity, {fill: true})}</div>
-      <div class="mr-chart-row"><div class="mr-row"><b>${L('속도')}</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${V.kmh(s.maxSpeedMps)} km/h` : '—'}</span></div>${chart(c.series, 'speed', c.x0, c.x1, c.timeline, c.activity)}</div>
+      <div class="mr-chart-row"><div class="mr-row"><b>${L('속도')}</b><span class="mr-mono mr-ok">${maxSpeed != null ? `MAX ${V.kmh(maxSpeed)} km/h` : '—'}</span></div>${chart(c.series, 'speed', c.x0, c.x1, c.timeline, c.activity)}</div>
     </div></div>`;
 }
 
@@ -894,11 +1126,11 @@ async function render({focus = true} = {}) {
       if (!state.share) { state.view = 'detail'; return render({focus}); }
       html = shareView();
     } else if (state.view === 'edit') {
-      const activity = state.edit && ((await loadActivities()).find(a => a.id === state.edit.activityId) || await getRideActivity(state.edit.activityId));
+      const activity = state.edit && ((await loadActivities()).find(a => a.id === state.edit.activityId) || await ownedActivity(state.edit.activityId));
       if (!activity) { dropEdit(); state.view = 'list'; return render({focus}); }
       html = editView(activity);
     } else if (state.view === 'detail') {
-      const activity = (await loadActivities()).find(a => a.id === state.detailId) || await getRideActivity(state.detailId);
+      const activity = (await loadActivities()).find(a => a.id === state.detailId) || await ownedActivity(state.detailId);
       if (!activity) { state.view = 'list'; return render({focus}); }
       html = detailView(activity);
       state.mapActivity = activity;
@@ -951,24 +1183,28 @@ function showAt(t, {exact = false, c = activeChart()} = {}) {
   state.lastCursor = {t, c};
   const entry = V.timelineAt(c.timeline, t);
   const hit = V.sampleAt(c.series, t);
-  const measured = Boolean(entry?.measured && hit?.sample && !hit.gap);
+  const plain = !c.timeline.length; // general sport: no segments, the samples alone
+  const measured = Boolean((plain || entry?.measured) && hit?.sample && !hit.gap);
   const x = measured && !exact ? hit.sample.x : t;
   const at = Math.min(1, Math.max(0, (x - c.x0) / Math.max(c.x1 - c.x0, 1)));
   const root = screen.querySelector(c.root) || screen;
   root.querySelectorAll('.mr-chart-box .mr-cursor').forEach(cursor => {
     cursor.hidden = false; cursor.style.left = `${(at * 100).toFixed(2)}%`;
-    cursor.style.borderLeftColor = V.SEGMENT_STYLE[entry?.type || 'UNKNOWN'].color;
+    cursor.style.borderLeftColor = V.SEGMENT_STYLE[entry?.type || (plain ? 'RUN' : 'UNKNOWN')].color;
   });
   const out = root.querySelector('[data-readout]');
-  if (out && entry) {
-    const style = V.SEGMENT_STYLE[entry.type];
+  if (out && (entry || plain)) {
     const inferred = !measured;
     const kind = inferred ? `<em class="mr-kind is-est">${L('추정 위치·값')}</em>` : `<em class="mr-kind">${L('실제 기록')}</em>`;
     const z = inferred ? V.displayValueAt(c.series, 'elevation', t, {interpolate: true}) : hit.sample.elevation;
     const speed = inferred ? V.displayValueAt(c.series, 'speed', t, {interpolate: true}) : hit.sample.speed;
     const values = `<span>${esc(hm(t))}</span><span>${L('고도')} <b>${z == null ? '—' : `${esc(V.whole(z))} m`}</b></span><span>${L('속도')} <b>${speed == null ? '—' : `${esc(V.kmh(speed))} km/h`}</b></span>`;
-    out.innerHTML = `<b class="mr-seg"><i style="background:${style.color}"></i>${esc(style.label)}</b>${kind}
+    if (!entry) out.innerHTML = `${kind}${values}`; // general sport: no segment label
+    else {
+      const style = V.SEGMENT_STYLE[entry.type];
+      out.innerHTML = `<b class="mr-seg"><i style="background:${style.color}"></i>${esc(style.label)}</b>${kind}
       <span class="mr-seg-time">${esc(hm(entry.t0))}–${esc(hm(entry.t1))} · ${esc(V.formatDuration(entry.t1 - entry.t0))}</span>${values}`;
+    }
   }
   // Cursor movement never changes map camera. Inferred positions exist only in this display path.
   const fixes = derived(c.activity).fixes;
@@ -1099,7 +1335,11 @@ function open(origin, detailId = null) {
   screen.hidden = false;
   document.body.classList.add('my-ride-open');
   void render();
+  // The linked state is always the server's (skipped right after a callback return, which has just checked it).
+  if (state.view === 'list' && !garminJustSettled) void refreshGarminConnection();
+  garminJustSettled = false;
 }
+let garminJustSettled = false;
 
 function close() {
   if (!screen || screen.hidden) return;
@@ -1149,7 +1389,7 @@ function gpxSheet(g) {
     </section></div>`;
 }
 async function gpxForDetail() {
-  const activity = state.view === 'detail' ? await getRideActivity(state.detailId) : null;
+  const activity = state.view === 'detail' ? await ownedActivity(state.detailId) : null; // own records only
   if (!activity) return null;
   const title = shownTitle(activity);
   const content = rideActivityToGpx(activity, {title});
@@ -1276,7 +1516,7 @@ async function runGpxExport(kind) {
 
 async function openDeleteConfirm() {
   if (state.view !== 'detail' || state.deleteConfirm) return;
-  const activity = await getRideActivity(state.detailId);
+  const activity = await ownedActivity(state.detailId);
   if (!activity || !canEditRideActivity(activity, currentUserId()) || state.view !== 'detail' || state.detailId !== activity.id) return;
   state.deleteConfirm = true; state.deleteError = null;
   await render({focus: false});
@@ -1296,7 +1536,7 @@ async function confirmDelete() {
   state.deleting = true; state.deleteError = null;
   await render({focus: false});
   try {
-    const activity = await getRideActivity(id);
+    const activity = await ownedActivity(id);
     if (!activity || !canEditRideActivity(activity, currentUserId())) throw new Error('삭제할 수 없는 기록입니다.');
     // stop its analysis first, so a result cannot be written for a deleted record
     const queued = analysisQueue.indexOf(id);
@@ -1341,8 +1581,10 @@ async function choose(file) {
     const format = (fileName.split('.').pop() || '').toUpperCase();
     if (!['FIT', 'TCX', 'GPX'].includes(format)) throw new RideImportError('UNSUPPORTED_FORMAT', 'unsupported');
     if (!file.size || file.size > MAX_FILE_BYTES) throw new RideImportError('INVALID_SIZE', 'size');
+    const ownerId = currentUserId();
+    if (!ownerId) throw new RideImportError('SIGN_IN_REQUIRED', 'sign in');
     const fingerprint = await fingerprintFile(format, file);
-    const existing = await getRideActivityByFingerprint(fingerprint);
+    const existing = await getRideActivityByFingerprint(fingerprint, ownerId); // this account's copy only
     if (existing) { state.pending = {fileName, duplicate: existing}; return; }
     const activity = await convertRideFile(file, {fingerprint});
     let analysed = activity;
@@ -1352,7 +1594,8 @@ async function choose(file) {
       try { analysed = {...activity, ...(await runAnalysisInWorker({activity}))}; } // preview, in the Web Worker
       catch (error) { console.warn('MY RIDE import analysis deferred:', error); analysed = activity; }
     }
-    state.pending = {fileName, fileBytes: file.size, activity: analysed, title: activity.name};
+    if (currentUserId() !== ownerId) throw new RideImportError('SIGN_IN_REQUIRED', 'account changed');
+    state.pending = {fileName, fileBytes: file.size, activity: {...analysed, ownerId}, title: activity.name, ownerId};
   } catch (error) {
     state.pending = {fileName, error: messageFor(error)};
     console.warn('MY RIDE import failed:', error?.code || error?.name || 'unknown');
@@ -1368,7 +1611,8 @@ async function saveImport() {
   await render({focus: false});
   try {
     const name = (p.title || '').trim() || p.activity.name;
-    const result = await saveRideActivity({...p.activity, name});
+    if (!p.ownerId || p.ownerId !== currentUserId()) throw new Error('The signed-in account changed');
+    const result = await saveRideActivity({...p.activity, ownerId: p.ownerId, name});
     state.activities = null; state.importing = false;
     go('detail', {detailId: result.activity.id, pending: null});
   } catch (error) {
@@ -1383,6 +1627,7 @@ function messageFor(error) {
   if (error?.code === 'UNSUPPORTED_FORMAT') return 'FIT, TCX 또는 GPX 파일을 선택해 주세요.';
   if (error?.code === 'INVALID_SIZE') return '비어 있거나 100 MB를 넘는 파일은 가져올 수 없습니다.';
   if (error?.code === 'NO_TRACK') return 'GPS 트랙 좌표가 없습니다.';
+  if (error?.code === 'SIGN_IN_REQUIRED') return '로그인한 계정으로만 가져올 수 있습니다.';
   if (typeof error?.code === 'string' && error.code.startsWith('INVALID_')) return '파일 형식 또는 데이터가 손상되었습니다.';
   if (error?.name === 'QuotaExceededError') return '기기 저장 공간이 부족합니다.';
   return '가져오기에 실패했습니다. 저장 공간과 파일을 확인해 주세요.';
@@ -1391,7 +1636,7 @@ function messageFor(error) {
 let searchTimer = 0;
 function bind() {
   // Garmin Connect logo missing / failed -> the watch icon beside it takes its place.
-  screen.addEventListener('error', event => { if (event.target.matches?.('.mr-garmin-logo')) event.target.closest('.mr-garmin-btn')?.classList.add('no-logo'); }, true);
+  screen.addEventListener('error', event => { if (event.target.matches?.('.mr-garmin-logo')) event.target.closest('.mr-garmin-panel')?.classList.add('no-logo'); }, true);
   screen.addEventListener('click', event => {
     if (event.target.matches?.('.mr-modal[data-backdrop]')) { if (event.target.dataset.modal === 'delete') closeDeleteConfirm(); else if (event.target.dataset.modal === 'gpx') closeGpxExport(); else if (!closeRun()) closeGps(); return; }
     const el = event.target.closest('[data-action]');
@@ -1405,7 +1650,12 @@ function bind() {
     else if (action === 'gpx-save') void runGpxExport('save');
     else if (action === 'gpx-share') void runGpxExport('share');
     else if (action === 'garmin-connect') void connectGarmin();
-    else if (action === 'garmin-import') void importGarminActivities();
+    else if (action === 'garmin-disconnect') {
+      // never without the user's confirmation
+      if (window.confirm(L('Garmin Connect 연결을 해제할까요? 새 Garmin 활동은 더 이상 MY RIDE로 가져오지 않습니다. 이미 가져온 기록은 그대로 남습니다.'))) void disconnectGarmin();
+    } else if (action === 'garmin-sync') {
+      if (!garminState().syncing) void syncGarminNow().then(() => { invalidate(); void refreshEntry(); }); // list, count and size
+    }
     else if (action === 'open-detail') go('detail', {detailId: id, pending: null});
     else if (action === 'open-run') openRun(Number(el.dataset.run));
     else if (action === 'open-gps') openGps();
@@ -1445,6 +1695,7 @@ function bind() {
   screen.addEventListener('change', event => {
     const input = event.target;
     if (input.dataset.input === 'year') { state.filters.year = input.value; void render({focus: false}); return; }
+    if (input.dataset.input === 'type') { state.filters.type = input.value; void render({focus: false}); return; }
     if (input.dataset.input === 'edit-photo') { const photo = input.files?.[0]; input.value = ''; void choosePhoto(photo); return; }
     if (input.dataset.input !== 'file') return;
     const file = input.files?.[0];
@@ -1488,6 +1739,18 @@ function initialize() {
   setTimeout(resumePendingAnalyses, 5000); // unfinished analyses: after the app has started (map, weather first)
   // Language switch (i18n.js): draw the open screen / the account entry again in the new language (data unchanged).
   onGarminChange(() => { if (screen && !screen.hidden && state.view === 'list') void render({focus: false}); });
+  setGarminImporter({file: importGarminFile, summary: importGarminSummary,
+    unowned: listUnownedGarminActivities,
+    claim: async (ids, owner) => {
+      if (owner !== currentUserId() || closedOwners.has(owner)) return {claimed: 0};
+      const result = await claimRideActivities(ids, owner);
+      if (result.claimed) { invalidate(); void refreshEntry(); if (screen && !screen.hidden && state.view === 'list') void render({focus: false}); }
+      return result;
+    }});
+  try { localStorage.removeItem(ANALYSIS_RUNS_KEY); } catch { /* older device-wide retry counters */ }
+  window.addEventListener('powderline:accountchange', () => { syncAccount(); });
+  // Back from Garmin authorization (same-window redirect): show MY RIDE with the server-confirmed result.
+  void consumeGarminReturn().then(handled => { if (handled && screen.hidden) { garminJustSettled = true; open(null); } });
   window.addEventListener('powderline:languagechange', () => { if (screen && !screen.hidden) void render({focus: false}); else void refreshEntry(); });
   // The app switched to another screen (tab, deep link, notification): leave MY RIDE.
   new MutationObserver(() => { if (document.body.dataset.mobileView !== state.openedView) close(); })
@@ -1495,7 +1758,25 @@ function initialize() {
 }
 
 if (typeof window !== 'undefined') {
-  window.PowderlineRideActivity = Object.freeze({saveRideOnRecording: saveAndAnalyzeRideOn});
+  window.PowderlineRideActivity = Object.freeze({saveRideOnRecording: saveAndAnalyzeRideOn,
+    // Account deletion (app.js, after the server confirmed it): stops this account's Garmin import and analyses, then
+    // deletes its records with their title / memo / photo and its retry state. Ownerless older records and other
+    // accounts' records stay. Resolves {ok, remaining} after re-counting what is left.
+    deleteOwnerData: async uid => {
+      if (!uid) return {ok: false, remaining: null};
+      closedOwners.add(uid);
+      closeRideActivityOwner(uid);
+      closeGarminAccount(uid);
+      for (const id of [...analysisQueued]) if (analysisOwner.get(id) === uid) { try { cancelAnalysisJob(id); } catch { /* not running */ } }
+      for (let i = analysisQueue.length - 1; i >= 0; i--) if (analysisOwner.get(analysisQueue[i]) === uid) analysisQueue.splice(i, 1);
+      try { localStorage.removeItem(`${ANALYSIS_RUNS_KEY}.${uid}`); } catch { /* storage unavailable */ }
+      await deleteOwnerRideActivities(uid);
+      const remaining = await countOwnerRideActivities(uid);
+      state.activities = null; state.edits = new Map(); state.editsUser = null; revokePhotoUrls();
+      if (screen && !screen.hidden) close();
+      void refreshEntry();
+      return {ok: remaining === 0, remaining};
+    }});
   window.PowderlineMyRide = Object.freeze({open, close, handleBack, isOpen: () => Boolean(screen && !screen.hidden),
     openDetail: id => { if (!screen || !id) return false; if (!screen.hidden) go('detail', {detailId: id, pending: null}); else open(null, id); return true; },
     mapStats: RideMap.stats, // diagnostics: the one shared map (instances / creations / shown lines)

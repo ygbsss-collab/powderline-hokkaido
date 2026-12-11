@@ -1,6 +1,7 @@
 // MY RIDE view model: pure read-only helpers that turn a stored RideActivity (GPS + ④ analysis) into screen values.
 // Nothing here writes to IndexedDB or changes an activity; missing data becomes null (shown as "—"), never invented.
 import {matchRegions, runSegmentStats} from './ride-activity-analysis.mjs';
+import {rideSportKind} from './ride-activity-store.mjs';
 
 // One colour per activity type for the map, both charts, the activity timeline and the time ratio; all solid lines,
 // recorded and estimated alike (estimated is said in words, not by a dashed line).
@@ -20,7 +21,8 @@ export const TIME_ORDER = [...SEGMENT_ORDER, 'PAUSE', 'GPS_GAP'];
 const isGap = segment => typeof segment.method === 'string' && segment.method.startsWith('gps_gap');
 
 // Ski areas with lift data in this app (same centres as ride-activity-analysis.mjs) plus their display names.
-const SOURCE_LABEL = {RIDE_ON: 'RIDE ON', FIT: '외부 GPS · FIT', TCX: '외부 GPS · TCX', GPX: '외부 GPS · GPX'};
+const SOURCE_LABEL = {RIDE_ON: 'RIDE ON', FIT: '외부 GPS · FIT', TCX: '외부 GPS · TCX', GPX: '외부 GPS · GPX', GARMIN: 'Garmin'};
+const GARMIN_SOURCE_LABEL = {FIT: 'Garmin · FIT', TCX: 'Garmin · TCX', GPX: 'Garmin · GPX', GARMIN: 'Garmin'};
 
 export function meters(a, b) {
   const rad = Math.PI / 180, dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
@@ -30,9 +32,57 @@ export function meters(a, b) {
 
 const allPoints = activity => activity.tracks.flatMap(track => track.points);
 export const pointCount = activity => activity.tracks.reduce((sum, track) => sum + track.points.length, 0);
-export const sourceLabel = activity => SOURCE_LABEL[activity.source?.format] || activity.source?.format || '';
+export const sourceLabel = activity => (activity.source?.provider === 'garmin' ? GARMIN_SOURCE_LABEL : SOURCE_LABEL)[activity.source?.format] || activity.source?.format || '';
 export const isExternal = activity => activity.source?.format !== 'RIDE_ON';
 export const hasTime = activity => activity.analysisState === 'READY';
+// Garmin activity of a non-winter type: shown with route / distance / time / speed / elevation, never lifts or runs.
+export const isGeneralSport = activity => rideSportKind(activity) === 'general';
+// No GPS route at all (Garmin manual / indoor activity): no map, route or replay; Garmin statistics only.
+export const hasRoute = activity => activity.analysisState !== 'NO_GPS' && activity.tracks.some(track => track.points.length);
+
+// ---- activity types (list dropdown, card tag, share card) ----
+// Records without a Garmin type (RIDE ON, chosen files) are 'RIDE'. Korean labels are translated by the app's i18n.
+const ACTIVITY_TYPES = [
+  [/^RIDE$/, '스키·스노보드 라이딩', 'downhill_skiing'],
+  [/SKIING_SNOWBOARDING/, '스키·스노보드', 'downhill_skiing'],
+  [/SNOWBOARD/, '스노보드', 'snowboarding'],
+  [/BACKCOUNTRY/, '백컨트리 스키', 'downhill_skiing'],
+  [/CROSS_COUNTRY_SKI|SKATE_SKI|NORDIC/, '크로스컨트리 스키', 'nordic_walking'],
+  [/SNOW_?SHOE/, '스노슈잉', 'hiking'],
+  [/SKI/, '스키', 'downhill_skiing'],
+  [/WINTER/, '겨울 스포츠', 'ac_unit'],
+  [/TRAIL_RUN/, '트레일 러닝', 'directions_run'],
+  [/TREADMILL|INDOOR_RUN/, '실내 러닝', 'directions_run'],
+  [/RUN/, '러닝', 'directions_run'],
+  [/HIK|MOUNTAINEER/, '하이킹·등산', 'hiking'],
+  [/WALK/, '걷기', 'directions_walk'],
+  [/INDOOR_CYCL|VIRTUAL_RIDE/, '실내 자전거', 'directions_bike'],
+  [/MOUNTAIN_BIK/, '산악자전거', 'directions_bike'],
+  [/CYCL|BIK|RIDE/, '자전거', 'directions_bike'],
+  [/SWIM/, '수영', 'pool'],
+  [/STRENGTH|FITNESS|CARDIO|HIIT/, '근력·피트니스', 'fitness_center'],
+  [/YOGA|PILATES|BREATH/, '요가·필라테스', 'self_improvement'],
+  [/ROW|PADDL|KAYAK|SURF/, '수상 스포츠', 'rowing'],
+];
+export function activityTypeKey(activity) {
+  const type = activity?.source?.activityType;
+  return typeof type === 'string' && type.trim() ? type.trim().toUpperCase() : 'RIDE';
+}
+function typeEntry(key) { return ACTIVITY_TYPES.find(([pattern]) => pattern.test(key)) || null; }
+// Known types get a Korean label (i18n translates it); any other Garmin type shows its own name, e.g. "Indoor Rowing".
+export function activityTypeLabel(key) {
+  const entry = typeEntry(key);
+  if (entry) return entry[1];
+  return key.replace(/_WS$/, '').toLowerCase().split('_').filter(Boolean).map(word => word[0].toUpperCase() + word.slice(1)).join(' ') || key;
+}
+export const activityTypeIcon = key => typeEntry(key)?.[2] || 'sports';
+// Dropdown options from the stored records: one per actual type, most used first.
+export function activityTypeOptions(activities) {
+  const counts = new Map();
+  for (const activity of activities) { const key = activityTypeKey(activity); counts.set(key, (counts.get(key) || 0) + 1); }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([key, count]) => ({key, count, label: activityTypeLabel(key), icon: activityTypeIcon(key)}));
+}
 
 // Resort = the map's own region (built-in + server catalog, incl. regions added later) that holds most of the GPS points.
 // MY RIDE keeps no region list of its own; without the map's list the name stays unknown ("위치 미확인").
@@ -96,9 +146,10 @@ export function seasonStats(activities) {
   return {days: activities.length ? days.size : 0, runDistanceM: sum('runDistanceM'), descentM: sum('descentM'), rideCount: sum('rideCount')};
 }
 
-export function filterActivities(activities, {season = 'all', resort = 'all', year = 'all', query = '', order = 'desc'} = {}) {
+export function filterActivities(activities, {season = 'all', resort = 'all', year = 'all', type = 'all', query = '', order = 'desc'} = {}) {
   const q = query.trim().toLowerCase();
   const out = activities.filter(a => {
+    if (type !== 'all' && activityTypeKey(a) !== type) return false;
     if (year !== 'all' && yearOf(activityDate(a)) !== Number(year)) return false;
     if (season !== 'all' && seasonOf(activityDate(a)) !== season) return false;
     const r = resortOf(a);

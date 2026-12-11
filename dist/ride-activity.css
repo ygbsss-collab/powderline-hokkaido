@@ -148,6 +148,19 @@
 .mr-source { padding: 2px 10px; border: 1px solid rgba(56, 189, 248, .5); border-radius: 999px; background: rgba(10, 15, 18, .9);
   font-family: var(--mr-mono); font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: .8px; color: var(--mr-cyan); white-space: nowrap; }
 .mr-source-ext { border-color: rgba(245, 158, 11, .5); color: var(--mr-warning); }
+/* Activity type: card tag (icon + name), thumbnail of a record without GPS, list dropdown (same look as the year select) */
+.mr-type-tag { display: inline-flex; align-items: center; gap: 4px; border-color: rgba(148, 163, 184, .45); color: var(--mr-on); }
+.mr-type-tag .material-symbols-outlined { font-size: 14px; }
+.mr-thumb-type { display: flex; align-items: center; justify-content: center; background: var(--mr-c-high); }
+.mr-thumb-type .material-symbols-outlined { font-size: 56px; color: var(--mr-cyan); opacity: .8; }
+.mr-type { position: relative; display: flex; align-items: center; }
+.mr-type select { width: 100%; min-height: 40px; padding: 8px 36px 8px 40px; border: 1px solid var(--mr-outline-var); border-radius: var(--mr-r-md);
+  background: var(--mr-c-high); color: var(--mr-on); font: 600 14px/20px var(--mr-body); appearance: none; -webkit-appearance: none; cursor: pointer; }
+.mr-type select:focus-visible { outline: 2px solid var(--mr-cyan); outline-offset: 2px; }
+.mr-type.is-on select { border-color: var(--mr-primary-c); }
+.mr-type option { background: var(--mr-c-high); color: var(--mr-on); }
+.mr-type .mr-type-icon { position: absolute; left: 12px; font-size: 20px; color: var(--mr-cyan); pointer-events: none; }
+.mr-type .mr-type-caret { position: absolute; right: 12px; font-size: 18px; color: var(--mr-on-var); pointer-events: none; }
 .mr-badge { padding: 2px 8px; border: 1px solid var(--mr-outline-var); border-radius: 999px; background: rgba(10, 15, 18, .9); font-size: 11px; line-height: 16px; font-weight: 600; color: var(--mr-on-var); }
 .mr-ride-body { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
 .mr-ride-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
@@ -332,18 +345,37 @@
 .mr-import-slim .mr-banner-text p { font-size: 11px; line-height: 14px; }
 .mr-import-slim .mr-btn { min-height: 32px; padding: 6px 8px; gap: 2px; white-space: nowrap; }
 .mr-import-slim .mr-btn .material-symbols-outlined { font-size: 18px; }
-/* Garmin Connect: the whole card is one button, logo + label centred */
-.mr-garmin-btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 40px; padding: 6px 12px;
-  color: var(--mr-on); font: 600 15px/20px var(--mr-body); cursor: pointer; transition: background-color 120ms ease-out; }
-.mr-garmin-btn:hover:not(:disabled) { background: var(--mr-c-high); }
-.mr-garmin-btn:focus-visible { outline: 2px solid var(--mr-cyan); outline-offset: 2px; }
-.mr-screen .mr-garmin-btn:disabled { opacity: .7; cursor: default; }
+/* Garmin connection status and actions */
+.mr-garmin-panel { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+.mr-garmin-heading { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; font: 600 14px/20px var(--mr-body); }
+.mr-garmin-action { min-height: 32px; padding: 6px 10px; white-space: nowrap; }
+.mr-garmin-action:focus-visible { outline: 2px solid var(--mr-cyan); outline-offset: 2px; }
+.mr-garmin-action:disabled { opacity: .7; cursor: default; }
+/* 연결 해제 only: transparent with a red outline and label (same red as the delete confirm). The outline is an inset
+   shadow, not a border, so the button keeps its exact size and position. */
+.mr-garmin-action[data-action="garmin-disconnect"] { background: transparent; color: #EF4444; box-shadow: inset 0 0 0 1px #EF4444; }
+.mr-garmin-action[data-action="garmin-disconnect"]:hover:not(:disabled) { background: rgba(239, 68, 68, .1); }
+.mr-garmin-action[data-action="garmin-disconnect"]:disabled { background: transparent; }
+/* Connected: two 32 px icon buttons, same size / outline / radius / gap; icons only (names in aria-label + title) */
+.mr-garmin-icons { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.mr-garmin-icon-btn { display: grid; place-items: center; width: 32px; height: 32px; min-height: 32px; padding: 0; box-sizing: border-box;
+  border-radius: var(--mr-r-sm); background: transparent; cursor: pointer; transition: background-color 120ms ease-out; }
+.mr-garmin-icon-btn .material-symbols-outlined { font-size: 20px; line-height: 1; }
+.mr-garmin-icon-btn.is-sync { color: #38BDF8; border: 1px solid rgba(56, 189, 248, .75); }
+.mr-garmin-icon-btn.is-sync:hover:not(:disabled) { background: rgba(56, 189, 248, .12); }
+.mr-garmin-icon-btn.is-disconnect { color: #EF4444; border: 1px solid rgba(239, 68, 68, .75); }
+.mr-garmin-icon-btn.is-disconnect:hover:not(:disabled) { background: rgba(239, 68, 68, .1); }
+.mr-garmin-icon-btn:disabled { cursor: default; opacity: .75; }
+.mr-garmin-icon-btn.is-sync[aria-busy="true"] { opacity: 1; }
+.mr-garmin-icon-btn:focus-visible { outline: 2px solid var(--mr-cyan); outline-offset: 2px; }
 .mr-garmin-logo { width: 24px; height: 24px; flex-shrink: 0; border-radius: 6px; object-fit: cover; }
 .mr-garmin-fallback { display: none; color: var(--mr-cyan); font-size: 20px; }
-.mr-garmin-btn.no-logo .mr-garmin-logo { display: none; }
-.mr-garmin-btn.no-logo .mr-garmin-fallback { display: inline-block; }
-.mr-garmin-btn .mr-spin { color: var(--mr-cyan); }
-.mr-garmin-notice { display: flex; align-items: flex-start; gap: 6px; margin: -4px 0 0; padding: 6px 10px; border-radius: var(--mr-r-sm);
+.mr-garmin-panel.no-logo .mr-garmin-logo { display: none; }
+.mr-garmin-panel.no-logo .mr-garmin-fallback { display: inline-block; }
+.mr-garmin-panel .mr-spin { color: var(--mr-cyan); }
+.mr-garmin-action .mr-spin { color: inherit; } /* on the sky-blue connect button the spinner takes the label colour */
+.mr-garmin-panel.is-failed .mr-garmin-heading { color: var(--mr-warning); }
+.mr-garmin-notice { display: flex; align-items: flex-start; gap: 6px; width: 100%; margin: 0; padding: 6px 10px; border-radius: var(--mr-r-sm);
   background: var(--mr-c-high); color: var(--mr-on-var); font-size: 11px; line-height: 16px; }
 .mr-garmin-notice .material-symbols-outlined { font-size: 16px; color: var(--mr-cyan); }
 .mr-search input { padding: 7px 10px 7px 34px; font-size: 13px; line-height: 20px; border-radius: var(--mr-r-sm); min-height: 36px; }

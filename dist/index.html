@@ -4,6 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#050b16" />
+    <!-- The app draws its own dark design: browsers must not recolour it (Chrome auto dark mode for web contents etc.).
+         "only light" = the browser default scheme, so nothing else changes. -->
+    <meta name="color-scheme" content="only light" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <link rel="manifest" href="./manifest.webmanifest" />
@@ -23,15 +26,17 @@
   </head>
   <body data-mobile-auth="checking">
     <script>
-      // Before first paint: PC web gates on the auth page (web intro video first, once per tab); a wide native screen keeps its
-      // original ungated start. Native is detected via Capacitor, never by width alone.
+      // Before first paint: every device starts on the sign-in gate (PC web: the auth page, web intro video first).
+      // Native is detected via Capacitor, never by width alone.
       (function () {
         var b = document.body, c = window.Capacitor, p = c && c.getPlatform ? c.getPlatform() : '';
         var native = !!(c && ((c.isNativePlatform && c.isNativePlatform()) || p === 'android' || p === 'ios'));
         var wide = !window.matchMedia('(max-width: 768px)').matches;
-        if (p === 'android') b.dataset.nativeAndroid = '1'; // Android-app-only styling hook (home screen fit)
+        if (p === 'android') b.dataset.nativeAndroid = '1'; // Android-app-only styling hook
+        // Home screen layout of the Android app, shared by mobile web (PWA / browser) so both look the same. PC web: none.
+        if (p === 'android' || (!native && !wide)) b.dataset.homeLayout = 'app';
         if (!native && wide) b.dataset.authScope = 'pc';
-        if (native && wide) delete b.dataset.mobileAuth;
+        // Android tablets (wide native screens) sign in like every other device (account separation).
       })();
     </script>
     <main class="app-shell">
@@ -106,7 +111,7 @@
             </div>
           </form>
           <div id="signedInPanel" class="signed-in" hidden>
-            <button id="pcAccountAvatarBtn" type="button" class="account-avatar-btn pc-account-avatar-btn" aria-label="프로필 이미지 변경" title="프로필 이미지 변경"><span id="pcAccountAvatar" class="account-avatar-slot"></span><span class="account-avatar-edit material-symbols-outlined" aria-hidden="true">photo_camera</span></button>
+            <button id="pcAccountAvatarBtn" type="button" class="account-avatar-btn pc-account-avatar-btn" aria-label="프로필 설정" title="프로필 설정"><span id="pcAccountAvatar" class="account-avatar-slot"></span><span class="account-avatar-edit material-symbols-outlined" aria-hidden="true">photo_camera</span></button>
             <div class="signed-in-info">
               <div class="user-status-row">
                 <span id="userStatusBadge" class="signed-in-badge status-badge-approved" data-i18n="badgeApproved">✓ 승인 회원</span>
@@ -198,8 +203,8 @@
               <div class="gps-recording-actions"><button id="gpsRecordPauseBtn" type="button">기록 일시정지</button></div>
             </section>
             <button id="rideShareBtn" type="button" hidden><span class="material-symbols-outlined">refresh</span><span id="rideRecordBtnLabel">GPS 기록 다시 시도</span></button>
-            <!-- While recording: status chip (기록 중 + time) and ⏸/▶ (point adding only). Ending + saving = 라이딩 종료. -->
-            <div id="gpsRecordIconControls" class="gps-record-icon-controls" hidden><span id="gpsRecordChip" class="gps-record-chip"><i class="gps-record-dot" aria-hidden="true"></i><span id="gpsRecordChipStatus">기록 중</span><span id="gpsRecordChipTime">00:00:00</span></span><button id="gpsRecordToggleIconBtn" type="button" aria-label="기록 일시정지"><svg class="rec-icon rec-icon-pause" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="6.5" y="5" width="3.6" height="14" rx="1" fill="currentColor"/><rect x="13.9" y="5" width="3.6" height="14" rx="1" fill="currentColor"/></svg><svg class="rec-icon rec-icon-play" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l10.6-6.8a.8.8 0 0 0 0-1.4L9.2 4.5A.8.8 0 0 0 8 5.2z" fill="currentColor"/></svg></button></div>
+            <!-- While recording: one button for the recording state + pause / resume (point adding only). Ending + saving = 라이딩 종료. -->
+            <div id="gpsRecordIconControls" class="gps-record-icon-controls" hidden><button id="gpsRecordToggleIconBtn" type="button" class="gps-record-chip" aria-label="기록 일시정지"><i class="gps-record-dot" aria-hidden="true"></i><span id="gpsRecordChipStatus">기록 중</span><svg class="rec-icon rec-icon-pause" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="6.5" y="5" width="3.6" height="14" rx="1" fill="currentColor"/><rect x="13.9" y="5" width="3.6" height="14" rx="1" fill="currentColor"/></svg><svg class="rec-icon rec-icon-play" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l10.6-6.8a.8.8 0 0 0 0-1.4L9.2 4.5A.8.8 0 0 0 8 5.2z" fill="currentColor"/></svg></button></div>
             <!-- Bottom row: route-follow control (left) · 라이딩 종료 = end the whole Ride On (right, the former record-button spot). -->
             <div class="ride-bottom-row">
               <div id="routeFollowControls" class="route-follow-controls" hidden>
@@ -207,6 +212,8 @@
                 <button id="routeFollowEndBtn" type="button">종료</button>
                 <button id="routeFollowBeginBtn" type="button" hidden>따라가기 시작</button>
               </div>
+              <!-- 절전 모드 켜기 (PWA: black power-save screen / app: to the background), left of 라이딩 종료; shown while recording. -->
+              <button id="ridePowerSaveBtn" type="button" class="ride-power-save-btn" hidden><svg class="ride-power-save-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M6.05 8.05c-2.73 2.73-2.73 7.15-.02 9.88 1.47-3.4 4.09-6.24 7.36-7.93-2.77 2.34-4.71 5.61-5.39 9.32 2.6 1.23 5.8.78 7.95-1.37C19.43 14.47 20 4 20 4S9.53 4.57 6.05 8.05z"/></svg><span>절전 모드 켜기</span></button>
               <button id="rideEndBtn" type="button">라이딩 종료</button>
             </div>
           </div>
@@ -468,34 +475,26 @@
 <!-- Ambient Goggle Refraction Glow -->
 <div class="absolute -top-12 -right-12 w-40 h-40 bg-primary-container/10 rounded-full blur-2xl pointer-events-none"></div>
 <div class="flex items-start gap-space-md relative">
-<!-- Profile image (photo / default avatar / nickname initial); tap = change -->
-<button id="stitchAccountAvatarBtn" type="button" class="account-avatar-btn shrink-0" aria-label="프로필 이미지 변경"><span id="stitchAccountAvatar" class="account-avatar-slot"></span><span class="account-avatar-edit material-symbols-outlined" aria-hidden="true">photo_camera</span></button>
+<!-- Profile image (photo / default avatar / nickname initial); tap = 프로필 설정 (no edit badge on the photo) -->
+<button id="stitchAccountAvatarBtn" type="button" class="account-avatar-btn shrink-0" aria-label="프로필 설정"><span id="stitchAccountAvatar" class="account-avatar-slot"></span></button>
 
 <!-- User Identification & Quick Edit -->
 <div class="flex-1 min-w-0">
 <div class="flex items-center justify-between gap-space-xs">
 <div class="flex items-center gap-space-xs min-w-0">
 <span class="font-headline-md text-headline-md text-on-surface truncate"><span id="stitchAccountNickname">YG_GYOHYEOK</span></span>
-<button aria-label="닉네임 변경" class="shrink-0 p-1 rounded-lg bg-surface-container-high hover:bg-surface-bright active:scale-95 transition-all text-on-surface-variant hover:text-primary" id="stitchBtnEditNickname">
-<span class="material-symbols-outlined text-[16px] leading-none">edit</span>
-</button>
 </div>
 </div>
+<!-- Nickname form: no longer opened here (프로필 설정 uses it for its nickname save), kept hidden for that logic -->
 <form id="stitchNicknameForm" class="account-inline-form" hidden>
   <label for="stitchNicknameInput">새 닉네임</label>
   <input id="stitchNicknameInput" type="text" minlength="1" maxlength="50" autocomplete="nickname" required />
   <div class="account-inline-actions"><button type="submit">저장</button><button id="stitchNicknameCancel" type="button">취소</button></div>
   <small id="stitchNicknameFeedback" role="status" aria-live="polite"></small>
 </form>
-<!-- Registered Email (Read-only Lock Indicator) -->
-<div class="flex items-center gap-1.5 mt-1 text-on-surface-variant">
-<span class="material-symbols-outlined text-[14px] text-outline">lock</span>
-<span class="font-label-md text-label-md tracking-normal text-outline truncate"><span id="stitchAccountEmail">gyohyeok@yklab.io</span></span>
-</div>
+<!-- Email: shown read-only in 프로필 설정 -->
 <!-- Tactical Status Badges -->
 <div class="flex flex-wrap items-center gap-space-xs mt-space-sm">
-<!-- Verification Complete Badge -->
-<div id="stitchAccountApprovedBadge" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-container/20 text-secondary"><span class="w-1.5 h-1.5 rounded-full bg-secondary"></span><span class="font-label-sm text-label-sm font-semibold">승인 완료</span></div>
 <!-- Admin Special Gold/Cyan HUD Badge -->
 <div id="stitchAccountAdminBadge" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-primary-container/20 text-primary-container shadow-[0_0_10px_rgba(56,189,248,0.2)]" hidden><span class="text-[12px] leading-none">👑</span><span class="font-label-sm text-label-sm font-semibold tracking-wide">관리자 (Admin)</span></div>
 </div>
@@ -511,6 +510,11 @@
 </div>
 <!-- MY RIDE entry (Stitch 1): below the profile for members, below the admin console for admins -->
 <button type="button" class="mr-entry" data-mr-entry data-mr-open aria-label="내 라이딩 기록 (MY RIDE) 열기"><span class="mr-entry-top"><span class="mr-entry-left"><span class="mr-entry-icon material-symbols-outlined" aria-hidden="true">downhill_skiing</span><span class="mr-entry-text"><b>내 라이딩 기록 (MY RIDE)</b><small>라이딩 분석 · 3D 리플레이 · 사진 · 공유</small></span></span><span class="material-symbols-outlined mr-entry-chevron" aria-hidden="true">chevron_right</span></span><span class="mr-entry-stats"><span><small>전체 기록</small><b data-mr-count>—</b></span><span><small>기기 저장 용량</small><b class="mr-entry-accent" data-mr-bytes>—</b></span></span></button>
+<!-- Automatic ride power save (PWA only; hidden in the Android app by app.js): below MY RIDE, above 계정 설정 -->
+<section id="ridePowerSaveSettings" class="mr-entry admin-entry ride-power-save-settings" hidden>
+  <span class="mr-entry-top"><span class="mr-entry-left"><span class="mr-entry-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M6.05 8.05c-2.73 2.73-2.73 7.15-.02 9.88 1.47-3.4 4.09-6.24 7.36-7.93-2.77 2.34-4.71 5.61-5.39 9.32 2.6 1.23 5.8.78 7.95-1.37C19.43 14.47 20 4 20 4S9.53 4.57 6.05 8.05z"/></svg></span><span class="mr-entry-text"><b><label for="ridePowerSaveAutoSelect">자동 절전 모드 설정</label></b><small>절전 화면으로 자동 전환 시간 설정</small></span></span>
+    <select id="ridePowerSaveAutoSelect"><option value="0">OFF</option><option value="30">30초</option><option value="60">1분</option><option value="180">3분</option><option value="300">5분</option></select></span>
+</section>
 <!-- 3. Account Settings Card -->
 <div class="rounded-xl bg-surface-container p-space-md shadow-md space-y-space-md">
 <div class="flex items-center gap-space-xs">
@@ -525,8 +529,8 @@
 <span class="material-symbols-outlined text-[18px]">account_circle</span>
 </div>
 <div>
-<span class="font-body-md text-body-md text-on-surface block">프로필 이미지 변경</span>
-<span class="font-body-sm text-body-sm text-outline">사진 등록 또는 기본 아바타 선택</span>
+<span class="font-body-md text-body-md text-on-surface block">프로필 설정</span>
+<span class="font-body-sm text-body-sm text-outline">닉네임 · 프로필 사진 · 이메일</span>
 </div>
 </div>
 <span class="material-symbols-outlined text-outline group-hover:text-on-surface group-hover:translate-x-0.5 transition-all text-[20px]">chevron_right</span>
@@ -1232,6 +1236,17 @@
         </div>
       </div>
     </div>
+    <!-- Ride notices (RIDE ON / PARTY RIDE, Android app and PWA): one centred popup at a time, same look as 저장 완료. -->
+    <div id="rideNoticeModal" class="modal-backdrop gps-recording-finish-modal" hidden>
+      <div class="modal-dialog gps-recording-finish-dialog" role="alertdialog" aria-modal="true" aria-labelledby="rideNoticeTitle" aria-describedby="rideNoticeText">
+        <h3 id="rideNoticeTitle" data-icon="info">안내</h3>
+        <p id="rideNoticeText"></p>
+        <div class="modal-actions gps-recording-finish-actions ride-saved-actions">
+          <button id="rideNoticeActionBtn" type="button" hidden></button>
+          <button id="rideNoticeOkBtn" type="button" class="primary">확인</button>
+        </div>
+      </div>
+    </div>
     <div id="favoritesModal" class="fav-modal" hidden>
       <section class="fav-dialog" role="dialog" aria-modal="true" aria-labelledby="favoritesTitle">
         <header class="fav-head"><h1 id="favoritesTitle">즐겨찾기</h1><button id="favoritesCloseBtn" type="button" class="fav-close" aria-label="닫기"><span class="material-symbols-outlined" aria-hidden="true">close</span></button></header>
@@ -1443,6 +1458,11 @@
       </div>
     </section>
     <section id="myRideScreen" class="mr-screen" role="dialog" aria-labelledby="mrTitle" hidden></section>
+    <!-- PWA ride power save: black screen, recording state and 절전 해제 only (everything else is covered and not touchable). -->
+    <div id="ridePowerSaveScreen" class="ride-power-save-screen" hidden role="dialog" aria-modal="true" aria-labelledby="ridePowerSaveStatus">
+      <div class="ride-power-save-state"><i class="ride-power-save-dot" aria-hidden="true"></i><span id="ridePowerSaveStatus">기록 중</span></div>
+      <button id="ridePowerSaveExitBtn" type="button">절전 해제</button>
+    </div>
     <script src="./config.js"></script>
     <script src="./vendor/mapbox-gl.js"></script>
     <script src="./vendor/supabase.js"></script>
@@ -1453,6 +1473,8 @@
     <script src="./terrain-analysis.js"></script>
     <script src="./pwa-offline-store.js"></script>
     <script src="./map-auto-bearing.js"></script>
+    <!-- PWA: one shared GPS receiver for the map, ride recording and party sharing (no-op in the Android app). -->
+    <script src="./web-gps-hub.js"></script>
     <script src="./app.js"></script>
     <script defer src="./ride-activity-import.js"></script>
     <script src="./push-notifications.js"></script>

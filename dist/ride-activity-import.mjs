@@ -126,7 +126,27 @@ export function parseTcx(text, DOMParserCtor = globalThis.DOMParser) {
   return {name: firstText(activities[0], 'Id'), tracks};
 }
 
-export async function parseFit(arrayBuffer) {
+// Device statistics from the FIT session and laps, only the fields present in the file (no value is derived).
+function fitStatValues(message) {
+  const pick = (...keys) => { for (const key of keys) if (message?.[key] != null && Number.isFinite(Number(message[key]))) return Number(message[key]); return null; };
+  const out = {durationS: pick('total_elapsed_time'), movingDurationS: pick('total_timer_time'), distanceM: pick('total_distance'),
+    calories: pick('total_calories'), avgHeartRateBpm: pick('avg_heart_rate'), maxHeartRateBpm: pick('max_heart_rate'),
+    avgSpeedMps: pick('enhanced_avg_speed', 'avg_speed'), maxSpeedMps: pick('enhanced_max_speed', 'max_speed'),
+    ascentM: pick('total_ascent'), descentM: pick('total_descent')};
+  return Object.fromEntries(Object.entries(out).filter(([, value]) => value !== null));
+}
+function fitStats(parsed) {
+  const session = (parsed.sessions || [])[0];
+  const laps = (parsed.laps || []).map(lap => ({startTime: lap.start_time ?? null, ...fitStatValues(lap)}))
+    .filter(lap => Object.keys(lap).length > 1);
+  const stats = session ? fitStatValues(session) : {};
+  if (!Object.keys(stats).length && !laps.length) return null;
+  return {...stats, laps, sources: ['fit']};
+}
+
+// allowNoGps (Garmin automatic import): a FIT without GPS records (manual / indoor activity) is returned with no track
+// instead of failing, so its device statistics can still be kept. Manual file import keeps requiring GPS.
+export async function parseFit(arrayBuffer, {allowNoGps = false} = {}) {
   let parsed;
   try {
     parsed = await new FitParser({force: false, strict: true, mode: 'list', speedUnit: 'm/s', lengthUnit: 'm'}).parseAsync(arrayBuffer);
@@ -148,7 +168,12 @@ export async function parseFit(arrayBuffer) {
       distanceM: metric(record.distance)
     }));
   }
-  if (!track.points.length) throw new RideImportError('NO_TRACK', 'FIT has no GPS track points');
+  const stats = fitStats(parsed);
+  const sessionStart = (parsed.sessions || [])[0]?.start_time ?? null;
+  if (!track.points.length) {
+    if (allowNoGps) return {name: null, tracks: [], stats, startTime: sessionStart};
+    throw new RideImportError('NO_TRACK', 'FIT has no GPS track points');
+  }
   const timedPoints = track.points.map((point, index) => ({time: point.time ? new Date(point.time).getTime() : null, index}));
   for (const event of parsed.events || []) {
     if (event.event !== 'timer' || !event.timestamp || event.event_type === 'start') continue;
@@ -162,7 +187,7 @@ export async function parseFit(arrayBuffer) {
     const preceding = timedPoints.filter(point => point.time !== null && point.time <= time).at(-1)?.index;
     if (preceding != null) addFitBoundary(track, preceding, 'LAP', lap.timestamp);
   }
-  return {name: null, tracks: [track]};
+  return {name: null, tracks: [track], stats, startTime: sessionStart};
 }
 
 function addFitBoundary(track, afterPointIndex, kind, time) {
@@ -177,19 +202,32 @@ function fileFormat(file) {
   return format;
 }
 
-export async function convertRideFile(file, {DOMParserCtor = globalThis.DOMParser, cryptoApi = globalThis.crypto, idFactory = () => cryptoApi.randomUUID(), fingerprint = null} = {}) {
+// garmin = {activityKey, activityType, activityName} (Garmin automatic import): no-GPS FIT accepted, the FIT session
+// statistics kept as garminStats, the record keyed by the Garmin activity (source.fingerprint 'garmin:<key>').
+export async function convertRideFile(file, {DOMParserCtor = globalThis.DOMParser, cryptoApi = globalThis.crypto, idFactory = () => cryptoApi.randomUUID(), fingerprint = null, garmin = null} = {}) {
   const format = fileFormat(file);
   if (!file?.size || file.size > MAX_FILE_BYTES) throw new RideImportError('INVALID_SIZE', 'File is empty or exceeds 100 MB');
   const sourceFingerprint = fingerprint ?? await fingerprintFile(format, file, cryptoApi);
   let parsed;
   try {
-    if (format === 'FIT') parsed = await parseFit(await file.arrayBuffer());
+    if (format === 'FIT') parsed = await parseFit(await file.arrayBuffer(), {allowNoGps: Boolean(garmin)});
     else {
       const text = await file.text();
       parsed = format === 'GPX' ? parseGpx(text, DOMParserCtor) : parseTcx(text, DOMParserCtor);
     }
     const points = parsed.tracks.flatMap(track => track.points);
     const times = points.map(point => point.time).filter(Boolean);
+    if (garmin) {
+      return normalizeRideActivity({
+        schemaVersion: RIDE_ACTIVITY_SCHEMA_VERSION, id: idFactory(),
+        name: garmin.activityName || parsed.name || file.name.replace(/\.[^.]+$/, ''),
+        source: {format, fingerprint: `garmin:${garmin.activityKey}`, fileName: file.name, provider: 'garmin',
+          activityKey: garmin.activityKey, activityType: garmin.activityType, activityName: garmin.activityName,
+          fileFingerprint: sourceFingerprint},
+        startedAt: times[0] ?? parsed.startTime ?? garmin.startTime ?? null, endedAt: times.at(-1) ?? null,
+        tracks: parsed.tracks, segments: [], garminStats: parsed.stats || null
+      });
+    }
     return normalizeRideActivity({
       schemaVersion: RIDE_ACTIVITY_SCHEMA_VERSION, id: idFactory(),
       name: parsed.name || file.name.replace(/\.[^.]+$/, ''),
@@ -208,10 +246,11 @@ export async function importRideFile(file, options = {}) {
   const format = fileFormat(file);
   if (!file?.size || file.size > MAX_FILE_BYTES) throw new RideImportError('INVALID_SIZE', 'File is empty or exceeds 100 MB');
   const fingerprint = await fingerprintFile(format, file, options.cryptoApi);
-  const existing = await getRideActivityByFingerprint(fingerprint, options.indexedDB);
+  // Account separation: the record belongs to options.ownerId (required); duplicates are judged within that account.
+  const existing = await getRideActivityByFingerprint(fingerprint, options.ownerId, options.indexedDB);
   if (existing) return {status: 'duplicate', activity: existing, durationMs: performance.now() - started};
   const activity = await convertRideFile(file, {...options, fingerprint});
-  const result = await saveRideActivity(activity, options.indexedDB);
+  const result = await saveRideActivity({...activity, ownerId: options.ownerId}, options.indexedDB);
   return {...result, durationMs: performance.now() - started,
     storedBytes: new Blob([JSON.stringify(result.activity)]).size, sourceBytes: file.size};
 }

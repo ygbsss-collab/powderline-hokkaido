@@ -1,6 +1,6 @@
 // Bump this version when the app shell changes so installed clients can update together.
 const SHELL_CACHE_PREFIX = 'powderline-pwa-shell-';
-const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v88`;
+const SHELL_CACHE = `${SHELL_CACHE_PREFIX}v106`;
 const SHELL_FILES = [
   './',
   './index.html',
@@ -12,6 +12,7 @@ const SHELL_FILES = [
   './i18n/en.js',
   './config.js',
   './map-auto-bearing.js',
+  './web-gps-hub.js',
   './app.js',
   './ride-activity-import.js',
   './ride-analysis-worker.js',

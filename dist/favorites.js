@@ -243,6 +243,7 @@
   // Weather tab: one altitude for every region (하단 / 중단 / 상단, first 상단); the day cards are the detail page's own.
   const ALTS = [['base', '하단'], ['mid', '중단'], ['summit', '상단']];
   let alt = 'summit', daysScroll = null;
+  let view = 'days'; // 'days' = 일별 예보 | 'snow7' = 강설량 그래프
   const meters = v => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v).toLocaleString('en-US')}m` : '--');
   const altText = r => (!r.point ? '고도 데이터 없음' : `${r.center ? '대표 지점' : ALTS.find(a => a[0] === r.point)[1]} ${meters(r.elevation)}`);
   const altHtml = () => {
@@ -250,16 +251,27 @@
     return `<div class="fav-alt"><div class="fav-alt-head"><span>고도 선택</span><b>${ALTS[i][1]}</b></div>
       <div class="wx-slider-row"><div class="wx-slider-track"><div class="wx-slider-fill" style="width:${i * 50}%;background-size:${i ? 20000 / (i * 100) : 100}% 100%"></div></div>
       <input id="favAltRange" class="altitude-range-slider" type="range" min="0" max="2" step="1" value="${i}" aria-label="고도 선택" aria-valuetext="${ALTS[i][1]}"></div>
+      <div class="fav-view-switch" role="group" aria-label="날씨 보기 방식">
+        <button type="button" data-fav-view="days" aria-pressed="${view === 'days'}">일별 예보</button>
+        <button type="button" data-fav-view="snow7" aria-pressed="${view === 'snow7'}">강설량 그래프</button></div>
       </div>`;
   };
-  const weatherHtml = r => `<article class="fav-wx${current('weather', r.id)}"><div class="fav-wx-head"><span><span class="fav-name">${esc(hooks.region(r.id).label)}</span><span class="fav-wx-alt">${altText(r)}</span></span>
+  // scale: the common top of every region's chart (same vertical axis for all regions on screen).
+  const weatherHtml = (r, scale) => `<article class="fav-wx${current('weather', r.id)}"><div class="fav-wx-head"><span><span class="fav-name">${esc(hooks.region(r.id).label)}</span><span class="fav-wx-alt">${altText(r)}</span>${root.PowderlineWeather?.powderBadgeHtml?.(r.week) || ''}</span>
     <button type="button" class="fav-detail" data-fav-detail="${esc(r.id)}">날씨 상세보기</button></div>
-    ${r.cards?.length ? `<div class="wx-days">${r.cards.join('')}</div>` : '<p class="fav-wx-empty">데이터 없음</p>'}</article>`;
+    ${view === 'snow7'
+      ? (r.week?.length && root.PowderlineWeather?.snowWeekHtml ? root.PowderlineWeather.snowWeekHtml(r.week, {scale}) : '<p class="fav-wx-empty">데이터 없음</p>')
+      : (r.cards?.length ? `<div class="wx-days">${r.cards.join('')}</div>` : '<p class="fav-wx-empty">데이터 없음</p>')}</article>`;
+  const weekScale = rows => {
+    const values = rows.flatMap(r => (r.week || []).map(d => d.snow)).filter(v => typeof v === 'number' && Number.isFinite(v));
+    return values.length ? Math.max(...values) : null;
+  };
   // Every region's day strip scrolls together (same dates in the same columns).
   function syncStrips(panel) {
-    const strips = [...panel.querySelectorAll('.wx-days')];
+    const strips = [...panel.querySelectorAll(view === 'snow7' ? '.wx-snow7-scroll' : '.wx-days')];
     if (!strips.length) return;
-    if (daysScroll == null) { // first view: today at the left edge, as on the detail page
+    if (daysScroll == null && view === 'snow7') daysScroll = 0; // chart begins with today
+    if (daysScroll == null) { // first day-card view: today at the left edge
       const s = strips[0], today = s.querySelector('.wx-day[aria-pressed="true"]');
       daysScroll = today ? Math.max(0, today.offsetLeft - s.offsetLeft - 16) : 0;
     }
@@ -324,8 +336,9 @@
     if (token !== weatherToken || !isOpen()) return;
     const panel = el('favPanelWeather');
     const top = panel.querySelector('.fav-wx-list')?.scrollTop || 0; // altitude change: the list stays where it was
-    panel.innerHTML = `${altHtml()}<div class="fav-wx-list">${byScore(rows).filter(r => hooks.region(r.id)).map(weatherHtml).join('')}</div>
-      <div class="fav-wx-hbar fav-pc-only" aria-label="날짜 가로 스크롤"><div></div></div>`;
+    const shownRows = byScore(rows).filter(r => hooks.region(r.id)), scale = weekScale(shownRows);
+    panel.innerHTML = `${altHtml()}<div class="fav-wx-list">${shownRows.map(r => weatherHtml(r, scale)).join('')}</div>
+      ${view === 'snow7' ? '' : '<div class="fav-wx-hbar fav-pc-only" aria-label="날짜 가로 스크롤"><div></div></div>'}`;
     syncStrips(panel);
     panel.querySelector('.fav-wx-list').scrollTop = keep ? keep.weather : top;
     keep = null;
@@ -370,6 +383,12 @@
       if (id && a.favAlertTh) alerts()?.set(id, {threshold_cm: Number(a.favAlertTh)});
       if (id && a.favAlertWin) alerts()?.set(id, {window_hours: Number(a.favAlertWin)});
       refreshAlertUi();
+      return;
+    }
+    const viewBtn = t.closest('[data-fav-view]');
+    if (viewBtn) { // 일별 예보 / 강설량 그래프 (same rows, same altitude)
+      const next = viewBtn.dataset.favView === 'snow7' ? 'snow7' : 'days';
+      if (next !== view) { view = next; daysScroll = null; void renderWeather(shown()); }
       return;
     }
     const d = t.closest('[data-fav-tab],[data-fav-map],[data-fav-remove],[data-fav-detail]')?.dataset;

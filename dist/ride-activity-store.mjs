@@ -1,13 +1,26 @@
 export const RIDE_ACTIVITY_SCHEMA_VERSION = 1;
 
 const DATABASE_NAME = 'powderline.rideActivity';
-const DATABASE_VERSION = 2; // 2: + activityEdits (title / memo / one photo per activity; the activity record is untouched)
+const DATABASE_VERSION = 3; // 2: + activityEdits (title / memo / one photo per activity; the activity record is untouched)
+// 3: account separation. Duplicates are judged per account: unique index ownerFingerprint [ownerId, source.fingerprint]
+//    replaces the device-wide unique sourceFingerprint (kept, non-unique); index ownerId lists one account's records.
+//    Records without ownerId (saved before v3: Garmin / file imports) are not in either index: they stay untouched
+//    in the store (kept for recovery), outside every account's list, until the server confirms their owner.
 const STORE_NAME = 'activities';
 const EDIT_STORE = 'activityEdits';
 export const RIDE_ACTIVITY_EDIT_SCHEMA_VERSION = 1;
 export const RIDE_EDIT_LIMITS = Object.freeze({title: 80, memo: 2000, photoBytes: 500 * 1024, photoLongSide: 1920});
-const FORMATS = new Set(['RIDE_ON', 'FIT', 'TCX', 'GPX']);
+const FORMATS = new Set(['RIDE_ON', 'FIT', 'TCX', 'GPX', 'GARMIN']); // GARMIN: Garmin summary-only record (file not received yet)
 const SEGMENT_TYPES = new Set(['LIFT', 'RUN', 'STOP', 'ASCENT', 'UNKNOWN']);
+
+// Which analysis a record gets. 'winter' = lift / run / rest / hike-up analysis (RIDE ON, manually chosen files and
+// Garmin winter activities: ski, snowboard, backcountry, WINTER_SPORTS ...). 'general' = route, distance, time, speed and
+// elevation only, for a Garmin activity of another known type (running, hiking, cycling ...). No type = 'winter'.
+const WINTER_ACTIVITY = /SKI|SNOW|WINTER/i;
+export function rideSportKind(activity) {
+  const type = activity?.source?.activityType;
+  return typeof type === 'string' && type.trim() && !WINTER_ACTIVITY.test(type) ? 'general' : 'winter';
+}
 
 function requiredText(value, field) {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${field} is required`);
@@ -36,6 +49,30 @@ function indexOrNull(value, field) {
   if (value == null) return null;
   if (!Number.isInteger(value) || value < 0) throw new TypeError(`${field} is invalid`);
   return value;
+}
+
+// Statistics Garmin provides (activity summary push and / or the FIT session + laps), kept apart from POWDERLINE's own
+// analysis (summary). Only fields actually received are stored; nothing is derived or filled in here.
+const GARMIN_STAT_FIELDS = ['durationS', 'movingDurationS', 'distanceM', 'calories', 'avgHeartRateBpm', 'maxHeartRateBpm',
+  'avgSpeedMps', 'maxSpeedMps', 'ascentM', 'descentM'];
+function garminStatValues(input) {
+  const out = {};
+  for (const field of GARMIN_STAT_FIELDS) {
+    const value = Number(input?.[field]);
+    if (input?.[field] != null && input[field] !== '' && Number.isFinite(value) && value >= 0 && value < 1e9) out[field] = value;
+  }
+  return out;
+}
+function normalizeGarminStats(input) {
+  if (!input || typeof input !== 'object') return null;
+  const stats = garminStatValues(input);
+  const laps = Array.isArray(input.laps) ? input.laps.slice(0, 500).map(lap => ({
+    startTime: (() => { try { return isoOrNull(lap?.startTime, 'lap.startTime'); } catch { return null; } })(),
+    ...garminStatValues(lap)})).filter(lap => Object.keys(lap).length > 1 || lap.startTime) : [];
+  const sources = Array.isArray(input.sources) ? input.sources.filter(source => ['summary', 'fit'].includes(source)) : [];
+  if (!Object.keys(stats).length && !laps.length) return null;
+  return {...stats, ...(laps.length ? {laps} : {}), sources: [...new Set(sources)],
+    ...(optionalText(input.deviceName) ? {deviceName: optionalText(input.deviceName).slice(0, 80)} : {})};
 }
 
 function normalizePoint(point, index) {
@@ -77,7 +114,9 @@ export function normalizeRideActivity(input) {
   const format = requiredText(input.source?.format, 'source.format').toUpperCase();
   if (!FORMATS.has(format)) throw new TypeError('Unsupported source format');
   const tracks = (input.tracks ?? []).map(normalizeTrack);
-  if (!tracks.length || !tracks.some(track => track.points.length)) throw new TypeError('At least one point is required');
+  const garmin = optionalText(input.source?.provider) === 'garmin';
+  // A Garmin activity may have no GPS at all (manual / indoor): it is kept for its Garmin statistics, without a route.
+  if (!garmin && (!tracks.length || !tracks.some(track => track.points.length))) throw new TypeError('At least one point is required');
   const fingerprint = requiredText(input.source?.fingerprint, 'source.fingerprint');
   const segments = (input.segments ?? []).map(segment => {
     if (!SEGMENT_TYPES.has(segment?.type)) throw new TypeError('Unsupported segment type');
@@ -98,7 +137,13 @@ export function normalizeRideActivity(input) {
     id: requiredText(input.id, 'id'),
     ownerId: optionalText(input.ownerId),
     name: requiredText(input.name, 'name'),
-    source: {format, fingerprint, fileName: optionalText(input.source.fileName)},
+    source: {format, fingerprint, fileName: optionalText(input.source.fileName),
+      // Garmin automatic import keeps the original activity type and name (absent for other sources)
+      ...(optionalText(input.source.provider) ? {provider: optionalText(input.source.provider)} : {}),
+      ...(optionalText(input.source.activityType) ? {activityType: optionalText(input.source.activityType)} : {}),
+      ...(optionalText(input.source.activityName) ? {activityName: optionalText(input.source.activityName)} : {}),
+      ...(optionalText(input.source.activityKey) ? {activityKey: optionalText(input.source.activityKey)} : {}),
+      ...(optionalText(input.source.fileFingerprint) ? {fileFingerprint: optionalText(input.source.fileFingerprint)} : {})},
     importedAt: isoOrNull(input.importedAt, 'importedAt') ?? new Date().toISOString(),
     startedAt: isoOrNull(input.startedAt, 'startedAt'),
     endedAt: isoOrNull(input.endedAt, 'endedAt'),
@@ -107,8 +152,9 @@ export function normalizeRideActivity(input) {
     linkedRouteId: optionalText(input.linkedRouteId),
     tracks,
     segments,
-    analysisState: pointCount < 2 ? 'INSUFFICIENT_POINTS' : timedCount !== pointCount ? 'MISSING_TIME' : 'READY',
-    summary: input.summary ?? null
+    analysisState: pointCount === 0 && garmin ? 'NO_GPS' : pointCount < 2 ? 'INSUFFICIENT_POINTS' : timedCount !== pointCount ? 'MISSING_TIME' : 'READY',
+    summary: input.summary ?? null,
+    ...(normalizeGarminStats(input.garminStats) ? {garminStats: normalizeGarminStats(input.garminStats)} : {})
   };
 }
 
@@ -129,13 +175,17 @@ export function openRideActivityDatabase(indexedDb = globalThis.indexedDB) {
   if (!indexedDb?.open) return Promise.reject(new Error('IndexedDB is unavailable'));
   return new Promise((resolve, reject) => {
     const request = indexedDb.open(DATABASE_NAME, DATABASE_VERSION);
+    // One upgrade transaction: if any step fails it aborts and the database stays at its previous version, untouched.
     request.onupgradeneeded = () => {
       const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        const store = db.createObjectStore(STORE_NAME, {keyPath: 'id'});
-        store.createIndex('sourceFingerprint', 'source.fingerprint', {unique: true});
-        store.createIndex('startedAt', 'startedAt');
-      }
+      const store = db.objectStoreNames.contains(STORE_NAME)
+        ? request.transaction.objectStore(STORE_NAME)
+        : db.createObjectStore(STORE_NAME, {keyPath: 'id'});
+      if (!store.indexNames.contains('startedAt')) store.createIndex('startedAt', 'startedAt');
+      if (store.indexNames.contains('sourceFingerprint') && store.index('sourceFingerprint').unique) store.deleteIndex('sourceFingerprint');
+      if (!store.indexNames.contains('sourceFingerprint')) store.createIndex('sourceFingerprint', 'source.fingerprint', {unique: false});
+      if (!store.indexNames.contains('ownerFingerprint')) store.createIndex('ownerFingerprint', ['ownerId', 'source.fingerprint'], {unique: true});
+      if (!store.indexNames.contains('ownerId')) store.createIndex('ownerId', 'ownerId');
       // v1 -> v2 only adds the edit store: existing activities are not read or rewritten by the upgrade
       if (!db.objectStoreNames.contains(EDIT_STORE)) db.createObjectStore(EDIT_STORE, {keyPath: 'activityId'});
     };
@@ -171,28 +221,147 @@ export function getRideActivity(id, indexedDb = globalThis.indexedDB) {
   return runTransaction(indexedDb, 'readonly', store => store.get(id));
 }
 
-export function getRideActivityByFingerprint(fingerprint, indexedDb = globalThis.indexedDB) {
-  return runTransaction(indexedDb, 'readonly', store => store.index('sourceFingerprint').get(fingerprint));
+// One account's record, or null (none / another account's / an ownerless older record).
+export async function getOwnedRideActivity(id, ownerId, indexedDb = globalThis.indexedDB) {
+  if (!id || !ownerId) return null;
+  const activity = await getRideActivity(id, indexedDb);
+  return activity && activity.ownerId === ownerId ? activity : null;
+}
+
+// Duplicate check within one account: [ownerId, fingerprint]. Another account's copy of the same file / Garmin
+// activity is never found (or changed) here.
+export function getRideActivityByFingerprint(fingerprint, ownerId, indexedDb = globalThis.indexedDB) {
+  if (!ownerId || !fingerprint) return Promise.resolve(undefined);
+  return runTransaction(indexedDb, 'readonly', store => store.index('ownerFingerprint').get([ownerId, fingerprint]));
+}
+
+// Records written after account separation always carry their account; deletions of that account block late writes.
+const closedOwners = new Set();
+export function closeRideActivityOwner(ownerId) { if (ownerId) closedOwners.add(ownerId); }
+function requireOwner(activity) {
+  if (!activity.ownerId) throw Object.assign(new TypeError('RideActivity ownerId is required'), {name: 'OwnerRequiredError'});
+  if (closedOwners.has(activity.ownerId)) throw Object.assign(new Error('This account was deleted on this device'), {name: 'OwnerClosedError'});
 }
 
 export async function saveRideActivity(input, indexedDb = globalThis.indexedDB) {
   const activity = normalizeRideActivity(input);
-  const existing = await getRideActivityByFingerprint(activity.source.fingerprint, indexedDb);
+  requireOwner(activity);
+  const existing = await getRideActivityByFingerprint(activity.source.fingerprint, activity.ownerId, indexedDb);
   if (existing) return {status: 'duplicate', activity: existing};
   try {
     await runTransaction(indexedDb, 'readwrite', store => store.add(activity));
     return {status: 'saved', activity};
   } catch (error) {
     if (error?.name !== 'ConstraintError') throw error;
-    const duplicate = await getRideActivityByFingerprint(activity.source.fingerprint, indexedDb);
+    const duplicate = await getRideActivityByFingerprint(activity.source.fingerprint, activity.ownerId, indexedDb);
     if (duplicate) return {status: 'duplicate', activity: duplicate};
     throw error;
   }
 }
 
-export function listRideActivities(indexedDb = globalThis.indexedDB) {
-  return runTransaction(indexedDb, 'readonly', store => store.getAll()).then(activities =>
+// Garmin records are keyed by the Garmin activity (source.fingerprint 'garmin:<activityKey>'), so the summary, the
+// details and the file can arrive in any order and still meet in one record. An incoming FIT adds the route (and resets
+// POWDERLINE's analysis so it runs again); Garmin statistics are merged (FIT values win over summary values).
+// Title / memo / photo edits live in their own store and are untouched. Returns {status: 'created'|'updated'|'unchanged'}.
+export async function upsertGarminActivity(input, indexedDb = globalThis.indexedDB) {
+  const incoming = normalizeRideActivity(input);
+  requireOwner(incoming);
+  const existing = await getRideActivityByFingerprint(incoming.source.fingerprint, incoming.ownerId, indexedDb);
+  if (!existing) {
+    const saved = await saveRideActivity(incoming, indexedDb);
+    return {status: saved.status === 'saved' ? 'created' : 'unchanged', activity: saved.activity};
+  }
+  const addsRoute = incoming.tracks.some(track => track.points.length) && !existing.tracks.some(track => track.points.length);
+  // FIT values win whichever arrived first: a later summary never overwrites FIT values.
+  const keepExisting = existing.garminStats?.sources?.includes('fit') && !incoming.garminStats?.sources?.includes('fit');
+  const [low, high] = keepExisting ? [incoming.garminStats, existing.garminStats] : [existing.garminStats, incoming.garminStats];
+  const stats = existing.garminStats || incoming.garminStats ? {
+    ...(low || {}), ...(high || {}),
+    laps: incoming.garminStats?.laps?.length ? incoming.garminStats.laps : existing.garminStats?.laps || [],
+    sources: [...new Set([...(existing.garminStats?.sources || []), ...(incoming.garminStats?.sources || [])])]} : null;
+  const merged = normalizeRideActivity({...existing,
+    ownerId: existing.ownerId, // the same account's record (found by [ownerId, fingerprint])
+    name: existing.name,
+    // a summary (format GARMIN) never replaces the file format of a record that already has its file
+    source: {...existing.source, ...incoming.source, fingerprint: existing.source.fingerprint,
+      format: incoming.source.format === 'GARMIN' ? existing.source.format : incoming.source.format},
+    startedAt: existing.startedAt ?? incoming.startedAt, endedAt: addsRoute ? incoming.endedAt ?? existing.endedAt : existing.endedAt ?? incoming.endedAt,
+    tracks: addsRoute ? incoming.tracks : existing.tracks,
+    segments: addsRoute ? [] : existing.segments, summary: addsRoute ? null : existing.summary,
+    garminStats: stats});
+  if (JSON.stringify(merged) === JSON.stringify(existing)) return {status: 'unchanged', activity: existing};
+  await runTransaction(indexedDb, 'readwrite', store => store.put(merged));
+  return {status: 'updated', activity: merged};
+}
+
+// One account's records only (ownerless older records and other accounts' records are never listed).
+export function listRideActivities(ownerId, indexedDb = globalThis.indexedDB) {
+  if (!ownerId || typeof ownerId !== 'string') return Promise.resolve([]);
+  return runTransaction(indexedDb, 'readonly', store => store.index('ownerId').getAll(ownerId)).then(activities =>
     activities.sort((a, b) => (b.startedAt ?? b.importedAt).localeCompare(a.startedAt ?? a.importedAt)));
+}
+
+// Ownerless Garmin records (saved before account separation): id + Garmin activity key, to ask the server whose they are.
+export function listUnownedGarminActivities(indexedDb = globalThis.indexedDB) {
+  return runTransaction(indexedDb, 'readonly', store => store.getAll()).then(all => all
+    .filter(a => !a.ownerId && a.source?.provider === 'garmin' && a.source?.activityKey)
+    .map(a => ({id: a.id, activityKey: a.source.activityKey})));
+}
+
+// Gives ownerless records to the account the server confirmed, together with their title / memo / photo edit, in one
+// transaction (all or nothing). A record whose [owner, fingerprint] that account already has stays ownerless (kept).
+export async function claimRideActivities(ids, ownerId, indexedDb = globalThis.indexedDB) {
+  if (!ownerId || closedOwners.has(ownerId) || !Array.isArray(ids) || !ids.length) return {claimed: 0};
+  const db = await openRideActivityDatabase(indexedDb);
+  return new Promise((resolve, reject) => {
+    let claimed = 0;
+    const tx = db.transaction([STORE_NAME, EDIT_STORE], 'readwrite');
+    const activities = tx.objectStore(STORE_NAME), edits = tx.objectStore(EDIT_STORE);
+    for (const id of new Set(ids)) {
+      const request = activities.get(id);
+      request.onsuccess = () => {
+        const activity = request.result;
+        if (!activity || activity.ownerId) return;
+        const taken = activities.index('ownerFingerprint').getKey([ownerId, activity.source.fingerprint]);
+        taken.onsuccess = () => {
+          if (taken.result !== undefined) return; // this account already has that activity: keep the old copy aside
+          activities.put({...activity, ownerId});
+          claimed += 1;
+          const edit = edits.get(id);
+          edit.onsuccess = () => { if (edit.result && edit.result.ownerId == null) edits.put({...edit.result, ownerId}); };
+        };
+      };
+    }
+    tx.oncomplete = () => { db.close(); resolve({claimed}); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('IndexedDB transaction aborted')); };
+  });
+}
+
+// Account deletion on this device: that account's records and their edits (title / memo / photo), one transaction.
+// Ownerless records and other accounts' records are not touched. Later writes for that account are refused.
+export async function deleteOwnerRideActivities(ownerId, indexedDb = globalThis.indexedDB) {
+  if (!ownerId) return {deleted: 0};
+  closedOwners.add(ownerId);
+  const db = await openRideActivityDatabase(indexedDb);
+  return new Promise((resolve, reject) => {
+    let deleted = 0;
+    const tx = db.transaction([STORE_NAME, EDIT_STORE], 'readwrite');
+    const activities = tx.objectStore(STORE_NAME), edits = tx.objectStore(EDIT_STORE);
+    const keys = activities.index('ownerId').getAllKeys(ownerId);
+    keys.onsuccess = () => {
+      for (const id of keys.result || []) { activities.delete(id); edits.delete(id); deleted += 1; }
+      const all = edits.getAll(); // an edit left with this owner (its record already gone)
+      all.onsuccess = () => { for (const edit of all.result || []) if (edit.ownerId === ownerId) edits.delete(edit.activityId); };
+    };
+    tx.oncomplete = () => { db.close(); resolve({deleted}); };
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('IndexedDB transaction aborted')); };
+  });
+}
+
+// Records of one account still on this device (account-deletion check).
+export function countOwnerRideActivities(ownerId, indexedDb = globalThis.indexedDB) {
+  if (!ownerId) return Promise.resolve(0);
+  return runTransaction(indexedDb, 'readonly', store => store.index('ownerId').count(ownerId));
 }
 
 // Deleting an activity also deletes its edit record (title / memo / photo Blobs) in the same transaction.
@@ -227,12 +396,10 @@ export async function saveRideActivityAnalysis(id, {segments, summary}, indexedD
 }
 
 // ---- activity edits (title / memo / one photo), local only ----
-// Account rule: an activity with an ownerId is editable (and its edits readable) only by that signed-in user. An activity
-// without ownerId (imported files, older records) stays unowned: its edit record also has ownerId null, so editing never
-// assigns it to whoever is signed in. Account separation of those records is a separate task.
+// Account rule: a record (and its edit) is readable / editable only by the signed-in account that owns it. Ownerless
+// older records are nobody's until the server confirms their owner (claimRideActivities moves the edit with them).
 export function canEditRideActivity(activity, userId) {
-  if (!activity) return false;
-  return activity.ownerId == null || activity.ownerId === '' || (Boolean(userId) && activity.ownerId === userId);
+  return Boolean(activity && userId && activity.ownerId && activity.ownerId === userId);
 }
 const ownerKey = activity => (activity?.ownerId ? activity.ownerId : null);
 export function rideEditVisible(activity, edit, userId) {

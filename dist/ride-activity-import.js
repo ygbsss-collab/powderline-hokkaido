@@ -21503,13 +21503,18 @@
   // dist/ride-activity-store.mjs
   var RIDE_ACTIVITY_SCHEMA_VERSION = 1;
   var DATABASE_NAME = "powderline.rideActivity";
-  var DATABASE_VERSION = 2;
+  var DATABASE_VERSION = 3;
   var STORE_NAME = "activities";
   var EDIT_STORE = "activityEdits";
   var RIDE_ACTIVITY_EDIT_SCHEMA_VERSION = 1;
   var RIDE_EDIT_LIMITS = Object.freeze({ title: 80, memo: 2e3, photoBytes: 500 * 1024, photoLongSide: 1920 });
-  var FORMATS = /* @__PURE__ */ new Set(["RIDE_ON", "FIT", "TCX", "GPX"]);
+  var FORMATS = /* @__PURE__ */ new Set(["RIDE_ON", "FIT", "TCX", "GPX", "GARMIN"]);
   var SEGMENT_TYPES = /* @__PURE__ */ new Set(["LIFT", "RUN", "STOP", "ASCENT", "UNKNOWN"]);
+  var WINTER_ACTIVITY = /SKI|SNOW|WINTER/i;
+  function rideSportKind(activity) {
+    const type = activity?.source?.activityType;
+    return typeof type === "string" && type.trim() && !WINTER_ACTIVITY.test(type) ? "general" : "winter";
+  }
   function requiredText(value, field) {
     if (typeof value !== "string" || !value.trim()) throw new TypeError(`${field} is required`);
     return value.trim();
@@ -21533,6 +21538,48 @@
     if (value == null) return null;
     if (!Number.isInteger(value) || value < 0) throw new TypeError(`${field} is invalid`);
     return value;
+  }
+  var GARMIN_STAT_FIELDS = [
+    "durationS",
+    "movingDurationS",
+    "distanceM",
+    "calories",
+    "avgHeartRateBpm",
+    "maxHeartRateBpm",
+    "avgSpeedMps",
+    "maxSpeedMps",
+    "ascentM",
+    "descentM"
+  ];
+  function garminStatValues(input) {
+    const out = {};
+    for (const field of GARMIN_STAT_FIELDS) {
+      const value = Number(input?.[field]);
+      if (input?.[field] != null && input[field] !== "" && Number.isFinite(value) && value >= 0 && value < 1e9) out[field] = value;
+    }
+    return out;
+  }
+  function normalizeGarminStats(input) {
+    if (!input || typeof input !== "object") return null;
+    const stats2 = garminStatValues(input);
+    const laps = Array.isArray(input.laps) ? input.laps.slice(0, 500).map((lap) => ({
+      startTime: (() => {
+        try {
+          return isoOrNull(lap?.startTime, "lap.startTime");
+        } catch {
+          return null;
+        }
+      })(),
+      ...garminStatValues(lap)
+    })).filter((lap) => Object.keys(lap).length > 1 || lap.startTime) : [];
+    const sources = Array.isArray(input.sources) ? input.sources.filter((source) => ["summary", "fit"].includes(source)) : [];
+    if (!Object.keys(stats2).length && !laps.length) return null;
+    return {
+      ...stats2,
+      ...laps.length ? { laps } : {},
+      sources: [...new Set(sources)],
+      ...optionalText(input.deviceName) ? { deviceName: optionalText(input.deviceName).slice(0, 80) } : {}
+    };
   }
   function normalizePoint(point, index) {
     if (!point || typeof point !== "object") throw new TypeError("point is invalid");
@@ -21572,7 +21619,8 @@
     const format = requiredText(input.source?.format, "source.format").toUpperCase();
     if (!FORMATS.has(format)) throw new TypeError("Unsupported source format");
     const tracks = (input.tracks ?? []).map(normalizeTrack);
-    if (!tracks.length || !tracks.some((track) => track.points.length)) throw new TypeError("At least one point is required");
+    const garmin2 = optionalText(input.source?.provider) === "garmin";
+    if (!garmin2 && (!tracks.length || !tracks.some((track) => track.points.length))) throw new TypeError("At least one point is required");
     const fingerprint = requiredText(input.source?.fingerprint, "source.fingerprint");
     const segments = (input.segments ?? []).map((segment) => {
       if (!SEGMENT_TYPES.has(segment?.type)) throw new TypeError("Unsupported segment type");
@@ -21594,7 +21642,17 @@
       id: requiredText(input.id, "id"),
       ownerId: optionalText(input.ownerId),
       name: requiredText(input.name, "name"),
-      source: { format, fingerprint, fileName: optionalText(input.source.fileName) },
+      source: {
+        format,
+        fingerprint,
+        fileName: optionalText(input.source.fileName),
+        // Garmin automatic import keeps the original activity type and name (absent for other sources)
+        ...optionalText(input.source.provider) ? { provider: optionalText(input.source.provider) } : {},
+        ...optionalText(input.source.activityType) ? { activityType: optionalText(input.source.activityType) } : {},
+        ...optionalText(input.source.activityName) ? { activityName: optionalText(input.source.activityName) } : {},
+        ...optionalText(input.source.activityKey) ? { activityKey: optionalText(input.source.activityKey) } : {},
+        ...optionalText(input.source.fileFingerprint) ? { fileFingerprint: optionalText(input.source.fileFingerprint) } : {}
+      },
       importedAt: isoOrNull(input.importedAt, "importedAt") ?? (/* @__PURE__ */ new Date()).toISOString(),
       startedAt: isoOrNull(input.startedAt, "startedAt"),
       endedAt: isoOrNull(input.endedAt, "endedAt"),
@@ -21603,8 +21661,9 @@
       linkedRouteId: optionalText(input.linkedRouteId),
       tracks,
       segments,
-      analysisState: pointCount2 < 2 ? "INSUFFICIENT_POINTS" : timedCount !== pointCount2 ? "MISSING_TIME" : "READY",
-      summary: input.summary ?? null
+      analysisState: pointCount2 === 0 && garmin2 ? "NO_GPS" : pointCount2 < 2 ? "INSUFFICIENT_POINTS" : timedCount !== pointCount2 ? "MISSING_TIME" : "READY",
+      summary: input.summary ?? null,
+      ...normalizeGarminStats(input.garminStats) ? { garminStats: normalizeGarminStats(input.garminStats) } : {}
     };
   }
   async function fingerprintFile(format, file, cryptoApi = globalThis.crypto) {
@@ -21624,11 +21683,12 @@
       const request = indexedDb.open(DATABASE_NAME, DATABASE_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          const store = db.createObjectStore(STORE_NAME, { keyPath: "id" });
-          store.createIndex("sourceFingerprint", "source.fingerprint", { unique: true });
-          store.createIndex("startedAt", "startedAt");
-        }
+        const store = db.objectStoreNames.contains(STORE_NAME) ? request.transaction.objectStore(STORE_NAME) : db.createObjectStore(STORE_NAME, { keyPath: "id" });
+        if (!store.indexNames.contains("startedAt")) store.createIndex("startedAt", "startedAt");
+        if (store.indexNames.contains("sourceFingerprint") && store.index("sourceFingerprint").unique) store.deleteIndex("sourceFingerprint");
+        if (!store.indexNames.contains("sourceFingerprint")) store.createIndex("sourceFingerprint", "source.fingerprint", { unique: false });
+        if (!store.indexNames.contains("ownerFingerprint")) store.createIndex("ownerFingerprint", ["ownerId", "source.fingerprint"], { unique: true });
+        if (!store.indexNames.contains("ownerId")) store.createIndex("ownerId", "ownerId");
         if (!db.objectStoreNames.contains(EDIT_STORE)) db.createObjectStore(EDIT_STORE, { keyPath: "activityId" });
       };
       request.onsuccess = () => {
@@ -21668,25 +21728,152 @@
   function getRideActivity(id, indexedDb = globalThis.indexedDB) {
     return runTransaction(indexedDb, "readonly", (store) => store.get(id));
   }
-  function getRideActivityByFingerprint(fingerprint, indexedDb = globalThis.indexedDB) {
-    return runTransaction(indexedDb, "readonly", (store) => store.index("sourceFingerprint").get(fingerprint));
+  async function getOwnedRideActivity(id, ownerId, indexedDb = globalThis.indexedDB) {
+    if (!id || !ownerId) return null;
+    const activity = await getRideActivity(id, indexedDb);
+    return activity && activity.ownerId === ownerId ? activity : null;
+  }
+  function getRideActivityByFingerprint(fingerprint, ownerId, indexedDb = globalThis.indexedDB) {
+    if (!ownerId || !fingerprint) return Promise.resolve(void 0);
+    return runTransaction(indexedDb, "readonly", (store) => store.index("ownerFingerprint").get([ownerId, fingerprint]));
+  }
+  var closedOwners = /* @__PURE__ */ new Set();
+  function closeRideActivityOwner(ownerId) {
+    if (ownerId) closedOwners.add(ownerId);
+  }
+  function requireOwner(activity) {
+    if (!activity.ownerId) throw Object.assign(new TypeError("RideActivity ownerId is required"), { name: "OwnerRequiredError" });
+    if (closedOwners.has(activity.ownerId)) throw Object.assign(new Error("This account was deleted on this device"), { name: "OwnerClosedError" });
   }
   async function saveRideActivity(input, indexedDb = globalThis.indexedDB) {
     const activity = normalizeRideActivity(input);
-    const existing = await getRideActivityByFingerprint(activity.source.fingerprint, indexedDb);
+    requireOwner(activity);
+    const existing = await getRideActivityByFingerprint(activity.source.fingerprint, activity.ownerId, indexedDb);
     if (existing) return { status: "duplicate", activity: existing };
     try {
       await runTransaction(indexedDb, "readwrite", (store) => store.add(activity));
       return { status: "saved", activity };
     } catch (error) {
       if (error?.name !== "ConstraintError") throw error;
-      const duplicate = await getRideActivityByFingerprint(activity.source.fingerprint, indexedDb);
+      const duplicate = await getRideActivityByFingerprint(activity.source.fingerprint, activity.ownerId, indexedDb);
       if (duplicate) return { status: "duplicate", activity: duplicate };
       throw error;
     }
   }
-  function listRideActivities(indexedDb = globalThis.indexedDB) {
-    return runTransaction(indexedDb, "readonly", (store) => store.getAll()).then((activities) => activities.sort((a, b) => (b.startedAt ?? b.importedAt).localeCompare(a.startedAt ?? a.importedAt)));
+  async function upsertGarminActivity(input, indexedDb = globalThis.indexedDB) {
+    const incoming = normalizeRideActivity(input);
+    requireOwner(incoming);
+    const existing = await getRideActivityByFingerprint(incoming.source.fingerprint, incoming.ownerId, indexedDb);
+    if (!existing) {
+      const saved = await saveRideActivity(incoming, indexedDb);
+      return { status: saved.status === "saved" ? "created" : "unchanged", activity: saved.activity };
+    }
+    const addsRoute = incoming.tracks.some((track) => track.points.length) && !existing.tracks.some((track) => track.points.length);
+    const keepExisting = existing.garminStats?.sources?.includes("fit") && !incoming.garminStats?.sources?.includes("fit");
+    const [low, high] = keepExisting ? [incoming.garminStats, existing.garminStats] : [existing.garminStats, incoming.garminStats];
+    const stats2 = existing.garminStats || incoming.garminStats ? {
+      ...low || {},
+      ...high || {},
+      laps: incoming.garminStats?.laps?.length ? incoming.garminStats.laps : existing.garminStats?.laps || [],
+      sources: [.../* @__PURE__ */ new Set([...existing.garminStats?.sources || [], ...incoming.garminStats?.sources || []])]
+    } : null;
+    const merged = normalizeRideActivity({
+      ...existing,
+      ownerId: existing.ownerId,
+      // the same account's record (found by [ownerId, fingerprint])
+      name: existing.name,
+      // a summary (format GARMIN) never replaces the file format of a record that already has its file
+      source: {
+        ...existing.source,
+        ...incoming.source,
+        fingerprint: existing.source.fingerprint,
+        format: incoming.source.format === "GARMIN" ? existing.source.format : incoming.source.format
+      },
+      startedAt: existing.startedAt ?? incoming.startedAt,
+      endedAt: addsRoute ? incoming.endedAt ?? existing.endedAt : existing.endedAt ?? incoming.endedAt,
+      tracks: addsRoute ? incoming.tracks : existing.tracks,
+      segments: addsRoute ? [] : existing.segments,
+      summary: addsRoute ? null : existing.summary,
+      garminStats: stats2
+    });
+    if (JSON.stringify(merged) === JSON.stringify(existing)) return { status: "unchanged", activity: existing };
+    await runTransaction(indexedDb, "readwrite", (store) => store.put(merged));
+    return { status: "updated", activity: merged };
+  }
+  function listRideActivities(ownerId, indexedDb = globalThis.indexedDB) {
+    if (!ownerId || typeof ownerId !== "string") return Promise.resolve([]);
+    return runTransaction(indexedDb, "readonly", (store) => store.index("ownerId").getAll(ownerId)).then((activities) => activities.sort((a, b) => (b.startedAt ?? b.importedAt).localeCompare(a.startedAt ?? a.importedAt)));
+  }
+  function listUnownedGarminActivities(indexedDb = globalThis.indexedDB) {
+    return runTransaction(indexedDb, "readonly", (store) => store.getAll()).then((all) => all.filter((a) => !a.ownerId && a.source?.provider === "garmin" && a.source?.activityKey).map((a) => ({ id: a.id, activityKey: a.source.activityKey })));
+  }
+  async function claimRideActivities(ids, ownerId, indexedDb = globalThis.indexedDB) {
+    if (!ownerId || closedOwners.has(ownerId) || !Array.isArray(ids) || !ids.length) return { claimed: 0 };
+    const db = await openRideActivityDatabase(indexedDb);
+    return new Promise((resolve, reject) => {
+      let claimed = 0;
+      const tx = db.transaction([STORE_NAME, EDIT_STORE], "readwrite");
+      const activities = tx.objectStore(STORE_NAME), edits = tx.objectStore(EDIT_STORE);
+      for (const id of new Set(ids)) {
+        const request = activities.get(id);
+        request.onsuccess = () => {
+          const activity = request.result;
+          if (!activity || activity.ownerId) return;
+          const taken = activities.index("ownerFingerprint").getKey([ownerId, activity.source.fingerprint]);
+          taken.onsuccess = () => {
+            if (taken.result !== void 0) return;
+            activities.put({ ...activity, ownerId });
+            claimed += 1;
+            const edit = edits.get(id);
+            edit.onsuccess = () => {
+              if (edit.result && edit.result.ownerId == null) edits.put({ ...edit.result, ownerId });
+            };
+          };
+        };
+      }
+      tx.oncomplete = () => {
+        db.close();
+        resolve({ claimed });
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error || new Error("IndexedDB transaction aborted"));
+      };
+    });
+  }
+  async function deleteOwnerRideActivities(ownerId, indexedDb = globalThis.indexedDB) {
+    if (!ownerId) return { deleted: 0 };
+    closedOwners.add(ownerId);
+    const db = await openRideActivityDatabase(indexedDb);
+    return new Promise((resolve, reject) => {
+      let deleted = 0;
+      const tx = db.transaction([STORE_NAME, EDIT_STORE], "readwrite");
+      const activities = tx.objectStore(STORE_NAME), edits = tx.objectStore(EDIT_STORE);
+      const keys = activities.index("ownerId").getAllKeys(ownerId);
+      keys.onsuccess = () => {
+        for (const id of keys.result || []) {
+          activities.delete(id);
+          edits.delete(id);
+          deleted += 1;
+        }
+        const all = edits.getAll();
+        all.onsuccess = () => {
+          for (const edit of all.result || []) if (edit.ownerId === ownerId) edits.delete(edit.activityId);
+        };
+      };
+      tx.oncomplete = () => {
+        db.close();
+        resolve({ deleted });
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error || new Error("IndexedDB transaction aborted"));
+      };
+    });
+  }
+  function countOwnerRideActivities(ownerId, indexedDb = globalThis.indexedDB) {
+    if (!ownerId) return Promise.resolve(0);
+    return runTransaction(indexedDb, "readonly", (store) => store.index("ownerId").count(ownerId));
   }
   async function deleteRideActivity(id, indexedDb = globalThis.indexedDB) {
     const db = await openRideActivityDatabase(indexedDb);
@@ -21704,13 +21891,12 @@
       };
     });
   }
-  function canEditRideActivity(activity, userId) {
-    if (!activity) return false;
-    return activity.ownerId == null || activity.ownerId === "" || Boolean(userId) && activity.ownerId === userId;
+  function canEditRideActivity(activity, userId2) {
+    return Boolean(activity && userId2 && activity.ownerId && activity.ownerId === userId2);
   }
   var ownerKey = (activity) => activity?.ownerId ? activity.ownerId : null;
-  function rideEditVisible(activity, edit, userId) {
-    return Boolean(edit && activity && edit.activityId === activity.id && (edit.ownerId ?? null) === ownerKey(activity) && canEditRideActivity(activity, userId));
+  function rideEditVisible(activity, edit, userId2) {
+    return Boolean(edit && activity && edit.activityId === activity.id && (edit.ownerId ?? null) === ownerKey(activity) && canEditRideActivity(activity, userId2));
   }
   var isBlob = (value) => typeof Blob !== "undefined" && value instanceof Blob;
   function normalizePhoto(photo) {
@@ -21764,16 +21950,16 @@
       };
     });
   }
-  function listRideActivityEdits({ userId = null } = {}, indexedDb = globalThis.indexedDB) {
+  function listRideActivityEdits({ userId: userId2 = null } = {}, indexedDb = globalThis.indexedDB) {
     return editTransaction(indexedDb, "readonly", (activities, edits, done) => {
       const all = activities.getAll(), list = edits.getAll();
       list.onsuccess = () => {
         const byId = new Map((all.result || []).map((a) => [a.id, a]));
-        done(new Map((list.result || []).filter((e) => rideEditVisible(byId.get(e.activityId), e, userId)).map((e) => [e.activityId, e])));
+        done(new Map((list.result || []).filter((e) => rideEditVisible(byId.get(e.activityId), e, userId2)).map((e) => [e.activityId, e])));
       };
     });
   }
-  function saveRideActivityEdit(activityId, input, { userId = null } = {}, indexedDb = globalThis.indexedDB) {
+  function saveRideActivityEdit(activityId, input, { userId: userId2 = null } = {}, indexedDb = globalThis.indexedDB) {
     return editTransaction(indexedDb, "readwrite", (activities, edits, done, fail) => {
       const request = activities.get(activityId);
       request.onsuccess = () => {
@@ -21782,7 +21968,7 @@
           fail(new Error("RideActivity not found"));
           return;
         }
-        if (!canEditRideActivity(activity, userId)) {
+        if (!canEditRideActivity(activity, userId2)) {
           fail(Object.assign(new Error("This record belongs to another account"), { name: "NotAllowedError" }));
           return;
         }
@@ -21922,7 +22108,33 @@
     if (!tracks.length) throw new RideImportError("NO_TRACK", "TCX has no GPS track points");
     return { name: firstText(activities[0], "Id"), tracks };
   }
-  async function parseFit(arrayBuffer) {
+  function fitStatValues(message) {
+    const pick = (...keys) => {
+      for (const key of keys) if (message?.[key] != null && Number.isFinite(Number(message[key]))) return Number(message[key]);
+      return null;
+    };
+    const out = {
+      durationS: pick("total_elapsed_time"),
+      movingDurationS: pick("total_timer_time"),
+      distanceM: pick("total_distance"),
+      calories: pick("total_calories"),
+      avgHeartRateBpm: pick("avg_heart_rate"),
+      maxHeartRateBpm: pick("max_heart_rate"),
+      avgSpeedMps: pick("enhanced_avg_speed", "avg_speed"),
+      maxSpeedMps: pick("enhanced_max_speed", "max_speed"),
+      ascentM: pick("total_ascent"),
+      descentM: pick("total_descent")
+    };
+    return Object.fromEntries(Object.entries(out).filter(([, value]) => value !== null));
+  }
+  function fitStats(parsed) {
+    const session = (parsed.sessions || [])[0];
+    const laps = (parsed.laps || []).map((lap) => ({ startTime: lap.start_time ?? null, ...fitStatValues(lap) })).filter((lap) => Object.keys(lap).length > 1);
+    const stats2 = session ? fitStatValues(session) : {};
+    if (!Object.keys(stats2).length && !laps.length) return null;
+    return { ...stats2, laps, sources: ["fit"] };
+  }
+  async function parseFit(arrayBuffer, { allowNoGps = false } = {}) {
     let parsed;
     try {
       parsed = await new FitParser({ force: false, strict: true, mode: "list", speedUnit: "m/s", lengthUnit: "m" }).parseAsync(arrayBuffer);
@@ -21946,7 +22158,12 @@
         distanceM: metric(record.distance)
       }));
     }
-    if (!track.points.length) throw new RideImportError("NO_TRACK", "FIT has no GPS track points");
+    const stats2 = fitStats(parsed);
+    const sessionStart = (parsed.sessions || [])[0]?.start_time ?? null;
+    if (!track.points.length) {
+      if (allowNoGps) return { name: null, tracks: [], stats: stats2, startTime: sessionStart };
+      throw new RideImportError("NO_TRACK", "FIT has no GPS track points");
+    }
     const timedPoints = track.points.map((point, index) => ({ time: point.time ? new Date(point.time).getTime() : null, index }));
     for (const event of parsed.events || []) {
       if (event.event !== "timer" || !event.timestamp || event.event_type === "start") continue;
@@ -21960,7 +22177,7 @@
       const preceding = timedPoints.filter((point) => point.time !== null && point.time <= time).at(-1)?.index;
       if (preceding != null) addFitBoundary(track, preceding, "LAP", lap.timestamp);
     }
-    return { name: null, tracks: [track] };
+    return { name: null, tracks: [track], stats: stats2, startTime: sessionStart };
   }
   function addFitBoundary(track, afterPointIndex, kind, time) {
     if (!track.breaks.some((item) => item.afterPointIndex === afterPointIndex && item.kind === kind)) {
@@ -21972,19 +22189,41 @@
     if (!SUPPORTED.has(format)) throw new RideImportError("UNSUPPORTED_FORMAT", "Choose a FIT, TCX or GPX file");
     return format;
   }
-  async function convertRideFile(file, { DOMParserCtor = globalThis.DOMParser, cryptoApi = globalThis.crypto, idFactory = () => cryptoApi.randomUUID(), fingerprint = null } = {}) {
+  async function convertRideFile(file, { DOMParserCtor = globalThis.DOMParser, cryptoApi = globalThis.crypto, idFactory = () => cryptoApi.randomUUID(), fingerprint = null, garmin: garmin2 = null } = {}) {
     const format = fileFormat(file);
     if (!file?.size || file.size > MAX_FILE_BYTES) throw new RideImportError("INVALID_SIZE", "File is empty or exceeds 100 MB");
     const sourceFingerprint = fingerprint ?? await fingerprintFile(format, file, cryptoApi);
     let parsed;
     try {
-      if (format === "FIT") parsed = await parseFit(await file.arrayBuffer());
+      if (format === "FIT") parsed = await parseFit(await file.arrayBuffer(), { allowNoGps: Boolean(garmin2) });
       else {
         const text = await file.text();
         parsed = format === "GPX" ? parseGpx(text, DOMParserCtor) : parseTcx(text, DOMParserCtor);
       }
       const points = parsed.tracks.flatMap((track) => track.points);
       const times = points.map((point) => point.time).filter(Boolean);
+      if (garmin2) {
+        return normalizeRideActivity({
+          schemaVersion: RIDE_ACTIVITY_SCHEMA_VERSION,
+          id: idFactory(),
+          name: garmin2.activityName || parsed.name || file.name.replace(/\.[^.]+$/, ""),
+          source: {
+            format,
+            fingerprint: `garmin:${garmin2.activityKey}`,
+            fileName: file.name,
+            provider: "garmin",
+            activityKey: garmin2.activityKey,
+            activityType: garmin2.activityType,
+            activityName: garmin2.activityName,
+            fileFingerprint: sourceFingerprint
+          },
+          startedAt: times[0] ?? parsed.startTime ?? garmin2.startTime ?? null,
+          endedAt: times.at(-1) ?? null,
+          tracks: parsed.tracks,
+          segments: [],
+          garminStats: parsed.stats || null
+        });
+      }
       return normalizeRideActivity({
         schemaVersion: RIDE_ACTIVITY_SCHEMA_VERSION,
         id: idFactory(),
@@ -22537,7 +22776,7 @@
     if (!used.length) return { liftGeojson: null, liftReferenceStatus: failed ? "unavailable" : "no_lift_data", liftReference: { regions: regions.map((r) => ({ id: r.id, label: r.label })) } };
     return { liftGeojson: { type: "FeatureCollection", features }, liftReferenceStatus: "available", liftReference: { regions: used } };
   }
-  var matchedLiftRegions = (activity, catalog) => matchRegions(activity.tracks.flatMap((track) => track.points), catalog).slice(0, 3).map((region) => ({ id: region.id, label: region.label, skiDataVersion: region.skiDataVersion || "" }));
+  var matchedLiftRegions = (activity, catalog) => rideSportKind(activity) === "general" ? [] : matchRegions(activity.tracks.flatMap((track) => track.points), catalog).slice(0, 3).map((region) => ({ id: region.id, label: region.label, skiDataVersion: region.skiDataVersion || "" }));
   async function loadLiftReference(activity, { catalog = mapEngine()?.regions?.() || [], loadSkiData = mapEngine()?.skiData, ...limits } = {}) {
     return loadLiftData(matchedLiftRegions(activity, catalog), { loadSkiData, ...limits });
   }
@@ -22558,7 +22797,8 @@
   var SEGMENT_ORDER = ["RUN", "LIFT", "ASCENT", "STOP", "UNKNOWN"];
   var TIME_ORDER = [...SEGMENT_ORDER, "PAUSE", "GPS_GAP"];
   var isGap = (segment) => typeof segment.method === "string" && segment.method.startsWith("gps_gap");
-  var SOURCE_LABEL = { RIDE_ON: "RIDE ON", FIT: "\uC678\uBD80 GPS \xB7 FIT", TCX: "\uC678\uBD80 GPS \xB7 TCX", GPX: "\uC678\uBD80 GPS \xB7 GPX" };
+  var SOURCE_LABEL = { RIDE_ON: "RIDE ON", FIT: "\uC678\uBD80 GPS \xB7 FIT", TCX: "\uC678\uBD80 GPS \xB7 TCX", GPX: "\uC678\uBD80 GPS \xB7 GPX", GARMIN: "Garmin" };
+  var GARMIN_SOURCE_LABEL = { FIT: "Garmin \xB7 FIT", TCX: "Garmin \xB7 TCX", GPX: "Garmin \xB7 GPX", GARMIN: "Garmin" };
   function meters2(a, b) {
     const rad = Math.PI / 180, dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
     const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
@@ -22566,9 +22806,54 @@
   }
   var allPoints = (activity) => activity.tracks.flatMap((track) => track.points);
   var pointCount = (activity) => activity.tracks.reduce((sum, track) => sum + track.points.length, 0);
-  var sourceLabel = (activity) => SOURCE_LABEL[activity.source?.format] || activity.source?.format || "";
+  var sourceLabel = (activity) => (activity.source?.provider === "garmin" ? GARMIN_SOURCE_LABEL : SOURCE_LABEL)[activity.source?.format] || activity.source?.format || "";
   var isExternal = (activity) => activity.source?.format !== "RIDE_ON";
   var hasTime = (activity) => activity.analysisState === "READY";
+  var isGeneralSport = (activity) => rideSportKind(activity) === "general";
+  var hasRoute = (activity) => activity.analysisState !== "NO_GPS" && activity.tracks.some((track) => track.points.length);
+  var ACTIVITY_TYPES = [
+    [/^RIDE$/, "\uC2A4\uD0A4\xB7\uC2A4\uB178\uBCF4\uB4DC \uB77C\uC774\uB529", "downhill_skiing"],
+    [/SKIING_SNOWBOARDING/, "\uC2A4\uD0A4\xB7\uC2A4\uB178\uBCF4\uB4DC", "downhill_skiing"],
+    [/SNOWBOARD/, "\uC2A4\uB178\uBCF4\uB4DC", "snowboarding"],
+    [/BACKCOUNTRY/, "\uBC31\uCEE8\uD2B8\uB9AC \uC2A4\uD0A4", "downhill_skiing"],
+    [/CROSS_COUNTRY_SKI|SKATE_SKI|NORDIC/, "\uD06C\uB85C\uC2A4\uCEE8\uD2B8\uB9AC \uC2A4\uD0A4", "nordic_walking"],
+    [/SNOW_?SHOE/, "\uC2A4\uB178\uC288\uC789", "hiking"],
+    [/SKI/, "\uC2A4\uD0A4", "downhill_skiing"],
+    [/WINTER/, "\uACA8\uC6B8 \uC2A4\uD3EC\uCE20", "ac_unit"],
+    [/TRAIL_RUN/, "\uD2B8\uB808\uC77C \uB7EC\uB2DD", "directions_run"],
+    [/TREADMILL|INDOOR_RUN/, "\uC2E4\uB0B4 \uB7EC\uB2DD", "directions_run"],
+    [/RUN/, "\uB7EC\uB2DD", "directions_run"],
+    [/HIK|MOUNTAINEER/, "\uD558\uC774\uD0B9\xB7\uB4F1\uC0B0", "hiking"],
+    [/WALK/, "\uAC77\uAE30", "directions_walk"],
+    [/INDOOR_CYCL|VIRTUAL_RIDE/, "\uC2E4\uB0B4 \uC790\uC804\uAC70", "directions_bike"],
+    [/MOUNTAIN_BIK/, "\uC0B0\uC545\uC790\uC804\uAC70", "directions_bike"],
+    [/CYCL|BIK|RIDE/, "\uC790\uC804\uAC70", "directions_bike"],
+    [/SWIM/, "\uC218\uC601", "pool"],
+    [/STRENGTH|FITNESS|CARDIO|HIIT/, "\uADFC\uB825\xB7\uD53C\uD2B8\uB2C8\uC2A4", "fitness_center"],
+    [/YOGA|PILATES|BREATH/, "\uC694\uAC00\xB7\uD544\uB77C\uD14C\uC2A4", "self_improvement"],
+    [/ROW|PADDL|KAYAK|SURF/, "\uC218\uC0C1 \uC2A4\uD3EC\uCE20", "rowing"]
+  ];
+  function activityTypeKey(activity) {
+    const type = activity?.source?.activityType;
+    return typeof type === "string" && type.trim() ? type.trim().toUpperCase() : "RIDE";
+  }
+  function typeEntry(key) {
+    return ACTIVITY_TYPES.find(([pattern]) => pattern.test(key)) || null;
+  }
+  function activityTypeLabel(key) {
+    const entry = typeEntry(key);
+    if (entry) return entry[1];
+    return key.replace(/_WS$/, "").toLowerCase().split("_").filter(Boolean).map((word) => word[0].toUpperCase() + word.slice(1)).join(" ") || key;
+  }
+  var activityTypeIcon = (key) => typeEntry(key)?.[2] || "sports";
+  function activityTypeOptions(activities) {
+    const counts = /* @__PURE__ */ new Map();
+    for (const activity of activities) {
+      const key = activityTypeKey(activity);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([key, count]) => ({ key, count, label: activityTypeLabel(key), icon: activityTypeIcon(key) }));
+  }
   function resortOf(activity, catalog = globalThis.PowderlineMapEngine?.regions?.() || []) {
     const best = matchRegions(allPoints(activity), catalog)[0];
     return best ? { id: best.id, name: best.label } : null;
@@ -22617,9 +22902,10 @@
     };
     return { days: activities.length ? days.size : 0, runDistanceM: sum("runDistanceM"), descentM: sum("descentM"), rideCount: sum("rideCount") };
   }
-  function filterActivities(activities, { season = "all", resort = "all", year = "all", query = "", order = "desc" } = {}) {
+  function filterActivities(activities, { season = "all", resort = "all", year = "all", type = "all", query = "", order = "desc" } = {}) {
     const q = query.trim().toLowerCase();
     const out = activities.filter((a) => {
+      if (type !== "all" && activityTypeKey(a) !== type) return false;
       if (year !== "all" && yearOf(activityDate(a)) !== Number(year)) return false;
       if (season !== "all" && seasonOf(activityDate(a)) !== season) return false;
       const r = resortOf(a);
@@ -23428,10 +23714,23 @@
         ctx.fillText(ellipsize(ctx, opts.note, x + w - tx - 8), tx, vy + 24);
       }
     };
+    const g = a.garminStats || {};
+    const route = hasRoute(a), general = isGeneralSport(a);
+    const sMs = (seconds) => seconds == null ? null : seconds * 1e3;
     const colW = (CARD_W - PAD * 2) / 3;
-    stat(PAD, colW, row1Y, "conversion_path", "\uD65C\uC8FC \uAC70\uB9AC", km(s.runDistanceM), "km", { color: CYAN });
-    stat(PAD + colW, colW, row1Y, "speed", "\uCD5C\uACE0 \uC18D\uB3C4", kmh(s.maxSpeedMps), "km/h");
-    stat(PAD + colW * 2, colW, row1Y, "landscape", "\uCD5C\uACE0 \uACE0\uB3C4", whole(s.highestElevationM), "m");
+    if (!route) {
+      stat(PAD, colW, row1Y, "timer", "\uC6B4\uB3D9 \uC2DC\uAC04", hm(sMs(g.durationS)), "", { color: CYAN });
+      stat(PAD + colW, colW, row1Y, "local_fire_department", "\uC18C\uBAA8 \uCE7C\uB85C\uB9AC", whole(g.calories), "kcal");
+      stat(PAD + colW * 2, colW, row1Y, "favorite", "\uD3C9\uADE0 \uC2EC\uBC15\uC218", whole(g.avgHeartRateBpm), "bpm");
+    } else if (general) {
+      stat(PAD, colW, row1Y, "conversion_path", "\uC774\uB3D9 \uAC70\uB9AC", km(g.distanceM ?? s.totalDistanceM), "km", { color: CYAN });
+      stat(PAD + colW, colW, row1Y, "speed", "\uD3C9\uADE0 \uC18D\uB3C4", kmh(g.avgSpeedMps ?? s.averageSpeedMps), "km/h");
+      stat(PAD + colW * 2, colW, row1Y, "landscape", "\uCD5C\uACE0 \uACE0\uB3C4", whole(s.highestElevationM), "m");
+    } else {
+      stat(PAD, colW, row1Y, "conversion_path", "\uD65C\uC8FC \uAC70\uB9AC", km(s.runDistanceM), "km", { color: CYAN });
+      stat(PAD + colW, colW, row1Y, "speed", "\uCD5C\uACE0 \uC18D\uB3C4", kmh(s.maxSpeedMps), "km/h");
+      stat(PAD + colW * 2, colW, row1Y, "landscape", "\uCD5C\uACE0 \uACE0\uB3C4", whole(s.highestElevationM), "m");
+    }
     ctx.strokeStyle = LINE;
     ctx.lineWidth = 2;
     for (const i of [1, 2]) {
@@ -23445,10 +23744,22 @@
     ctx.lineTo(CARD_W - PAD, row2Y - 12);
     ctx.stroke();
     const col4 = (CARD_W - PAD * 2) / 4;
-    stat(PAD, col4, row2Y, "downhill_skiing", "\uB77C\uC774\uB529", n0(s.rideCount), "\uD68C", { small: true });
-    stat(PAD + col4, col4, row2Y, "gondola_lift", "\uB9AC\uD504\uD2B8", n0(s.liftCount), "\uD68C", { small: true, note: s.liftCountEstimated ? `\uCD94\uC815 ${s.liftCountEstimated}\uD68C \uD3EC\uD568` : "" });
-    stat(PAD + col4 * 2, col4, row2Y, "hiking", "\uD558\uC774\uD06C\uC5C5", hm(s.ascentDurationMs), "", { small: true });
-    stat(PAD + col4 * 3, col4, row2Y, "schedule", "\uCD1D \uC2DC\uAC04", hm(s.totalElapsedMs), "", { small: true });
+    if (!route) {
+      stat(PAD, col4, row2Y, "conversion_path", "\uAC70\uB9AC", km(g.distanceM), "km", { small: true });
+      stat(PAD + col4, col4, row2Y, "monitor_heart", "\uCD5C\uB300 \uC2EC\uBC15\uC218", whole(g.maxHeartRateBpm), "bpm", { small: true });
+      stat(PAD + col4 * 2, col4, row2Y, "speed", "\uD3C9\uADE0 \uC18D\uB3C4", kmh(g.avgSpeedMps), "km/h", { small: true });
+      stat(PAD + col4 * 3, col4, row2Y, "flag", "\uB7A9", g.laps?.length ? g.laps.length : null, "\uD68C", { small: true });
+    } else if (general) {
+      stat(PAD, col4, row2Y, "timer", "\uC774\uB3D9 \uC2DC\uAC04", hm(sMs(g.movingDurationS) ?? s.movingMs), "", { small: true });
+      stat(PAD + col4, col4, row2Y, "bolt", "\uCD5C\uACE0 \uC18D\uB3C4", kmh(g.maxSpeedMps ?? s.totalMaxSpeedMps), "km/h", { small: true });
+      stat(PAD + col4 * 2, col4, row2Y, "trending_up", "\uB204\uC801 \uC0C1\uC2B9", whole(g.ascentM ?? s.totalAscentM), "m", { small: true });
+      stat(PAD + col4 * 3, col4, row2Y, "schedule", "\uCD1D \uC2DC\uAC04", hm(sMs(g.durationS) ?? s.totalElapsedMs), "", { small: true });
+    } else {
+      stat(PAD, col4, row2Y, "downhill_skiing", "\uB77C\uC774\uB529", n0(s.rideCount), "\uD68C", { small: true });
+      stat(PAD + col4, col4, row2Y, "gondola_lift", "\uB9AC\uD504\uD2B8", n0(s.liftCount), "\uD68C", { small: true, note: s.liftCountEstimated ? `\uCD94\uC815 ${s.liftCountEstimated}\uD68C \uD3EC\uD568` : "" });
+      stat(PAD + col4 * 2, col4, row2Y, "hiking", "\uD558\uC774\uD06C\uC5C5", hm(s.ascentDurationMs), "", { small: true });
+      stat(PAD + col4 * 3, col4, row2Y, "schedule", "\uCD1D \uC2DC\uAC04", hm(s.totalElapsedMs), "", { small: true });
+    }
     for (const i of [1, 2, 3]) {
       ctx.beginPath();
       ctx.moveTo(PAD + col4 * i - 8, row2Y + 12);
@@ -23459,6 +23770,27 @@
     ctx.moveTo(PAD, row2Y + ROW2_H + 6);
     ctx.lineTo(CARD_W - PAD, row2Y + ROW2_H + 6);
     ctx.stroke();
+    if (!route) {
+      const px = PAD - 20, pwFull = CARD_W - PAD * 2 + 40;
+      roundRect(ctx, px, panelY, pwFull, panelH, 24);
+      ctx.fillStyle = "rgba(8, 16, 29, 0.68)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      const typeKey = activityTypeKey(a);
+      icon(ctx, activityTypeIcon(typeKey), px + 110, panelY + panelH / 2, 120, CYAN);
+      ctx.font = font(48, 700);
+      ctx.fillStyle = INK;
+      ctx.fillText(ellipsize(ctx, tr(activityTypeLabel(typeKey)), pwFull - 260), px + 210, panelY + panelH / 2 - 6);
+      ctx.font = font(28, 500);
+      ctx.fillStyle = MUTED;
+      ctx.fillText(ellipsize(ctx, tr("Garmin \uAE30\uB85D \xB7 GPS \uACBD\uB85C \uC5C6\uC74C"), pwFull - 260), px + 210, panelY + panelH / 2 + 44);
+      footerMountains(ctx);
+      photo?.close?.();
+      if (timing) Object.assign(timing, { track: 0, profile: 0, compose: Math.round(now() - composeStart) });
+      return canvas;
+    }
     const gap = 24, pw = (CARD_W - PAD * 2 + 40 - gap) / 2, px0 = PAD - 20;
     for (const px of [px0, px0 + pw + gap]) {
       roundRect(ctx, px, panelY, pw, panelH, 24);
@@ -23964,30 +24296,469 @@
 
   // src/ride-garmin.mjs
   var listeners = /* @__PURE__ */ new Set();
-  var garmin = { status: "disconnected", notice: null };
+  var CALLBACK_ORIGIN = "https://lxfsvhwibiaspnaduhri.supabase.co";
+  var garmin = {
+    status: "disconnected",
+    notice: null,
+    userId: null,
+    permission: null,
+    reauthRequired: false,
+    stored: 0,
+    waiting: 0,
+    syncing: false
+  };
+  var importer = null;
+  var syncRun = null;
+  var activePopup = null;
+  var waitTimer = null;
+  var generation = 0;
+  var pendingReturn = null;
+  var returnWait = null;
+  var GARMIN_STATUS = Object.freeze({
+    DISCONNECTED: "disconnected",
+    CONNECTING: "connecting",
+    CONNECTED: "connected",
+    FAILED: "failed",
+    DISCONNECTING: "disconnecting"
+  });
   function set(patch) {
     Object.assign(garmin, patch);
     listeners.forEach((fn) => fn(garmin));
   }
-  var GARMIN_STATUS = Object.freeze({ DISCONNECTED: "disconnected", CONNECTED: "connected", SYNCING: "syncing" });
+  function userId() {
+    try {
+      return window.PowderlineAccount?.userId?.() || null;
+    } catch {
+      return null;
+    }
+  }
+  function invoke(name, body) {
+    const call = window.PowderlineAccount?.invokeGarmin;
+    if (!call || !userId()) throw new Error("Garmin requires an online POWDERLINE sign-in");
+    return call(name, body);
+  }
+  function resetIfUserChanged() {
+    const current = userId();
+    if (current !== garmin.userId) {
+      generation++;
+      clearTimeout(waitTimer);
+      set({
+        status: GARMIN_STATUS.DISCONNECTED,
+        notice: null,
+        userId: current,
+        permission: null,
+        reauthRequired: false,
+        stored: 0,
+        waiting: 0,
+        syncing: false
+      });
+    }
+  }
   function garminState() {
+    resetIfUserChanged();
     return garmin;
+  }
+  function nativeApp() {
+    try {
+      return Boolean(window.Capacitor?.isNativePlatform?.());
+    } catch {
+      return false;
+    }
   }
   function onGarminChange(fn) {
     listeners.add(fn);
     return () => listeners.delete(fn);
   }
-  var NOT_READY = 'Garmin \uC5F0\uB3D9\uC740 \uC900\uBE44 \uC911\uC785\uB2C8\uB2E4. \uC9C0\uAE08\uC740 FIT \uD30C\uC77C\uC744 \uB0B4\uBCF4\uB0B4 "\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30"\uB85C \uBD88\uB7EC\uC62C \uC218 \uC788\uC2B5\uB2C8\uB2E4.';
-  async function connectGarmin() {
-    set({ notice: NOT_READY });
-  }
-  async function importGarminActivities() {
-    if (garmin.status !== GARMIN_STATUS.CONNECTED) return;
-    set({ status: GARMIN_STATUS.SYNCING, notice: null });
+  async function refreshGarminConnection() {
+    resetIfUserChanged();
+    if (!garmin.userId || garmin.status === GARMIN_STATUS.CONNECTING || garmin.status === GARMIN_STATUS.DISCONNECTING) return;
+    const request = ++generation, owner = garmin.userId;
     try {
-    } finally {
-      set({ status: GARMIN_STATUS.CONNECTED });
+      const { data, error } = await invoke("garmin-status");
+      if (error || typeof data?.connected !== "boolean") throw new Error("Status unavailable");
+      if (request !== generation || owner !== userId()) return;
+      if (!data.connected) return set({
+        status: GARMIN_STATUS.DISCONNECTED,
+        notice: null,
+        permission: null,
+        reauthRequired: false,
+        stored: 0,
+        waiting: 0
+      });
+      const permission = ["granted", "denied", "unknown"].includes(data.permission) ? data.permission : null;
+      const reauthRequired = data.reauthRequired === true;
+      set({
+        status: GARMIN_STATUS.CONNECTED,
+        permission,
+        reauthRequired,
+        stored: Number(data.stored) || 0,
+        waiting: Number(data.waiting) || 0,
+        notice: connectionNotice(permission, reauthRequired)
+      });
+      if (!reauthRequired && permission === "granted") void claimOwnGarminRecords().finally(() => {
+        void syncGarminActivities();
+      });
+      else void claimOwnGarminRecords();
+    } catch {
+      if (request === generation && owner === userId()) set({ status: GARMIN_STATUS.FAILED, notice: "Garmin \uC5F0\uACB0 \uC0C1\uD0DC\uB97C \uD655\uC778\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." });
     }
+  }
+  if (typeof window !== "undefined") window.addEventListener("message", (event) => {
+    if (event.origin !== CALLBACK_ORIGIN || event.data?.type !== "powderline:garmin-oauth") return;
+    if (garmin.status !== GARMIN_STATUS.CONNECTING) return;
+    clearTimeout(waitTimer);
+    activePopup = null;
+    if (event.data.connected === true) {
+      set({ status: GARMIN_STATUS.DISCONNECTED, notice: null });
+      void refreshGarminConnection();
+    } else {
+      set({ status: GARMIN_STATUS.FAILED, notice: "Garmin Connect \uC5F0\uACB0\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694." });
+    }
+  });
+  async function connectGarmin() {
+    resetIfUserChanged();
+    if (!garmin.userId) return set({ status: GARMIN_STATUS.FAILED, notice: "Garmin \uC5F0\uACB0\uC740 \uB85C\uADF8\uC778 \uD6C4 \uC774\uC6A9\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4." });
+    if (garmin.status === GARMIN_STATUS.CONNECTING || garmin.status === GARMIN_STATUS.DISCONNECTING) return;
+    const request = ++generation, owner = garmin.userId;
+    const native = nativeApp();
+    set({ status: GARMIN_STATUS.CONNECTING, notice: null });
+    try {
+      const { data, error } = await invoke("garmin-oauth-start", native ? { appReturn: "android-deep-link-v1" } : {});
+      if (error || typeof data?.authorizationUrl !== "string") throw new Error("OAuth start unavailable");
+      const destination = new URL(data.authorizationUrl);
+      if (destination.origin !== "https://connect.garmin.com" || destination.pathname !== "/oauth2Confirm") {
+        throw new Error("Unexpected Garmin authorization URL");
+      }
+      if (request !== generation || owner !== userId()) return;
+      if (!native) {
+        window.location.assign(destination.href);
+        return;
+      }
+      appAttempt = { request, left: false };
+      window.location.assign(destination.href);
+      waitTimer = setTimeout(() => {
+        if (request !== generation || garmin.status !== GARMIN_STATUS.CONNECTING) return;
+        appAttempt = null;
+        set({ status: GARMIN_STATUS.FAILED, notice: "Garmin \uC5F0\uACB0 \uC2DC\uAC04\uC774 \uCD08\uACFC\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694." });
+      }, 11 * 60 * 1e3);
+    } catch {
+      appAttempt = null;
+      if (request === generation && owner === userId()) set({ status: GARMIN_STATUS.FAILED, notice: "Garmin Connect \uC5F0\uACB0\uC744 \uC2DC\uC791\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." });
+    }
+  }
+  async function disconnectGarmin() {
+    resetIfUserChanged();
+    if (garmin.status !== GARMIN_STATUS.CONNECTED) return;
+    const request = ++generation, owner = garmin.userId;
+    set({ status: GARMIN_STATUS.DISCONNECTING, notice: null });
+    try {
+      const { data, error } = await invoke("garmin-disconnect");
+      if (error || data?.connected !== false) throw new Error("Disconnect unavailable");
+      if (request === generation && owner === userId()) set({ status: GARMIN_STATUS.DISCONNECTED, notice: "Garmin Connect \uC5F0\uACB0\uC744 \uD574\uC81C\uD588\uC2B5\uB2C8\uB2E4." });
+    } catch {
+      if (request === generation && owner === userId()) set({ status: GARMIN_STATUS.CONNECTED, notice: "Garmin Connect \uC5F0\uACB0\uC744 \uD574\uC81C\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694." });
+    }
+  }
+  async function syncGarminNow() {
+    resetIfUserChanged();
+    if (garmin.status !== GARMIN_STATUS.CONNECTED) return { ok: false };
+    if (garmin.reauthRequired || garmin.permission !== "granted") {
+      set({ notice: connectionNotice(garmin.permission, garmin.reauthRequired) });
+      return { ok: false };
+    }
+    const owner = garmin.userId;
+    const result = await syncGarminActivities();
+    if (owner !== userId()) return { ok: false };
+    if (result?.error) return { ok: false };
+    if (!result?.counts || !resultNotice(result.counts)) set({ notice: "\uC0C8\uB85C \uAC00\uC838\uC62C Garmin \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4." });
+    return { ok: true };
+  }
+  var RETURN_NOTICES = {
+    denied: "Garmin Connect \uC5F0\uACB0\uC774 \uCDE8\uC18C\uB418\uC5C8\uC2B5\uB2C8\uB2E4.",
+    permission: "Garmin \uD65C\uB3D9 \uB370\uC774\uD130 \uACF5\uC720 \uAD8C\uD55C\uC774 \uD544\uC694\uD569\uB2C8\uB2E4. \uB2E4\uC2DC \uC5F0\uACB0\uD574 \uC8FC\uC138\uC694."
+  };
+  function parseGarminReturn(params) {
+    const result = params.get("garmin");
+    if (result !== "connected" && result !== "failed") return null;
+    const reason = params.get("reason") || "";
+    return { result, reason: /^[a-z_]{1,32}$/.test(reason) ? reason : "" };
+  }
+  function readGarminReturn() {
+    if (typeof window === "undefined" || !window.location?.search) return null;
+    const url = new URL(window.location.href);
+    const returned = parseGarminReturn(url.searchParams);
+    if (!returned) return null;
+    url.searchParams.delete("garmin");
+    url.searchParams.delete("reason");
+    try {
+      history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+    } catch {
+    }
+    return returned;
+  }
+  async function settleGarminReturn() {
+    const returned = pendingReturn;
+    if (!returned || !userId()) return false;
+    pendingReturn = null;
+    resetIfUserChanged();
+    if (garmin.status === GARMIN_STATUS.CONNECTING) {
+      generation++;
+      clearTimeout(waitTimer);
+      set({ status: GARMIN_STATUS.DISCONNECTED, notice: null });
+    }
+    await refreshGarminConnection();
+    if (garmin.status === GARMIN_STATUS.CONNECTED) return true;
+    if (garmin.status === GARMIN_STATUS.FAILED && returned.result !== "failed") return true;
+    if (returned.result === "failed") {
+      set({ status: GARMIN_STATUS.FAILED, notice: RETURN_NOTICES[returned.reason] || "Garmin Connect \uC5F0\uACB0\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694." });
+    } else if (returned.result === "unconfirmed") {
+      set({ status: GARMIN_STATUS.DISCONNECTED, notice: "Garmin \uC778\uC99D\uC774 \uC644\uB8CC\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \uB2E4\uC2DC \uC5F0\uACB0\uD574 \uC8FC\uC138\uC694." });
+    }
+    return true;
+  }
+  function consumeGarminReturn() {
+    if (!pendingReturn) return Promise.resolve(false);
+    if (!returnWait) returnWait = new Promise((resolve) => {
+      const started = Date.now();
+      const tick = () => {
+        if (userId()) {
+          settleGarminReturn().then(resolve, () => resolve(false));
+          return;
+        }
+        if (Date.now() - started > 2e4) {
+          pendingReturn = null;
+          resolve(false);
+          return;
+        }
+        setTimeout(tick, 300);
+      };
+      tick();
+    }).finally(() => {
+      returnWait = null;
+    });
+    return returnWait;
+  }
+  var appAttempt = null;
+  var resumeTimer = null;
+  var APP_RETURN = /^com\.powderline\.hokkaido:\/\/garmin\/?(?:\?([^#]*))?(?:#.*)?$/i;
+  function endAppAttempt(returned) {
+    appAttempt = null;
+    clearTimeout(resumeTimer);
+    if (pendingReturn || returnWait) return;
+    pendingReturn = returned;
+    void consumeGarminReturn();
+  }
+  function handleAppUrl(href) {
+    const match = typeof href === "string" ? APP_RETURN.exec(href) : null;
+    const returned = match ? parseGarminReturn(new URLSearchParams(match[1] || "")) : null;
+    if (returned) endAppAttempt(returned);
+  }
+  function handleAppState(isActive) {
+    if (!appAttempt || garmin.status !== GARMIN_STATUS.CONNECTING) return;
+    if (!isActive) {
+      appAttempt.left = true;
+      clearTimeout(resumeTimer);
+      return;
+    }
+    if (!appAttempt.left) return;
+    clearTimeout(resumeTimer);
+    const attempt = appAttempt;
+    resumeTimer = setTimeout(() => {
+      if (appAttempt === attempt) endAppAttempt({ result: "unconfirmed", reason: "" });
+    }, 1500);
+  }
+  var appHooks = false;
+  function registerAppHooks() {
+    if (appHooks || !nativeApp()) return;
+    const app = window.Capacitor?.Plugins?.App;
+    if (!app?.addListener) return;
+    appHooks = true;
+    try {
+      app.addListener("appUrlOpen", (event) => handleAppUrl(event?.url));
+      app.addListener("appStateChange", (state2) => handleAppState(state2?.isActive === true));
+      Promise.resolve(app.getLaunchUrl?.()).then((launch) => handleAppUrl(launch?.url), () => {
+      });
+    } catch (error) {
+      console.warn("Garmin app return listeners unavailable:", error?.name || "unknown");
+    }
+  }
+  if (typeof window !== "undefined") {
+    pendingReturn = readGarminReturn();
+    registerAppHooks();
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted && garmin.status === GARMIN_STATUS.CONNECTING && !activePopup) {
+        generation++;
+        clearTimeout(waitTimer);
+        set({ status: GARMIN_STATUS.DISCONNECTED, notice: null });
+        void refreshGarminConnection();
+      }
+    });
+  }
+  function connectionNotice(permission, reauthRequired) {
+    if (reauthRequired) return "Garmin \uC5F0\uACB0\uC774 \uB9CC\uB8CC\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uC5F0\uACB0\uC744 \uD574\uC81C\uD55C \uB4A4 \uB2E4\uC2DC \uC5F0\uACB0\uD574 \uC8FC\uC138\uC694.";
+    if (permission === "denied") return "Garmin Connect\uC5D0\uC11C POWDERLINE\uC758 \uD65C\uB3D9 \uB370\uC774\uD130 \uACF5\uC720\uB97C \uD5C8\uC6A9\uD574 \uC8FC\uC138\uC694.";
+    if (permission === "unknown") return "Garmin \uD65C\uB3D9 \uACF5\uC720 \uAD8C\uD55C\uC744 \uD655\uC778\uD558\uACE0 \uC788\uC2B5\uB2C8\uB2E4. \uC7A0\uC2DC \uD6C4 \uB2E4\uC2DC \uD655\uC778\uD569\uB2C8\uB2E4.";
+    return null;
+  }
+  function setGarminImporter(fns) {
+    importer = fns && typeof fns.file === "function" && typeof fns.summary === "function" ? fns : null;
+  }
+  var claimedThisSession = /* @__PURE__ */ new Set();
+  async function claimOwnGarminRecords() {
+    const owner = garmin.userId;
+    if (!owner || claimedThisSession.has(owner) || closedAccounts.has(owner) || typeof importer?.unowned !== "function" || typeof importer?.claim !== "function") return;
+    claimedThisSession.add(owner);
+    try {
+      const unowned = await importer.unowned();
+      if (!Array.isArray(unowned) || !unowned.length || owner !== userId()) return;
+      const owned = /* @__PURE__ */ new Set();
+      const keys = [...new Set(unowned.map((item) => item.activityKey))];
+      for (let i = 0; i < keys.length; i += 500) {
+        const data = await garminCall({ action: "owned", keys: keys.slice(i, i + 500) });
+        if (owner !== userId()) return;
+        for (const key of Array.isArray(data?.keys) ? data.keys : []) owned.add(key);
+      }
+      const ids = unowned.filter((item) => owned.has(item.activityKey)).map((item) => item.id);
+      if (ids.length && owner === userId()) await importer.claim(ids, owner);
+    } catch (error) {
+      console.warn("Garmin record owner check skipped:", error?.name || "unknown");
+    }
+  }
+  var closedAccounts = /* @__PURE__ */ new Set();
+  function closeGarminAccount(uid) {
+    if (!uid) return;
+    closedAccounts.add(uid);
+    if (garmin.userId === uid) {
+      generation++;
+      clearTimeout(waitTimer);
+    }
+    try {
+      localStorage.removeItem(`${MEMORY_KEY}.${uid}`);
+    } catch {
+    }
+  }
+  async function garminCall(body) {
+    const { data, error } = await invoke("garmin-activities", body);
+    if (error) throw new Error("Garmin activities unavailable");
+    return data;
+  }
+  var MEMORY_KEY = "powderline.garminImport.v1";
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(MEMORY_KEY);
+  } catch {
+  }
+  var MEMORY_DAYS = 100;
+  var RETRY_UNREADABLE_MS = 24 * 3600 * 1e3;
+  var MAX_UNREADABLE = 3;
+  var RETRY_FAILED_MS = 30 * 60 * 1e3;
+  function readMemory(owner) {
+    try {
+      const memory = JSON.parse(localStorage.getItem(`${MEMORY_KEY}.${owner}`) || "{}");
+      const cutoff = Date.now() - MEMORY_DAYS * 864e5;
+      for (const [id, entry] of Object.entries(memory)) if (!(entry?.t > cutoff)) delete memory[id];
+      return memory;
+    } catch {
+      return {};
+    }
+  }
+  function writeMemory(owner, memory) {
+    if (!owner || closedAccounts.has(owner)) return;
+    try {
+      localStorage.setItem(`${MEMORY_KEY}.${owner}`, JSON.stringify(memory));
+    } catch {
+    }
+  }
+  function dueOnThisDevice(entry) {
+    if (!entry) return true;
+    if (entry.o === "unreadable") return entry.n < MAX_UNREADABLE && Date.now() - entry.t >= RETRY_UNREADABLE_MS;
+    if (entry.o === "failed") return Date.now() - entry.t >= RETRY_FAILED_MS;
+    return true;
+  }
+  async function importOne(item, owner) {
+    const link = await garminCall({ action: "file", id: item.id });
+    if (typeof link?.url !== "string" || typeof link?.fileName !== "string") throw new Error("Garmin file unavailable");
+    const response = await fetch(link.url, { cache: "no-store" });
+    if (!response.ok) throw new Error("Garmin file download failed");
+    const file = new File([await response.blob()], link.fileName, { type: "application/octet-stream" });
+    return await importer.file(file, item, owner);
+  }
+  function resultNotice(counts) {
+    const parts = [];
+    if (counts.imported) parts.push({ text: "\uD65C\uB3D9 {0}\uAC1C\uB97C \uAC00\uC838\uC654\uC2B5\uB2C8\uB2E4.", values: [counts.imported] });
+    if (counts.updated) parts.push({ text: "\uAE30\uB85D {0}\uAC1C\uC5D0 Garmin \uC0C1\uC138 \uB370\uC774\uD130\uB97C \uCD94\uAC00\uD588\uC2B5\uB2C8\uB2E4.", values: [counts.updated] });
+    if (counts.unreadable) parts.push({ text: "\uD65C\uB3D9 \uD30C\uC77C {0}\uAC1C\uB97C \uC77D\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.", values: [counts.unreadable] });
+    if (counts.duplicate) parts.push({ text: "\uC774\uBBF8 \uAC00\uC838\uC628 \uD65C\uB3D9 {0}\uAC1C\uB294 \uAC74\uB108\uB6F0\uC5C8\uC2B5\uB2C8\uB2E4.", values: [counts.duplicate] });
+    if (counts.failed) parts.push({ text: "\uD65C\uB3D9 {0}\uAC1C\uB97C \uAC00\uC838\uC624\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uB2E4\uC74C\uC5D0 \uB2E4\uC2DC \uC2DC\uB3C4\uD569\uB2C8\uB2E4.", values: [counts.failed] });
+    return parts.length ? parts : null;
+  }
+  function syncGarminActivities() {
+    if (syncRun) return syncRun;
+    if (!importer || garmin.status !== GARMIN_STATUS.CONNECTED || garmin.permission !== "granted" || garmin.reauthRequired || !garmin.userId || closedAccounts.has(garmin.userId)) {
+      return Promise.resolve({ imported: 0, skipped: true });
+    }
+    const owner = garmin.userId;
+    syncRun = (async () => {
+      const counts = { imported: 0, updated: 0, duplicate: 0, unreadable: 0, failed: 0 };
+      set({ syncing: true });
+      try {
+        const data = await garminCall({ action: "list" });
+        const memory = readMemory(owner);
+        const all = Array.isArray(data?.items) ? data.items : [];
+        for (const item of all.filter((entry) => [
+          "awaiting_file",
+          "pending_download",
+          "downloading",
+          "failed",
+          "imported",
+          "duplicate",
+          "skipped"
+        ].includes(entry?.status))) {
+          if (owner !== userId()) break;
+          try {
+            const outcome = await importer.summary(item, owner);
+            if (outcome === "imported" || outcome === "updated") counts[outcome]++;
+          } catch (error) {
+            console.warn("Garmin summary deferred:", error?.name || "unknown");
+          }
+        }
+        const items = all.filter((item) => item?.status === "stored" || item?.status === "import_failed" && item.retryDue === true).filter((item) => dueOnThisDevice(memory[item.id]));
+        for (const item of items) {
+          if (owner !== userId()) break;
+          try {
+            const { result, reason = null } = await importOne(item, owner);
+            if (result === "imported" || result === "updated" || result === "duplicate") {
+              await garminCall({ action: "complete", id: item.id, result: result === "duplicate" ? "duplicate" : "imported" });
+              delete memory[item.id];
+            } else {
+              await garminCall({ action: "report", id: item.id, outcome: result, reason }).catch(() => {
+              });
+              memory[item.id] = { o: result, r: reason, t: Date.now(), n: (memory[item.id]?.n || 0) + 1 };
+            }
+            counts[result] = (counts[result] || 0) + 1;
+          } catch (error) {
+            counts.failed++;
+            memory[item.id] = { o: "failed", r: "transient", t: Date.now(), n: (memory[item.id]?.n || 0) + 1 };
+            console.warn("Garmin import deferred:", error?.code || error?.name || "unknown");
+          }
+        }
+        writeMemory(owner, memory);
+        if (owner === userId()) {
+          set({
+            syncing: false,
+            stored: Math.max(0, garmin.stored - counts.imported - counts.updated - counts.duplicate),
+            notice: resultNotice(counts) || connectionNotice(garmin.permission, garmin.reauthRequired)
+          });
+        }
+      } catch {
+        if (owner === userId()) set({ syncing: false, notice: "Garmin \uD65C\uB3D9 \uBAA9\uB85D\uC744 \uD655\uC778\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." });
+        counts.error = true;
+      } finally {
+        if (garmin.syncing) set({ syncing: false });
+        syncRun = null;
+      }
+      return { imported: counts.imported, counts, error: Boolean(counts.error) };
+    })();
+    return syncRun;
   }
 
   // src/ride-activity-gpx.mjs
@@ -24053,23 +24824,32 @@
   }
 
   // src/ride-activity-entry.mjs
-  var needsAnalysis = (activity) => Boolean(activity) && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== "unavailable" && !(activity.summary.liftReferenceStatus === "outside_known_regions" && resortOf(activity)) && !activity.segments.some((segment) => segment.type === "LIFT" && !segment.liftId && segment.method !== GPS_LIFT_METHOD));
+  var needsAnalysis = (activity) => Boolean(activity) && activity.analysisState !== "NO_GPS" && !(activity.summary?.analysisVersion === RIDE_ANALYSIS_VERSION && activity.summary.liftReferenceStatus !== "unavailable" && !(activity.summary.liftReferenceStatus === "outside_known_regions" && resortOf(activity)) && !activity.segments.some((segment) => segment.type === "LIFT" && !segment.liftId && segment.method !== GPS_LIFT_METHOD));
   var ANALYSIS_RUNS_KEY = "powderline.myRideAnalysis.v1";
   var MAX_AUTO_ATTEMPTS = 3;
+  var closedOwners2 = /* @__PURE__ */ new Set();
+  var analysisRunsKey = () => {
+    const uid = currentUserId();
+    return uid && !closedOwners2.has(uid) ? `${ANALYSIS_RUNS_KEY}.${uid}` : null;
+  };
   function analysisRuns() {
+    const key = analysisRunsKey();
+    if (!key) return {};
     try {
-      const runs = JSON.parse(localStorage.getItem(ANALYSIS_RUNS_KEY) || "{}");
+      const runs = JSON.parse(localStorage.getItem(key) || "{}");
       return runs && typeof runs === "object" ? runs : {};
     } catch {
       return {};
     }
   }
   function setAnalysisRun(id, run) {
+    const key = analysisRunsKey();
+    if (!key) return;
     try {
       const runs = analysisRuns();
       if (run) runs[id] = run;
       else delete runs[id];
-      localStorage.setItem(ANALYSIS_RUNS_KEY, JSON.stringify(runs));
+      localStorage.setItem(key, JSON.stringify(runs));
     } catch {
     }
   }
@@ -24128,11 +24908,14 @@
     if (typeof requestIdleCallback === "function") requestIdleCallback(() => resolve(), { timeout: 2e3 });
     else setTimeout(resolve, 300);
   });
+  var analysisOwner = /* @__PURE__ */ new Map();
   function queueAnalysis(activity, { manual = false } = {}) {
     if (!activity?.id || !needsAnalysis(activity) || analysisQueued.has(activity.id)) return;
+    if (!activity.ownerId || activity.ownerId !== currentUserId()) return;
     if (!manual && (analysisTried.has(activity.id) || analysisGaveUp(activity.id) || liftRetriesUsedUp(activity))) return;
     analysisTried.add(activity.id);
     analysisQueued.add(activity.id);
+    analysisOwner.set(activity.id, activity.ownerId);
     analysisQueue.push(activity.id);
     void pumpAnalysis();
   }
@@ -24144,9 +24927,10 @@
         const id = analysisQueue.shift();
         await whenIdle();
         try {
-          await analyzeLocally(id);
+          if (analysisOwner.get(id) === currentUserId()) await analyzeLocally(id);
         } finally {
           analysisQueued.delete(id);
+          analysisOwner.delete(id);
           state.activities = null;
           if (screen && !screen.hidden && (state.view === "list" || state.detailId === id)) void render({ focus: false });
         }
@@ -24158,12 +24942,14 @@
   function retryAnalysis(id) {
     analysisFailedNow.delete(id);
     setAnalysisRun(id, null);
-    void getRideActivity(id).then((activity) => {
+    void getOwnedRideActivity(id, currentUserId()).then((activity) => {
       queueAnalysis(activity, { manual: true });
       if (screen && !screen.hidden) void render({ focus: false });
     });
   }
   function pruneAnalysisRuns(activities) {
+    const key = analysisRunsKey();
+    if (!key) return;
     const byId = new Map(activities.map((activity) => [activity.id, activity]));
     const runs = analysisRuns();
     let changed = false;
@@ -24176,7 +24962,7 @@
     }
     if (!changed) return;
     try {
-      localStorage.setItem(ANALYSIS_RUNS_KEY, JSON.stringify(runs));
+      localStorage.setItem(key, JSON.stringify(runs));
     } catch {
     }
   }
@@ -24186,12 +24972,16 @@
       if (++resumeTries < 10) setTimeout(resumePendingAnalyses, 3e3);
       return;
     }
-    listRideActivities().then((all) => {
+    const uid = currentUserId();
+    if (!uid || closedOwners2.has(uid)) return;
+    listRideActivities(uid).then((all) => {
+      if (currentUserId() !== uid) return;
       pruneAnalysisRuns(all);
       all.forEach((activity) => queueAnalysis(activity));
     }).catch((error) => console.warn("RideActivity analysis resume skipped:", error));
   }
   async function saveAndAnalyzeRideOn(recording, details) {
+    if (!recording?.ownerId || closedOwners2.has(recording.ownerId)) throw new Error("RIDE ON recording needs its account");
     const result = await saveRideOnRecording(recording, details);
     invalidate();
     if (result.activity) queueAnalysis(result.activity);
@@ -24209,7 +24999,37 @@
     return value == null ? '<span class="mr-na">\u2014</span>' : `${esc(value)}${u ? `<small>${esc(u)}</small>` : ""}`;
   };
   var MAX_FILE_BYTES2 = 100 * 1024 * 1024;
-  var ALL_FILTERS = () => ({ query: "", order: "desc", year: "all" });
+  var ALL_FILTERS = () => ({ query: "", order: "desc", year: "all", type: "all" });
+  var gStat = (a, field) => a.garminStats?.[field] ?? null;
+  var sToMs = (seconds) => seconds == null ? null : seconds * 1e3;
+  function garminStatCells(a, stat, time) {
+    const g = a.garminStats || {};
+    const cells = [
+      ["\uC6B4\uB3D9 \uC2DC\uAC04", g.durationS != null ? time(sToMs(g.durationS)) : null, "mr-time"],
+      ["\uC774\uB3D9 \uC2DC\uAC04", g.movingDurationS != null ? time(sToMs(g.movingDurationS)) : null, "mr-time mr-accent"],
+      ["\uAC70\uB9AC", g.distanceM != null ? val(km(g.distanceM), "km") : null, "mr-mid mr-accent"],
+      ["\uC18C\uBAA8 \uCE7C\uB85C\uB9AC", g.calories != null ? val(whole(g.calories), "kcal") : null, "mr-mid"],
+      ["\uD3C9\uADE0 \uC2EC\uBC15\uC218", g.avgHeartRateBpm != null ? val(whole(g.avgHeartRateBpm), "bpm") : null, "mr-mid"],
+      ["\uCD5C\uB300 \uC2EC\uBC15\uC218", g.maxHeartRateBpm != null ? val(whole(g.maxHeartRateBpm), "bpm") : null, "mr-mid"],
+      ["\uD3C9\uADE0 \uC18D\uB3C4", g.avgSpeedMps != null ? val(kmh(g.avgSpeedMps), "km/h") : null, "mr-mid"],
+      ["\uCD5C\uACE0 \uC18D\uB3C4", g.maxSpeedMps != null ? val(kmh(g.maxSpeedMps), "km/h") : null, "mr-mid"],
+      ["\uB204\uC801 \uC0C1\uC2B9 \uACE0\uB3C4", g.ascentM != null ? val(whole(g.ascentM), "m") : null, "mr-mid"],
+      ["\uB204\uC801 \uD558\uAC15 \uACE0\uB3C4", g.descentM != null ? val(whole(g.descentM), "m") : null, "mr-mid"]
+    ];
+    return cells.filter(([, value]) => value != null).map(([label, value, cls]) => stat(L(label), value, cls)).join("");
+  }
+  function garminLaps(a) {
+    const laps = a.garminStats?.laps || [];
+    if (!laps.length) return "";
+    return `<div class="mr-runs">${laps.map((lap, i) => `<div class="mr-sub mr-pad-sm mr-row">
+    <div class="mr-h2"><span class="mr-run-no">L${i + 1}</span><div><b class="mr-block">${esc(lap.durationS != null ? formatDuration(lap.durationS * 1e3) : "\u2014")}</b>
+      <span class="mr-small">${esc([
+      lap.distanceM != null ? `${km(lap.distanceM)} km` : null,
+      lap.avgHeartRateBpm != null ? `${whole(lap.avgHeartRateBpm)} bpm` : null,
+      lap.calories != null ? `${whole(lap.calories)} kcal` : null
+    ].filter(Boolean).join(" \xB7 ") || "\u2014")}</span></div></div>
+    <div class="mr-right"><b class="mr-accent mr-block">${lap.avgSpeedMps != null ? `${kmh(lap.avgSpeedMps)} km/h` : "\u2014"}</b><span class="mr-small">${L("\uD3C9\uADE0 \uC18D\uB3C4")}</span></div></div>`).join("")}</div>`;
+  }
   var state = {
     view: "list",
     activities: null,
@@ -24223,8 +25043,8 @@
     gpsModal: false,
     chart: null,
     runChart: null,
-    folds: { runs: false, stats: false },
-    // 개별 라이딩 구간 / 라이딩 통계: folded by default
+    folds: { runs: false, stats: false, garmin: false },
+    // 개별 라이딩 구간 / 라이딩 통계 / Garmin 제공 통계: folded by default
     edits: /* @__PURE__ */ new Map(),
     editsUser: void 0,
     edit: null,
@@ -24242,6 +25062,74 @@
     if (screen && !screen.hidden) void render({ focus: false });
     else void refreshEntry();
   }
+  var garminKey = (item) => typeof item.activityKey === "string" && item.activityKey ? item.activityKey : `row-${item.id}`;
+  var garminText = (value) => typeof value === "string" && value.trim() ? value.trim() : null;
+  function garminSummaryStats(item) {
+    const stats2 = item.summaryStats && typeof item.summaryStats === "object" ? item.summaryStats : {};
+    const values = { ...stats2, ...item.durationSeconds != null && stats2.durationS == null ? { durationS: item.durationSeconds } : {} };
+    return Object.keys(values).length ? { ...values, sources: ["summary"] } : null;
+  }
+  function mergeGarminStats(summary, fit3) {
+    if (!summary && !fit3) return null;
+    return { ...summary || {}, ...fit3 || {}, laps: fit3?.laps || [], sources: [...summary?.sources || [], ...fit3?.sources || []] };
+  }
+  var GARMIN_OUTCOME = { created: "imported", updated: "updated", unchanged: "duplicate" };
+  var GARMIN_FINISHED = /* @__PURE__ */ new Set(["imported", "duplicate", "skipped"]);
+  function garminOwner(owner) {
+    const uid = currentUserId();
+    if (!owner || owner !== uid || closedOwners2.has(owner)) throw Object.assign(new Error("Garmin import account changed"), { name: "AccountChangedError" });
+    return owner;
+  }
+  async function importGarminSummary(item, owner = currentUserId()) {
+    owner = garminOwner(owner);
+    const stats2 = garminSummaryStats(item);
+    const type = garminText(item.activityType), name = garminText(item.activityName);
+    if (!stats2 && !type && !name) return null;
+    const key = garminKey(item);
+    if (GARMIN_FINISHED.has(item.status) && !await getRideActivityByFingerprint(`garmin:${key}`, owner)) return null;
+    const startedAt = item.startTime || null;
+    const result = await upsertGarminActivity({
+      schemaVersion: RIDE_ACTIVITY_SCHEMA_VERSION,
+      id: crypto.randomUUID(),
+      ownerId: owner,
+      name: name || L(activityTypeLabel(type ? type.toUpperCase() : "RIDE")),
+      source: { format: "GARMIN", fingerprint: `garmin:${key}`, provider: "garmin", activityKey: key, activityType: type, activityName: name },
+      startedAt,
+      endedAt: startedAt && stats2?.durationS != null ? new Date(Date.parse(startedAt) + stats2.durationS * 1e3).toISOString() : null,
+      tracks: [],
+      segments: [],
+      garminStats: stats2
+    });
+    if (result.status !== "unchanged") invalidate();
+    return GARMIN_OUTCOME[result.status];
+  }
+  async function importGarminFile(file, item = {}, owner = currentUserId()) {
+    owner = garminOwner(owner);
+    const format = (file.name.split(".").pop() || "").toUpperCase();
+    if (!["FIT", "TCX", "GPX"].includes(format)) return { result: "unreadable", reason: "unsupported_format" };
+    if (!file.size || file.size > MAX_FILE_BYTES2) return { result: "unreadable", reason: "invalid_size" };
+    const fileFingerprint = await fingerprintFile(format, file);
+    const key = garminKey(item);
+    const own = await getRideActivityByFingerprint(`garmin:${key}`, owner);
+    if (!own && await getRideActivityByFingerprint(fileFingerprint, owner)) return { result: "duplicate", reason: null };
+    let activity;
+    try {
+      activity = await convertRideFile(file, { fingerprint: fileFingerprint, garmin: {
+        activityKey: key,
+        activityType: garminText(item.activityType),
+        activityName: garminText(item.activityName),
+        startTime: item.startTime || null
+      } });
+    } catch (error) {
+      if (!(error instanceof RideImportError)) throw error;
+      return { result: "unreadable", reason: String(error.code || "invalid_file").toLowerCase().slice(0, 40) };
+    }
+    garminOwner(owner);
+    const result = await upsertGarminActivity({ ...activity, ownerId: owner, garminStats: mergeGarminStats(garminSummaryStats(item), activity.garminStats) });
+    if (result.activity?.analysisState === "READY" && needsAnalysis(result.activity)) queueAnalysis(result.activity);
+    if (result.status !== "unchanged") invalidate();
+    return { result: GARMIN_OUTCOME[result.status], reason: null };
+  }
   var currentUserId = () => {
     try {
       return window.PowderlineAccount?.userId?.() || null;
@@ -24250,19 +25138,57 @@
     }
   };
   async function loadActivities() {
+    syncAccount();
     const uid = currentUserId();
+    if (!uid) {
+      state.activities = [];
+      state.edits = /* @__PURE__ */ new Map();
+      state.editsUser = null;
+      return state.activities;
+    }
     if (!state.activities || state.editsUser !== uid) {
-      state.activities = await listRideActivities();
-      revokePhotoUrls();
+      const list = await listRideActivities(uid);
+      let edits;
       try {
-        state.edits = await listRideActivityEdits({ userId: uid });
+        edits = await listRideActivityEdits({ userId: uid });
       } catch (error) {
         console.warn("MY RIDE edits unavailable:", error?.name);
-        state.edits = /* @__PURE__ */ new Map();
+        edits = /* @__PURE__ */ new Map();
       }
+      if (currentUserId() !== uid) return [];
+      state.activities = list;
+      revokePhotoUrls();
+      state.edits = edits;
       state.editsUser = uid;
     }
     return state.activities;
+  }
+  var ownedActivity = (id) => getOwnedRideActivity(id, currentUserId());
+  var activeAccount;
+  function syncAccount() {
+    const uid = currentUserId();
+    if (uid === activeAccount) return false;
+    const first = activeAccount === void 0;
+    activeAccount = uid;
+    for (const id of analysisQueued) {
+      try {
+        cancelAnalysisJob(id);
+      } catch {
+      }
+    }
+    analysisQueue.length = 0;
+    analysisQueued.clear();
+    analysisOwner.clear();
+    analysisTried.clear();
+    analysisFailedNow.clear();
+    state.activities = null;
+    state.edits = /* @__PURE__ */ new Map();
+    state.editsUser = null;
+    revokePhotoUrls();
+    if (!first && screen && !screen.hidden) close();
+    if (uid) setTimeout(resumePendingAnalyses, 1500);
+    void refreshEntry();
+    return true;
   }
   var editOf = (activity) => state.edits.get(activity?.id) || null;
   var titleOf = (activity) => editOf(activity)?.title || activity.name;
@@ -24321,11 +25247,20 @@
     const types = SEGMENT_ORDER.filter((t) => counts[t] || t === "RUN" || t === "LIFT");
     return `<div class="mr-legend">${types.map((t) => `<span><i style="background:${SEGMENT_STYLE[t].color}"></i>${L(SEGMENT_STYLE[t].label)}</span>`).join("")}</div>`;
   }
+  function plainPieces(series, key) {
+    const pieces = [];
+    let piece = null;
+    for (const p of series) {
+      if (!piece || p.gapBefore) pieces.push(piece = { type: "RUN", points: [] });
+      if (Number.isFinite(p[key])) piece.points.push({ x: p.x, y: p[key] });
+    }
+    return pieces;
+  }
   function chart(series, key, x0, x1, timeline, activity, { fill = false } = {}) {
     const span = Math.max(x1 - x0, 1);
     const X = (x) => ((x - x0) / span * 300).toFixed(1);
     const value = (t, estimated) => displayValueAt(series, key, t, { interpolate: estimated });
-    const pieces = timeline.map((e) => {
+    const pieces = !timeline.length ? plainPieces(series, key) : timeline.map((e) => {
       const inferred = e.gap || e.estimated || !e.measured;
       const samples = inferred ? [] : series.filter((p) => p.x > e.t0 && p.x < e.t1 && Number.isFinite(p[key]));
       const points = [
@@ -24359,24 +25294,36 @@
       failed: `<span class="mr-badge">${L("\uBD84\uC11D \uC2E4\uD328")}</span>`
     }[analysisStatus(activity)] || "";
     const thumb = photoUrl(activity, "thumb");
+    const typeKey = activityTypeKey(activity), route = hasRoute(activity);
+    const typeTag = typeKey !== "RIDE" ? `<span class="mr-source mr-type-tag">${icon2(activityTypeIcon(typeKey))}${esc(L(activityTypeLabel(typeKey)))}</span>` : "";
     return `<button type="button" class="mr-card mr-ride-card" data-action="open-detail" data-id="${esc(activity.id)}">
-    <div class="mr-ride-thumb">${thumb ? `<img class="mr-thumb-photo" src="${thumb}" alt="" loading="lazy" decoding="async">` : routeSvg(activity, { w: 320, h: 160, cls: "mr-thumb-svg" })}
-      <div class="mr-thumb-tags"><span class="mr-source ${isExternal(activity) ? "mr-source-ext" : ""}">${esc(L(sourceLabel(activity)))}</span>${status}</div>
-      <span class="mr-thumb-note">${L(thumb ? "\uB77C\uC774\uB529 \uC0AC\uC9C4" : "GPS \uACBD\uB85C \uC378\uB124\uC77C")}</span></div>
+    <div class="mr-ride-thumb">${thumb ? `<img class="mr-thumb-photo" src="${thumb}" alt="" loading="lazy" decoding="async">` : route ? routeSvg(activity, { w: 320, h: 160, cls: "mr-thumb-svg" }) : `<div class="mr-thumb-svg mr-thumb-type">${icon2(activityTypeIcon(typeKey))}</div>`}
+      <div class="mr-thumb-tags"><span class="mr-source ${isExternal(activity) ? "mr-source-ext" : ""}">${esc(L(sourceLabel(activity)))}</span>${typeTag}${status}</div>
+      <span class="mr-thumb-note">${L(thumb ? "\uB77C\uC774\uB529 \uC0AC\uC9C4" : route ? "GPS \uACBD\uB85C \uC378\uB124\uC77C" : "GPS \uACBD\uB85C \uC5C6\uC74C")}</span></div>
     <div class="mr-ride-body">
       <div><div class="mr-ride-meta"><span class="mr-resort">${esc(L(resort?.name || "\uC704\uCE58 \uBBF8\uD655\uC778"))}</span><span class="mr-date">${esc(L(dateLabel(activity)))}</span></div>
       <h3 class="mr-ride-name">${esc(shownTitle(activity))}</h3></div>
-      <div class="mr-ride-stats">
+      <div class="mr-ride-stats">${!route ? `
+        <div><span>${LS("\uC6B4\uB3D9 \uC2DC\uAC04")}</span><b>${esc(formatShortDuration(sToMs(gStat(activity, "durationS"))))}</b></div>
+        <div><span>${LS("\uAC70\uB9AC")}</span><b>${val(km(gStat(activity, "distanceM")), "km")}</b></div>
+        <div><span>${LS("\uC18C\uBAA8 \uCE7C\uB85C\uB9AC")}</span><b>${val(whole(gStat(activity, "calories")), "kcal")}</b></div>
+        <div><span>${LS("\uD3C9\uADE0 \uC2EC\uBC15\uC218")}</span><b class="mr-accent">${val(whole(gStat(activity, "avgHeartRateBpm")), "bpm")}</b></div>` : isGeneralSport(activity) ? `
+        <div><span>${LS("\uC774\uB3D9 \uAC70\uB9AC")}</span><b>${val(km(gStat(activity, "distanceM") ?? s.totalDistanceM), "km")}</b></div>
+        <div><span>${LS("\uC774\uB3D9 \uC2DC\uAC04")}</span><b>${esc(formatShortDuration(sToMs(gStat(activity, "movingDurationS")) ?? s.movingMs))}</b></div>
+        <div><span>${LS("\uD3C9\uADE0 \uC18D\uB3C4")}</span><b>${val(kmh(gStat(activity, "avgSpeedMps") ?? s.averageSpeedMps), "km/h")}</b></div>
+        <div><span>${LS("\uB204\uC801 \uC0C1\uC2B9")}</span><b class="mr-accent">${val(whole(gStat(activity, "ascentM") ?? s.totalAscentM), "m")}</b></div>` : `
         <div><span>${LS("\uD65C\uC8FC \uAC70\uB9AC")}</span><b>${val(km(s.runDistanceM), "km")}</b></div>
         <div><span>${LS("\uCD5C\uACE0 \uC18D\uB3C4")}</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
         <div><span>${LS("\uD558\uAC15 \uACE0\uB3C4")}</span><b class="mr-accent">${val(whole(s.descentM), "m")}</b></div>
-        <div><span>${LS("\uB77C\uC774\uB529")}</span><b>${val(s.rideCount, "\uD68C")}</b></div>
+        <div><span>${LS("\uB77C\uC774\uB529")}</span><b>${val(s.rideCount, "\uD68C")}</b></div>`}
       </div></div></button>`;
   }
   function listView(all) {
     const f = state.filters;
     const years = yearsOf(all);
     if (f.year !== "all" && !years.includes(Number(f.year))) f.year = "all";
+    const types = activityTypeOptions(all);
+    if (f.type !== "all" && !types.some((t) => t.key === f.type)) f.type = "all";
     const shown = filterActivities(all.map((a) => editOf(a)?.title ? { ...a, name: titleOf(a) } : a), f);
     const stats2 = seasonStats(shown);
     const isAll = !f.query.trim() && f.order === "desc" && f.year === "all";
@@ -24407,6 +25354,9 @@
       <p>${L("RIDE ON\uC73C\uB85C \uC9C1\uC811 \uAE30\uB85D\uD558\uAC70\uB098, \uC678\uBD80 GPS \uD30C\uC77C \uB610\uB294 Garmin \uC5F0\uB3D9\uC73C\uB85C \uAE30\uB85D\uC744 \uAC00\uC838\uC640 \uC0C1\uC138 \uBD84\uC11D\uC744 \uC2DC\uC791\uD558\uC138\uC694.")}</p>
       <button type="button" class="mr-btn mr-btn-primary" data-action="open-import">${icon2("upload_file")}<span>${L("\uC678\uBD80 GPS \uAE30\uB85D \uAC00\uC838\uC624\uAE30")}</span></button>
     </section>` : `<section class="mr-controls">
+      <label class="mr-type${f.type !== "all" ? " is-on" : ""}">${icon2(f.type === "all" ? "apps" : activityTypeIcon(f.type), "mr-type-icon")}<select data-input="type" aria-label="${L("\uD65C\uB3D9 \uC885\uB958 \uC120\uD0DD")}">
+        <option value="all"${f.type === "all" ? " selected" : ""}>${esc(F("\uC804\uCCB4 \uD65C\uB3D9 ({0})", all.length))}</option>${types.map((t) => `<option value="${esc(t.key)}"${t.key === f.type ? " selected" : ""}>${esc(`${L(t.label)} (${t.count})`)}</option>`).join("")}
+      </select>${icon2("expand_more", "mr-type-caret")}</label>
       <div class="mr-search-row">
         <label class="mr-search">${icon2("search")}<input type="search" data-input="query" value="${esc(f.query)}" placeholder="${L("\uC2DC\uC98C(25/26), \uB0A0\uC9DC, \uC2A4\uD0A4\uC7A5\uBA85, \uC81C\uBAA9 \uAC80\uC0C9")}" aria-label="${L("\uB77C\uC774\uB529 \uAE30\uB85D \uAC80\uC0C9")}"></label>
         <button type="button" class="mr-tool" data-action="sort">${icon2("swap_vert", "mr-accent")}<span>${L(f.order === "desc" ? "\uCD5C\uC2E0\uC21C" : "\uC624\uB798\uB41C \uC21C")}</span></button>
@@ -24415,17 +25365,21 @@
     <section class="mr-ride-grid" aria-live="polite">${shown.length ? shown.map(rideCard).join("") : `<p class="mr-none">${L("\uC870\uAC74\uC5D0 \uB9DE\uB294 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.")}</p>`}</section>`}
   </main>`;
   }
+  var garminNotice = (notice) => Array.isArray(notice) ? notice.map((part) => typeof part === "string" ? L(part) : F(part.text, ...part.values || [])).join(" ") : L(notice);
   var GARMIN_LOGO = "./images/garmin-connect.png";
   function garminCard() {
     const g = garminState();
-    const syncing = g.status === GARMIN_STATUS.SYNCING;
+    const busy = g.status === GARMIN_STATUS.CONNECTING || g.status === GARMIN_STATUS.DISCONNECTING;
     const connected = g.status === GARMIN_STATUS.CONNECTED;
-    const label = syncing ? "Garmin \uAE30\uB85D \uAC00\uC838\uC624\uB294 \uC911" : connected ? "Garmin \uAE30\uB85D \uAC00\uC838\uC624\uAE30" : "Garmin Connect \uC5F0\uACB0";
-    const action = syncing ? "" : connected ? "garmin-import" : "garmin-connect";
-    const logo = syncing ? icon2("progress_activity", "mr-spin") : `<img class="mr-garmin-logo" src="${GARMIN_LOGO}" alt="" width="24" height="24" decoding="async">${icon2("watch", "mr-garmin-fallback")}`;
-    return `<button type="button" class="mr-card mr-garmin-btn is-${esc(g.status)}"${action ? ` data-action="${action}"` : ' disabled aria-busy="true"'}>
-      ${logo}<span>${L(label)}</span></button>
-    ${g.notice ? `<p class="mr-garmin-notice" role="status" aria-live="polite">${icon2("info")}<span>${L(g.notice)}</span></p>` : ""}`;
+    const title = g.status === GARMIN_STATUS.CONNECTING ? "Garmin Connect \uC5F0\uACB0 \uC911" : g.status === GARMIN_STATUS.DISCONNECTING ? "Garmin Connect \uC5F0\uACB0 \uD574\uC81C \uC911" : connected && g.syncing ? "Garmin \uAE30\uB85D \uAC00\uC838\uC624\uB294 \uC911" : connected && g.reauthRequired ? "Garmin \uC7AC\uC5F0\uACB0 \uD544\uC694" : connected && g.permission === "denied" ? "Garmin \uD65C\uB3D9 \uACF5\uC720 \uAD8C\uD55C \uD544\uC694" : connected && g.permission !== "granted" ? "Garmin \uAD8C\uD55C \uD655\uC778 \uC911" : connected ? "Garmin Connect \uC5F0\uACB0 \uC644\uB8CC" : g.status === GARMIN_STATUS.FAILED ? "Garmin Connect \uC5F0\uACB0 \uC2E4\uD328" : "Garmin Connect";
+    const actions = connected ? `<div class="mr-garmin-icons">
+      <button type="button" class="mr-garmin-icon-btn is-sync" data-action="garmin-sync" aria-label="${esc(L("Garmin \uC0C8 \uAE30\uB85D \uAC00\uC838\uC624\uAE30"))}" title="${esc(L("Garmin \uC0C8 \uAE30\uB85D \uAC00\uC838\uC624\uAE30"))}"${g.syncing ? ' disabled aria-busy="true"' : ""}>${icon2("sync", g.syncing ? "mr-spin" : "")}</button>
+      <button type="button" class="mr-garmin-icon-btn is-disconnect" data-action="garmin-disconnect" aria-label="${esc(L("Garmin \uC5F0\uACB0 \uD574\uC81C"))}" title="${esc(L("Garmin \uC5F0\uACB0 \uD574\uC81C"))}"${g.syncing ? " disabled" : ""}>${icon2("sync_disabled")}</button></div>` : `<button type="button" class="mr-btn mr-btn-primary mr-garmin-action" data-action="garmin-connect"${busy ? ' disabled aria-busy="true"' : ""}>${busy ? icon2("progress_activity", "mr-spin") : ""}<span>${L("Garmin Connect \uC5F0\uACB0")}</span></button>`;
+    return `<section class="mr-card mr-garmin-panel is-${esc(g.status)}">
+    <div class="mr-garmin-heading"><img class="mr-garmin-logo" src="${GARMIN_LOGO}" alt="" width="24" height="24" decoding="async">${icon2("watch", "mr-garmin-fallback")}<span>${L(title)}</span></div>
+    ${actions}
+    ${g.notice ? `<p class="mr-garmin-notice" role="status" aria-live="polite">${icon2("info")}<span>${esc(garminNotice(g.notice))}</span></p>` : ""}
+  </section>`;
   }
   function importView() {
     const p = state.pending;
@@ -24503,7 +25457,13 @@
     const photo = photoUrl(a, "blob"), memo = editOf(a)?.memo;
     const stat = (label, value, cls = "", hl = false) => `<div class="mr-stat${hl ? " mr-stat-hl" : ""}"><span>${label}</span><b class="${cls}">${value}</b></div>`;
     const time = (ms) => esc(formatDuration(ms));
-    const notice = untimed ? `<p class="mr-note">${icon2("schedule")}${L("\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\xB7\uB9AC\uD50C\uB808\uC774\uB294 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.")}</p>` : analysisStatus(a) === "failed" ? `<div class="mr-note" role="alert">${icon2("error")}<span>${L("\uAD6C\uAC04 \uBD84\uC11D\uC744 \uC644\uB8CC\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uC800\uC7A5\uB41C GPS \uAE30\uB85D\uC73C\uB85C \uB2E4\uC2DC \uBD84\uC11D\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.")}</span><button type="button" class="mr-pill" data-action="retry-analysis">${L("\uB2E4\uC2DC \uC2DC\uB3C4")}</button></div>` : analysisStatus(a) !== "done" ? `<p class="mr-note">${icon2("progress_activity", "mr-spin")}${L("\uAD6C\uAC04 \uBD84\uC11D \uC911\uC785\uB2C8\uB2E4\u2026")}</p>` : s.liftReferenceStatus && s.liftReferenceStatus !== "available" ? `<p class="mr-note">${icon2("info")}${L("\uB9AC\uD504\uD2B8 \uB370\uC774\uD130\uAC00 \uC5C6\uB294 \uC9C0\uC5ED\uC774\uB77C \uB9AC\uD504\uD2B8\uB294 \uC774\uB3D9 \uD328\uD134\uC73C\uB85C\uB9CC \uAD6C\uBD84\uD588\uC2B5\uB2C8\uB2E4.")}</p>` : "";
+    const general = isGeneralSport(a);
+    const route = hasRoute(a);
+    const garminBody = a.garminStats ? `<div class="mr-stat-grid mr-stat-4">${garminStatCells(a, stat, time)}</div>
+      ${garminLaps(a) ? `<div class="mr-sub mr-pad-sm"><b class="mr-h3-sm">${esc(F("\uB7A9 {0}\uAC1C", a.garminStats.laps.length))}</b></div>${garminLaps(a)}` : ""}
+      <p class="mr-small">${L(route ? "Garmin\uC774 \uAE30\uB85D\uD55C \uAC12\uC785\uB2C8\uB2E4. \uC544\uB798 POWDERLINE \uBD84\uC11D\uC740 GPS \uACBD\uB85C\uB85C \uB530\uB85C \uACC4\uC0B0\uD569\uB2C8\uB2E4." : "Garmin\uC774 \uAE30\uB85D\uD55C \uAC12\uC785\uB2C8\uB2E4.")}</p>` : "";
+    const garminFold = !garminBody ? "" : route ? fold("garmin", "Garmin \uC81C\uACF5 \uD1B5\uACC4", L("Garmin \uAE30\uB85D"), garminBody) : `<section class="mr-card mr-pad mr-stack-sm"><div class="mr-h2">${icon2("watch", "mr-accent")}<h3 class="mr-h2-text">${L("Garmin \uC81C\uACF5 \uD1B5\uACC4")}</h3></div>${garminBody}</section>`;
+    const notice = !route ? `<p class="mr-note">${icon2("location_off")}${L("GPS \uACBD\uB85C\uAC00 \uC5C6\uB294 \uD65C\uB3D9\uC785\uB2C8\uB2E4. \uC9C0\uB3C4\uC640 \uACBD\uB85C \uBD84\uC11D \uC5C6\uC774 Garmin\uC774 \uC81C\uACF5\uD55C \uC6B4\uB3D9 \uD1B5\uACC4\uB9CC \uD45C\uC2DC\uD569\uB2C8\uB2E4.")}</p>` : untimed ? `<p class="mr-note">${icon2("schedule")}${L("\uC2DC\uAC01 \uC815\uBCF4\uAC00 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4. \uC804\uCCB4 \uACBD\uB85C \uD45C\uC2DC\uB9CC \uC9C0\uC6D0\uD558\uBA70 \uD1B5\uACC4\xB7\uAD6C\uAC04 \uBD84\uC11D\xB7\uB9AC\uD50C\uB808\uC774\uB294 \uC81C\uACF5\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.")}</p>` : analysisStatus(a) === "failed" ? `<div class="mr-note" role="alert">${icon2("error")}<span>${L("\uAD6C\uAC04 \uBD84\uC11D\uC744 \uC644\uB8CC\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uC800\uC7A5\uB41C GPS \uAE30\uB85D\uC73C\uB85C \uB2E4\uC2DC \uBD84\uC11D\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.")}</span><button type="button" class="mr-pill" data-action="retry-analysis">${L("\uB2E4\uC2DC \uC2DC\uB3C4")}</button></div>` : analysisStatus(a) !== "done" ? `<p class="mr-note">${icon2("progress_activity", "mr-spin")}${L("\uAD6C\uAC04 \uBD84\uC11D \uC911\uC785\uB2C8\uB2E4\u2026")}</p>` : !general && s.liftReferenceStatus && s.liftReferenceStatus !== "available" ? `<p class="mr-note">${icon2("info")}${L("\uB9AC\uD504\uD2B8 \uB370\uC774\uD130\uAC00 \uC5C6\uB294 \uC9C0\uC5ED\uC774\uB77C \uB9AC\uD504\uD2B8\uB294 \uC774\uB3D9 \uD328\uD134\uC73C\uB85C\uB9CC \uAD6C\uBD84\uD588\uC2B5\uB2C8\uB2E4.")}</p>` : "";
     return `${header({
       kicker: "RIDE DETAILS",
       title: "\uB77C\uC774\uB529 \uC0C1\uC138 \uBD84\uC11D",
@@ -24515,7 +25475,19 @@
         <span class="mr-source ${isExternal(a) ? "mr-source-ext" : ""}">${a.source.format === "RIDE_ON" ? "RIDE ON" : esc(L(sourceLabel(a)))}</span></div>
       ${photo ? `<img class="mr-hero-photo" src="${photo}" alt="${L("\uB77C\uC774\uB529 \uC0AC\uC9C4")}" decoding="async">` : ""}
       <h2>${esc(shownTitle(a))}</h2>
-      ${untimed ? "" : `<div class="mr-key-stats">
+      ${!route ? `<div class="mr-key-stats">
+        <div><span>${LS("\uC6B4\uB3D9 \uC2DC\uAC04")}</span><b class="mr-accent">${esc(formatShortDuration(sToMs(gStat(a, "durationS"))))}</b></div>
+        <div><span>${LS("\uAC70\uB9AC")}</span><b>${val(km(gStat(a, "distanceM")), "km")}</b></div>
+        <div><span>${LS("\uC18C\uBAA8 \uCE7C\uB85C\uB9AC")}</span><b>${val(whole(gStat(a, "calories")), "kcal")}</b></div>
+        <div><span>${LS("\uD3C9\uADE0 \uC2EC\uBC15\uC218")}</span><b>${val(whole(gStat(a, "avgHeartRateBpm")), "bpm")}</b></div>
+        <div><span>${LS("\uCD5C\uB300 \uC2EC\uBC15\uC218")}</span><b class="mr-ok">${val(whole(gStat(a, "maxHeartRateBpm")), "bpm")}</b></div>
+      </div>` : untimed ? "" : general ? `<div class="mr-key-stats">
+        <div><span>${LS("\uC774\uB3D9 \uAC70\uB9AC")}</span><b class="mr-accent">${val(km(gStat(a, "distanceM") ?? s.totalDistanceM), "km")}</b></div>
+        <div><span>${LS("\uC774\uB3D9 \uC2DC\uAC04")}</span><b>${esc(formatShortDuration(sToMs(gStat(a, "movingDurationS")) ?? s.movingMs))}</b></div>
+        <div><span>${LS("\uD3C9\uADE0 \uC18D\uB3C4")}</span><b>${val(kmh(gStat(a, "avgSpeedMps") ?? s.averageSpeedMps), "km/h")}</b></div>
+        <div><span>${LS("\uCD5C\uACE0 \uC18D\uB3C4")}</span><b>${val(kmh(gStat(a, "maxSpeedMps") ?? s.totalMaxSpeedMps), "km/h")}</b></div>
+        <div><span>${LS("\uB204\uC801 \uC0C1\uC2B9")}</span><b class="mr-ok">${val(whole(gStat(a, "ascentM") ?? s.totalAscentM), "m")}</b></div>
+      </div>` : `<div class="mr-key-stats">
         <div><span>${LS("\uD65C\uC8FC \uAC70\uB9AC")}</span><b class="mr-accent">${val(km(s.runDistanceM), "km")}</b></div>
         <div><span>${LS("\uCD5C\uACE0 \uACE0\uB3C4")}</span><b>${val(whole(s.highestElevationM), "m")}</b></div>
         <div><span>${LS("\uCD5C\uACE0 \uC18D\uB3C4")}</span><b>${val(kmh(s.maxSpeedMps), "km/h")}</b></div>
@@ -24524,11 +25496,26 @@
       </div>`}
     </section>
     ${notice}
-    <section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon2("terrain", "mr-accent")}<h3>${L("GPS \uACBD\uB85C")}</h3></div>
+    ${route ? `<section class="mr-card mr-gps-summary"><div class="mr-row"><div class="mr-h2">${icon2("terrain", "mr-accent")}<h3>${L("GPS \uACBD\uB85C")}</h3></div>
       <button type="button" class="mr-fold-btn" data-action="open-gps" aria-haspopup="dialog">${L("\uC0C1\uC138\uBCF4\uAE30")}${icon2("open_in_full")}</button></div></section>
     <button type="button" class="mr-card mr-gps-summary mr-gpx-export" data-action="export-gpx" aria-haspopup="dialog">
-      <span class="mr-h2">${icon2("download", "mr-accent")}<span class="mr-h2-text">${L("GPX \uACBD\uB85C \uB0B4\uBCF4\uB0B4\uAE30")}</span></span>${icon2("chevron_right", "mr-gpx-chevron")}</button>
-    ${untimed ? "" : `${fold("runs", "\uAC1C\uBCC4 \uB77C\uC774\uB529 \uAD6C\uAC04", F("\uCD1D {0}\uD68C", runs.length), `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
+      <span class="mr-h2">${icon2("download", "mr-accent")}<span class="mr-h2-text">${L("GPX \uACBD\uB85C \uB0B4\uBCF4\uB0B4\uAE30")}</span></span>${icon2("chevron_right", "mr-gpx-chevron")}</button>` : ""}
+    ${garminFold}
+    ${untimed ? "" : general ? fold("stats", "\uD65C\uB3D9 \uD1B5\uACC4", hr ? L("\uC2EC\uBC15 \uB370\uC774\uD130 \uAE30\uB85D\uB428") : "", `<div class="mr-stat-grid mr-stat-4">
+        ${stat(L("\uCD1D \uC774\uB3D9 \uAC70\uB9AC"), val(km(s.totalDistanceM), "km"), "mr-mid mr-accent", true)}
+        ${stat(L("\uD3C9\uADE0 \uC18D\uB3C4"), val(kmh(s.averageSpeedMps), "km/h"), "mr-mid")}
+        ${stat(L("\uCD5C\uACE0 \uC18D\uB3C4"), val(kmh(s.totalMaxSpeedMps), "km/h"), "mr-mid")}
+        ${stat(L("\uCD5C\uACE0 \uACE0\uB3C4"), val(whole(s.highestElevationM), "m"), "mr-mid")}
+        ${stat(L("\uB204\uC801 \uC0C1\uC2B9 \uACE0\uB3C4"), val(whole(s.totalAscentM), "m"), "mr-mid mr-accent")}
+        ${stat(L("\uB204\uC801 \uD558\uAC15 \uACE0\uB3C4"), val(whole(s.totalDescentM), "m"), "mr-mid")}
+        ${stat(L("\uC804\uCCB4 \uC2DC\uAC04"), time(s.totalElapsedMs), "mr-time")}
+        ${stat(L("\uC774\uB3D9 \uC2DC\uAC04"), time(s.movingMs), "mr-time mr-accent")}
+        ${stat(L("\uD734\uC2DD \uC2DC\uAC04"), time(s.stopDurationMs), "mr-time mr-rest")}
+        ${stat(L("\uC77C\uC2DC\uC815\uC9C0 \uC2DC\uAC04"), time(s.pauseDurationMs), "mr-time mr-muted")}
+        ${stat(L("\uAE30\uB85D \uACF5\uBC31 \uC2DC\uAC04"), time(s.gpsGapDurationMs), "mr-time mr-gap")}
+      </div>
+      ${hr ? `<div class="mr-sub mr-pad-sm mr-row"><div class="mr-h2">${icon2("favorite", "mr-err mr-fill")}<div><b class="mr-block">${L("\uC2EC\uBC15\uC218 (HEART RATE)")}</b><span class="mr-small">${L("\uAE30\uB85D \uD30C\uC77C\uC758 \uC2EC\uBC15 \uB370\uC774\uD130")}</span></div></div>
+        <div class="mr-right"><b class="mr-block">${esc(F("\uD3C9\uADE0 {0} bpm", hr.avg))}</b><span class="mr-small">${esc(F("\uCD5C\uB300 {0} bpm", hr.max))}</span></div></div>` : ""}`) : `${fold("runs", "\uAC1C\uBCC4 \uB77C\uC774\uB529 \uAD6C\uAC04", F("\uCD1D {0}\uD68C", runs.length), `<div class="mr-runs">${runs.length ? runs.map((r, i) => `<button type="button" class="mr-sub mr-pad-sm mr-row mr-run-item" data-action="open-run" data-run="${i}" aria-haspopup="dialog">
         <div class="mr-h2"><span class="mr-run-no">R${r.index}</span><div><b class="mr-block">${esc(runTitle(r))}</b>
           <span class="mr-small">${esc(F("\uAC70\uB9AC {0}km \xB7 \uD558\uAC15 {1}m \xB7 {2}", km(r.distanceM) ?? "\u2014", whole(r.dropM) ?? "\u2014", formatDuration(r.durationMs)))}</span></div></div>
         <div class="mr-right"><b class="mr-accent mr-block">${kmh(r.maxSpeedMps) ?? "\u2014"} km/h</b><span class="mr-small">${L("\uCD5C\uACE0 \uC18D\uB3C4")}</span></div></button>`).join("") : `<p class="mr-small">${L("\uBD84\uC11D\uB41C \uD65C\uC8FC \uAD6C\uAC04\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.")}</p>`}</div>`)}
@@ -24878,11 +25865,12 @@
     button.innerHTML = `${L(open2 ? "\uC811\uAE30" : "\uC0C1\uC138\uBCF4\uAE30")}${icon2(open2 ? "expand_less" : "expand_more")}`;
   }
   function chartsBlock(c, s, range) {
+    const maxSpeed = s.sportKind === "general" ? s.totalMaxSpeedMps : s.maxSpeedMps;
     return `<div class="mr-charts" data-charts>
     <div class="mr-readout" data-readout aria-live="polite">${L("\uC2DC\uAC01 \xB7 \uACE0\uB3C4 \xB7 \uC18D\uB3C4")}</div>
     <div class="mr-chart-grid">
       <div class="mr-chart-row"><div class="mr-row"><b>${L("\uACE0\uB3C4")}</b><span class="mr-mono mr-accent">${range ? `${whole(range.min)}m \u2013 ${whole(range.max)}m` : "\u2014"}</span></div>${chart(c.series, "elevation", c.x0, c.x1, c.timeline, c.activity, { fill: true })}</div>
-      <div class="mr-chart-row"><div class="mr-row"><b>${L("\uC18D\uB3C4")}</b><span class="mr-mono mr-ok">${s.maxSpeedMps != null ? `MAX ${kmh(s.maxSpeedMps)} km/h` : "\u2014"}</span></div>${chart(c.series, "speed", c.x0, c.x1, c.timeline, c.activity)}</div>
+      <div class="mr-chart-row"><div class="mr-row"><b>${L("\uC18D\uB3C4")}</b><span class="mr-mono mr-ok">${maxSpeed != null ? `MAX ${kmh(maxSpeed)} km/h` : "\u2014"}</span></div>${chart(c.series, "speed", c.x0, c.x1, c.timeline, c.activity)}</div>
     </div></div>`;
   }
   function gpsArea(activity, { slot, chartContext, summary, range, place }) {
@@ -24955,7 +25943,7 @@
         }
         html = shareView();
       } else if (state.view === "edit") {
-        const activity = state.edit && ((await loadActivities()).find((a) => a.id === state.edit.activityId) || await getRideActivity(state.edit.activityId));
+        const activity = state.edit && ((await loadActivities()).find((a) => a.id === state.edit.activityId) || await ownedActivity(state.edit.activityId));
         if (!activity) {
           dropEdit();
           state.view = "list";
@@ -24963,7 +25951,7 @@
         }
         html = editView(activity);
       } else if (state.view === "detail") {
-        const activity = (await loadActivities()).find((a) => a.id === state.detailId) || await getRideActivity(state.detailId);
+        const activity = (await loadActivities()).find((a) => a.id === state.detailId) || await ownedActivity(state.detailId);
         if (!activity) {
           state.view = "list";
           return render({ focus });
@@ -25022,25 +26010,29 @@
     state.lastCursor = { t, c };
     const entry = timelineAt(c.timeline, t);
     const hit = sampleAt(c.series, t);
-    const measured = Boolean(entry?.measured && hit?.sample && !hit.gap);
+    const plain = !c.timeline.length;
+    const measured = Boolean((plain || entry?.measured) && hit?.sample && !hit.gap);
     const x = measured && !exact ? hit.sample.x : t;
     const at = Math.min(1, Math.max(0, (x - c.x0) / Math.max(c.x1 - c.x0, 1)));
     const root = screen.querySelector(c.root) || screen;
     root.querySelectorAll(".mr-chart-box .mr-cursor").forEach((cursor) => {
       cursor.hidden = false;
       cursor.style.left = `${(at * 100).toFixed(2)}%`;
-      cursor.style.borderLeftColor = SEGMENT_STYLE[entry?.type || "UNKNOWN"].color;
+      cursor.style.borderLeftColor = SEGMENT_STYLE[entry?.type || (plain ? "RUN" : "UNKNOWN")].color;
     });
     const out = root.querySelector("[data-readout]");
-    if (out && entry) {
-      const style = SEGMENT_STYLE[entry.type];
+    if (out && (entry || plain)) {
       const inferred = !measured;
       const kind = inferred ? `<em class="mr-kind is-est">${L("\uCD94\uC815 \uC704\uCE58\xB7\uAC12")}</em>` : `<em class="mr-kind">${L("\uC2E4\uC81C \uAE30\uB85D")}</em>`;
       const z = inferred ? displayValueAt(c.series, "elevation", t, { interpolate: true }) : hit.sample.elevation;
       const speed = inferred ? displayValueAt(c.series, "speed", t, { interpolate: true }) : hit.sample.speed;
       const values = `<span>${esc(hm2(t))}</span><span>${L("\uACE0\uB3C4")} <b>${z == null ? "\u2014" : `${esc(whole(z))} m`}</b></span><span>${L("\uC18D\uB3C4")} <b>${speed == null ? "\u2014" : `${esc(kmh(speed))} km/h`}</b></span>`;
-      out.innerHTML = `<b class="mr-seg"><i style="background:${style.color}"></i>${esc(style.label)}</b>${kind}
+      if (!entry) out.innerHTML = `${kind}${values}`;
+      else {
+        const style = SEGMENT_STYLE[entry.type];
+        out.innerHTML = `<b class="mr-seg"><i style="background:${style.color}"></i>${esc(style.label)}</b>${kind}
       <span class="mr-seg-time">${esc(hm2(entry.t0))}\u2013${esc(hm2(entry.t1))} \xB7 ${esc(formatDuration(entry.t1 - entry.t0))}</span>${values}`;
+      }
     }
     const fixes = derived(c.activity).fixes;
     let position = null;
@@ -25170,7 +26162,10 @@
     screen.hidden = false;
     document.body.classList.add("my-ride-open");
     void render();
+    if (state.view === "list" && !garminJustSettled) void refreshGarminConnection();
+    garminJustSettled = false;
   }
+  var garminJustSettled = false;
   function close() {
     if (!screen || screen.hidden) return;
     screen.hidden = true;
@@ -25224,7 +26219,7 @@
     </section></div>`;
   }
   async function gpxForDetail() {
-    const activity = state.view === "detail" ? await getRideActivity(state.detailId) : null;
+    const activity = state.view === "detail" ? await ownedActivity(state.detailId) : null;
     if (!activity) return null;
     const title = shownTitle(activity);
     const content = rideActivityToGpx(activity, { title });
@@ -25373,7 +26368,7 @@
   }
   async function openDeleteConfirm() {
     if (state.view !== "detail" || state.deleteConfirm) return;
-    const activity = await getRideActivity(state.detailId);
+    const activity = await ownedActivity(state.detailId);
     if (!activity || !canEditRideActivity(activity, currentUserId()) || state.view !== "detail" || state.detailId !== activity.id) return;
     state.deleteConfirm = true;
     state.deleteError = null;
@@ -25394,7 +26389,7 @@
     state.deleteError = null;
     await render({ focus: false });
     try {
-      const activity = await getRideActivity(id);
+      const activity = await ownedActivity(id);
       if (!activity || !canEditRideActivity(activity, currentUserId())) throw new Error("\uC0AD\uC81C\uD560 \uC218 \uC5C6\uB294 \uAE30\uB85D\uC785\uB2C8\uB2E4.");
       const queued = analysisQueue.indexOf(id);
       if (queued >= 0) {
@@ -25453,8 +26448,10 @@
       const format = (fileName.split(".").pop() || "").toUpperCase();
       if (!["FIT", "TCX", "GPX"].includes(format)) throw new RideImportError("UNSUPPORTED_FORMAT", "unsupported");
       if (!file.size || file.size > MAX_FILE_BYTES2) throw new RideImportError("INVALID_SIZE", "size");
+      const ownerId = currentUserId();
+      if (!ownerId) throw new RideImportError("SIGN_IN_REQUIRED", "sign in");
       const fingerprint = await fingerprintFile(format, file);
-      const existing = await getRideActivityByFingerprint(fingerprint);
+      const existing = await getRideActivityByFingerprint(fingerprint, ownerId);
       if (existing) {
         state.pending = { fileName, duplicate: existing };
         return;
@@ -25470,7 +26467,8 @@
           analysed = activity;
         }
       }
-      state.pending = { fileName, fileBytes: file.size, activity: analysed, title: activity.name };
+      if (currentUserId() !== ownerId) throw new RideImportError("SIGN_IN_REQUIRED", "account changed");
+      state.pending = { fileName, fileBytes: file.size, activity: { ...analysed, ownerId }, title: activity.name, ownerId };
     } catch (error) {
       state.pending = { fileName, error: messageFor(error) };
       console.warn("MY RIDE import failed:", error?.code || error?.name || "unknown");
@@ -25485,7 +26483,8 @@
     await render({ focus: false });
     try {
       const name = (p.title || "").trim() || p.activity.name;
-      const result = await saveRideActivity({ ...p.activity, name });
+      if (!p.ownerId || p.ownerId !== currentUserId()) throw new Error("The signed-in account changed");
+      const result = await saveRideActivity({ ...p.activity, ownerId: p.ownerId, name });
       state.activities = null;
       state.importing = false;
       go("detail", { detailId: result.activity.id, pending: null });
@@ -25500,6 +26499,7 @@
     if (error?.code === "UNSUPPORTED_FORMAT") return "FIT, TCX \uB610\uB294 GPX \uD30C\uC77C\uC744 \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.";
     if (error?.code === "INVALID_SIZE") return "\uBE44\uC5B4 \uC788\uAC70\uB098 100 MB\uB97C \uB118\uB294 \uD30C\uC77C\uC740 \uAC00\uC838\uC62C \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.";
     if (error?.code === "NO_TRACK") return "GPS \uD2B8\uB799 \uC88C\uD45C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.";
+    if (error?.code === "SIGN_IN_REQUIRED") return "\uB85C\uADF8\uC778\uD55C \uACC4\uC815\uC73C\uB85C\uB9CC \uAC00\uC838\uC62C \uC218 \uC788\uC2B5\uB2C8\uB2E4.";
     if (typeof error?.code === "string" && error.code.startsWith("INVALID_")) return "\uD30C\uC77C \uD615\uC2DD \uB610\uB294 \uB370\uC774\uD130\uAC00 \uC190\uC0C1\uB418\uC5C8\uC2B5\uB2C8\uB2E4.";
     if (error?.name === "QuotaExceededError") return "\uAE30\uAE30 \uC800\uC7A5 \uACF5\uAC04\uC774 \uBD80\uC871\uD569\uB2C8\uB2E4.";
     return "\uAC00\uC838\uC624\uAE30\uC5D0 \uC2E4\uD328\uD588\uC2B5\uB2C8\uB2E4. \uC800\uC7A5 \uACF5\uAC04\uACFC \uD30C\uC77C\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694.";
@@ -25507,7 +26507,7 @@
   var searchTimer = 0;
   function bind() {
     screen.addEventListener("error", (event) => {
-      if (event.target.matches?.(".mr-garmin-logo")) event.target.closest(".mr-garmin-btn")?.classList.add("no-logo");
+      if (event.target.matches?.(".mr-garmin-logo")) event.target.closest(".mr-garmin-panel")?.classList.add("no-logo");
     }, true);
     screen.addEventListener("click", (event) => {
       if (event.target.matches?.(".mr-modal[data-backdrop]")) {
@@ -25527,8 +26527,14 @@
       else if (action === "gpx-save") void runGpxExport("save");
       else if (action === "gpx-share") void runGpxExport("share");
       else if (action === "garmin-connect") void connectGarmin();
-      else if (action === "garmin-import") void importGarminActivities();
-      else if (action === "open-detail") go("detail", { detailId: id, pending: null });
+      else if (action === "garmin-disconnect") {
+        if (window.confirm(L("Garmin Connect \uC5F0\uACB0\uC744 \uD574\uC81C\uD560\uAE4C\uC694? \uC0C8 Garmin \uD65C\uB3D9\uC740 \uB354 \uC774\uC0C1 MY RIDE\uB85C \uAC00\uC838\uC624\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. \uC774\uBBF8 \uAC00\uC838\uC628 \uAE30\uB85D\uC740 \uADF8\uB300\uB85C \uB0A8\uC2B5\uB2C8\uB2E4."))) void disconnectGarmin();
+      } else if (action === "garmin-sync") {
+        if (!garminState().syncing) void syncGarminNow().then(() => {
+          invalidate();
+          void refreshEntry();
+        });
+      } else if (action === "open-detail") go("detail", { detailId: id, pending: null });
       else if (action === "open-run") openRun(Number(el.dataset.run));
       else if (action === "open-gps") openGps();
       else if (action === "retry-analysis" && state.detailId) retryAnalysis(state.detailId);
@@ -25577,6 +26583,11 @@
       const input = event.target;
       if (input.dataset.input === "year") {
         state.filters.year = input.value;
+        void render({ focus: false });
+        return;
+      }
+      if (input.dataset.input === "type") {
+        state.filters.type = input.value;
         void render({ focus: false });
         return;
       }
@@ -25637,6 +26648,34 @@
     onGarminChange(() => {
       if (screen && !screen.hidden && state.view === "list") void render({ focus: false });
     });
+    setGarminImporter({
+      file: importGarminFile,
+      summary: importGarminSummary,
+      unowned: listUnownedGarminActivities,
+      claim: async (ids, owner) => {
+        if (owner !== currentUserId() || closedOwners2.has(owner)) return { claimed: 0 };
+        const result = await claimRideActivities(ids, owner);
+        if (result.claimed) {
+          invalidate();
+          void refreshEntry();
+          if (screen && !screen.hidden && state.view === "list") void render({ focus: false });
+        }
+        return result;
+      }
+    });
+    try {
+      localStorage.removeItem(ANALYSIS_RUNS_KEY);
+    } catch {
+    }
+    window.addEventListener("powderline:accountchange", () => {
+      syncAccount();
+    });
+    void consumeGarminReturn().then((handled) => {
+      if (handled && screen.hidden) {
+        garminJustSettled = true;
+        open(null);
+      }
+    });
     window.addEventListener("powderline:languagechange", () => {
       if (screen && !screen.hidden) void render({ focus: false });
       else void refreshEntry();
@@ -25646,7 +26685,38 @@
     }).observe(document.body, { attributes: true, attributeFilter: ["data-mobile-view"] });
   }
   if (typeof window !== "undefined") {
-    window.PowderlineRideActivity = Object.freeze({ saveRideOnRecording: saveAndAnalyzeRideOn });
+    window.PowderlineRideActivity = Object.freeze({
+      saveRideOnRecording: saveAndAnalyzeRideOn,
+      // Account deletion (app.js, after the server confirmed it): stops this account's Garmin import and analyses, then
+      // deletes its records with their title / memo / photo and its retry state. Ownerless older records and other
+      // accounts' records stay. Resolves {ok, remaining} after re-counting what is left.
+      deleteOwnerData: async (uid) => {
+        if (!uid) return { ok: false, remaining: null };
+        closedOwners2.add(uid);
+        closeRideActivityOwner(uid);
+        closeGarminAccount(uid);
+        for (const id of [...analysisQueued]) if (analysisOwner.get(id) === uid) {
+          try {
+            cancelAnalysisJob(id);
+          } catch {
+          }
+        }
+        for (let i = analysisQueue.length - 1; i >= 0; i--) if (analysisOwner.get(analysisQueue[i]) === uid) analysisQueue.splice(i, 1);
+        try {
+          localStorage.removeItem(`${ANALYSIS_RUNS_KEY}.${uid}`);
+        } catch {
+        }
+        await deleteOwnerRideActivities(uid);
+        const remaining = await countOwnerRideActivities(uid);
+        state.activities = null;
+        state.edits = /* @__PURE__ */ new Map();
+        state.editsUser = null;
+        revokePhotoUrls();
+        if (screen && !screen.hidden) close();
+        void refreshEntry();
+        return { ok: remaining === 0, remaining };
+      }
+    });
     window.PowderlineMyRide = Object.freeze({
       open,
       close,

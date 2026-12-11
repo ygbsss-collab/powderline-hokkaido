@@ -505,7 +505,7 @@
     if (isCenterMode()) {
       detailPoint = pts[0].id;
       return `<section class="wx-px"><div class="wx-card wx-alt-card wx-alt-center"><div class="wx-alt-head"><span class="wx-alt-title">지역 대표 지점</span>
-        <div class="wx-alt-selected"><span class="wx-alt-label">고도 (DEM)</span><div class="wx-alt-value"><span id="wxAltHeaderVal">약 ${meters(pts[0].elevation)}</span></div></div></div></div></section>`;
+        <div class="wx-alt-selected"><span class="wx-alt-label">고도 (DEM)</span><div class="wx-alt-value"><span id="wxAltHeaderVal">약 ${meters(pts[0].elevation)}</span></div></div><span class="wx-powder-slot">${powderBadgeHtml(weekSnow())}</span></div></div></section>`;
     }
     const min = pts[0].elevation, max = pts[pts.length - 1].elevation;
     const selected = pts.find(p => p.id === detailPoint) || pts[pts.length - 1];
@@ -516,7 +516,7 @@
     const lowName = pointName(pts[0].id) === '하단' ? '베이스' : pointName(pts[0].id);
     return `<section class="wx-px"><div class="wx-card wx-alt-card">
       <div class="wx-alt-head"><span class="wx-alt-title">고도 설정</span>
-        <div class="wx-alt-selected"><span class="wx-alt-label">선택 고도</span><div class="wx-alt-value"><span class="wx-live-dot wx-dot-accent"></span><span id="wxAltHeaderVal">${meters(selected.elevation)}</span></div></div></div>
+        <div class="wx-alt-selected"><span class="wx-alt-label">선택 고도</span><div class="wx-alt-value"><span class="wx-live-dot wx-dot-accent"></span><span id="wxAltHeaderVal">${meters(selected.elevation)}</span></div></div><span class="wx-powder-slot">${powderBadgeHtml(weekSnow())}</span></div>
       <div class="wx-slider"><div class="wx-slider-row">
         <div class="wx-slider-tip" id="wxSliderTip" style="left:${tipLeft(pos(selected.elevation))}"><div class="wx-slider-tip-pill"><span class="material-symbols-outlined" aria-hidden="true">navigation</span><span id="wxSliderTipText">${meters(selected.elevation)}</span></div><div class="wx-slider-tip-arrow"></div></div>
         <div class="wx-slider-track"><div class="wx-slider-fill" id="wxSliderFill" style="${fillStyle(pos(selected.elevation))}"></div></div>
@@ -585,10 +585,67 @@
     return {kind, icon: ICON_DAY[kind], label: wmoInfo(kind === 'clear' ? 0 : kind === 'partly' ? 2 : kind === 'fog' ? 45 : 3).label, snow: num(snow), rain: num(rain)};
   }
 
+  // 일별 예보: day cards (as before) or the 7-day snowfall chart, switched by the two icons at the right of the title.
+  let dailyView = 'cards';
   function dailyHtml() {
+    const toggle = `<div class="wx-view-toggle" role="group" aria-label="${escapeHtml('일별 예보 보기 방식')}">
+      <button type="button" data-wx-daily-view="cards" aria-pressed="${dailyView === 'cards'}" aria-label="카드 보기" title="카드 보기"><span class="material-symbols-outlined" aria-hidden="true">view_carousel</span></button>
+      <button type="button" data-wx-daily-view="chart" aria-pressed="${dailyView === 'chart'}" aria-label="막대그래프 보기" title="막대그래프 보기"><span class="material-symbols-outlined" aria-hidden="true">bar_chart</span></button></div>`;
+    const head = `<div class="wx-section-head wx-px"><div><span class="material-symbols-outlined" aria-hidden="true">calendar_month</span><span>일별 예보</span></div>${data ? toggle : ''}</div>`;
+    if (dailyView === 'chart') return `<section class="wx-section">${head}<div class="wx-px">${snowWeekHtml(weekSnow(), {selectable: true, showPowder: true, showTotal: false})}</div></section>`;
     const cards = dayCards();
-    return `<section class="wx-section"><div class="wx-section-head wx-px"><div><span class="material-symbols-outlined" aria-hidden="true">calendar_month</span><span>일별 예보</span></div></div>
+    return `<section class="wx-section">${head}
       ${cards.length ? `<div class="wx-days">${cards.join('')}</div>` : '<p class="wx-empty wx-px">데이터 없음</p>'}</section>`;
+  }
+
+  // Forecast snowfall at the selected altitude point, from the same published file and the same per-day
+  // amount as the day cards: the daily snowfall_sum of that point, or (only when it is missing) the 24 hourly
+  // snowfall values of that date. No value is made up: a day without data stays null ("--", no bar).
+  function weekSnow() {
+    const today = localToday();
+    if (!today) return [];
+    const snowSum = series('daily', detailPoint, 'snowfall_sum');
+    const dailyIndex = new Map((data?.daily?.time || []).map((d, i) => [d, i]));
+    const last = [...(data?.daily?.time || []), ...(data?.hourly?.time || []).map(t => t.slice(0, 10))]
+      .reduce((end, date) => date >= today && date > end ? date : end, '');
+    if (!last) return [];
+    const count = Math.round((Date.parse(`${last}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / (24 * HOUR_MS)) + 1;
+    return Array.from({length: count}, (_, k) => {
+      const date = addDays(today, k), i = dailyIndex.get(date);
+      return {date, snow: (i == null ? null : num(snowSum[i])) ?? dayHours(date).snow};
+    });
+  }
+  // Bar value text: traces keep their decimal; missing is "--".
+  function weekSnowText(v) {
+    if (num(v) == null) return '--';
+    if (v < 0.05) return '<0.1cm';
+    return `${v.toFixed(1).replace(/\.0$/, '')}cm`;
+  }
+  function powderBadgeHtml(days) {
+    const dates = (days || []).filter(d => num(d.snow) >= 20).map(d => `${d.date.slice(5, 7)}/${d.date.slice(8, 10)}`);
+    return dates.length ? `<span class="wx-snow7-powder"><span class="material-symbols-outlined" aria-hidden="true">ac_unit</span>POWDER DAY <b>${dates.join(' ')}</b></span>` : '';
+  }
+  // scale is the common top for favourite charts.
+  function snowWeekHtml(days, {scale = null, selectable = false, showPowder = false, showTotal = true} = {}) {
+    if (!days?.length) return '<p class="wx-empty">데이터 없음</p>';
+    const known = days.filter(d => num(d.snow) != null);
+    const total = known.length === days.length ? known.reduce((a, d) => a + d.snow, 0) : null;
+    const max = known.length ? Math.max(...known.map(d => d.snow)) : null;
+    const top = num(scale) != null && scale > 0 ? scale : max;
+    const selected = selectable ? activeDate() : null;
+    const bars = days.map(d => {
+      const v = num(d.snow);
+      const height = v > 0 && top > 0 ? Math.max(2, Math.min(70, v / top * 70)) : 0;
+      const md = `${Number(d.date.slice(5, 7))}/${Number(d.date.slice(8, 10))}`;
+      const wd = WEEKDAYS[new Date(`${d.date}T12:00:00Z`).getUTCDay()];
+      const peak = v != null && v > 0 && v === max;
+      return `<li class="wx-snow7-day${peak ? ' is-max' : ''}${v == null ? ' is-none' : ''}">${selectable ? `<button type="button" class="wx-snow7-pick" data-wx-date="${d.date}" aria-pressed="${d.date === selected}">` : '<span class="wx-snow7-pick">'}
+        <span class="wx-snow7-col">${v > 0 ? `<span class="wx-snow7-bar" style="height:${height.toFixed(1)}%"><span class="wx-snow7-val">${weekSnowText(v)}</span></span>` : v == null ? '<span class="wx-snow7-missing">--</span>' : ''}</span>
+        <span class="wx-snow7-date">${md}(${wd})</span>${selectable ? '</button>' : '</span>'}</li>`;
+    }).join('');
+    const head = `${showTotal ? `<span class="wx-snow7-total"><b>${total == null ? '--' : `${fmt(total, 1)}cm`}</b></span>` : ''}${showPowder ? powderBadgeHtml(days) : ''}`;
+    return `<div class="wx-snow7">${head ? `<div class="wx-snow7-head">${head}</div>` : ''}
+      <div class="wx-snow7-scroll"><ol class="wx-snow7-bars">${bars}</ol></div></div>`;
   }
   // Day cards (2 past days, today … +15) of `data` at `detailPoint`: used by the detail page and the favourites popup.
   // slots (favourites): snow and rain each on its own line, always present (no data "--"), no estimate line.
@@ -640,7 +697,7 @@
   // Selected daily date if it is one of the shown days (2 past days, today … +15), else today.
   function activeDate() {
     const today = localToday();
-    const dates = [...pastDates(today), ...forecastDates(today)];
+    const dates = [...pastDates(today), ...forecastDates(today), ...weekSnow().map(d => d.date)];
     return selectedDate && dates.includes(selectedDate) ? selectedDate : today;
   }
 
@@ -975,18 +1032,18 @@
 
   // Past cards come first: open the carousel with the selected (default today) card at its left edge.
   function scrollDaysToSelected() {
-    const strip = document.querySelector('#weatherDetailBody .wx-days');
-    const selected = strip?.querySelector('.wx-day[aria-pressed="true"]');
-    if (strip && selected) strip.scrollLeft = Math.max(0, selected.offsetLeft - strip.offsetLeft - 16);
+    const strip = document.querySelector('#weatherDetailBody .wx-days, #weatherDetailBody .wx-snow7-scroll');
+    const selected = strip?.querySelector('.wx-day[aria-pressed="true"], .wx-snow7-pick[aria-pressed="true"]');
+    if (strip && selected) strip.scrollLeft = Math.max(0, strip.scrollLeft + selected.getBoundingClientRect().left - strip.getBoundingClientRect().left - 16);
   }
   // Re-render the point-dependent sections and keep the carousel where it was. The hourly list is new markup, so it
   // starts at its top (00:00 in 24 h mode) after a date or altitude change.
   function rerenderPointSections() {
-    const strip = document.querySelector('#weatherDetailBody .wx-days');
+    const strip = document.querySelector('#weatherDetailBody .wx-days, #weatherDetailBody .wx-snow7-scroll');
     const scroll = strip ? strip.scrollLeft : 0;
     renderedHour = localNowIso().slice(0, 13);
     $('wxPointSections').innerHTML = pointSectionsHtml();
-    const next = document.querySelector('#weatherDetailBody .wx-days');
+    const next = document.querySelector('#weatherDetailBody .wx-days, #weatherDetailBody .wx-snow7-scroll');
     if (next) next.scrollLeft = scroll;
     const list = $('wxHoursList');
     if (list) list.scrollTop = 0;
@@ -1008,6 +1065,8 @@
     $('wxSliderFill').style.cssText = fillStyle(pct);
     if (nearest.id === detailPoint) return;
     detailPoint = nearest.id; // selected date and hourly state stay; values switch to this altitude
+    const powder = document.querySelector('#weatherDetailBody .wx-powder-slot');
+    if (powder) powder.innerHTML = powderBadgeHtml(weekSnow());
     rerenderPointSections();
   }
 
@@ -1116,6 +1175,14 @@
       if (event.target.id === 'wxAltRange') onAltitudeInput(event.target);
     });
     el.addEventListener('click', event => {
+      const view = event.target.closest('[data-wx-daily-view]');
+      if (view) {
+        if (view.dataset.wxDailyView === dailyView) return;
+        dailyView = view.dataset.wxDailyView === 'chart' ? 'chart' : 'cards';
+        rerenderPointSections(); // same altitude / date; the hourly list and LIVE CAM stay
+        scrollDaysToSelected();
+        return;
+      }
       const day = event.target.closest('[data-wx-date]');
       if (day) {
         if (day.dataset.wxDate === activeDate()) return;
@@ -1154,7 +1221,7 @@
       data = json; selectedDate = null;
       const pts = sliderPoints();
       const pick = isCenterMode() ? pts[0] : pts.find(p => p.id === point) || null;
-      if (!pick) return {point: null, label: null, elevation: null, snow24: null, cards: []};
+      if (!pick) return {point: null, label: null, elevation: null, snow24: null, cards: [], week: []};
       detailPoint = pick.id;
       // Current = the home card's slot (next full hour); -48h / +48h = sums before / after the last full hour.
       const slot = homeSlot(pick.id);
@@ -1163,13 +1230,14 @@
       const sum = (name, from, to) => (Number.isFinite(anchor) ? windowSum(pick.id, name, anchor + from * HOUR_MS, anchor + to * HOUR_MS) : null);
       const summary = {icon: w && w.kind !== 'missing' ? w.icon : null, temp: slot?.temp ?? null, wind: slot?.wind ?? null,
         past: {snow: sum('snowfall', -48, 0), rain: sum('rain', -48, 0)}, next: {snow: sum('snowfall', 0, 48), rain: sum('rain', 0, 48)}};
-      return {point: pick.id, center: isCenterMode(), elevation: pick.elevation, snow24: snowPrevNext(pick.id)[1], summary, cards: dayCards({slots: true})};
+      return {point: pick.id, center: isCenterMode(), elevation: pick.elevation, snow24: snowPrevNext(pick.id)[1], summary, cards: dayCards({slots: true}),
+        week: weekSnow()};
     } finally {
       [data, detailPoint, selectedDate] = saved;
     }
   }
 
-  window.PowderlineWeather = {setRegion, favoriteDays, open: openDetail, close: closeDetail, isOpen, diagnostics: () => [...diagnostics.values()]};
+  window.PowderlineWeather = {setRegion, favoriteDays, snowWeekHtml, powderBadgeHtml, open: openDetail, close: closeDetail, isOpen, diagnostics: () => [...diagnostics.values()]};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

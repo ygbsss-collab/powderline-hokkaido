@@ -40,47 +40,17 @@
 .home-mode-card .home-offline-region-list { max-height: none; overflow: visible; }
 .home-mode-card .home-offline-region-item { background: rgba(8, 22, 38, .88); }
 .home-mode-card .home-offline-region-empty { color: #cbd5e1; }
-body[data-native-android="1"] .home-mode-card .home-offline-regions-panel { max-height: none; display: block; }
-body[data-native-android="1"] .home-mode-card .home-offline-regions-panel[hidden] { display: none !important; }
+body[data-home-layout="app"] .home-mode-card .home-offline-regions-panel { max-height: none; display: block; }
+body[data-home-layout="app"] .home-mode-card .home-offline-regions-panel[hidden] { display: none !important; }
 @media (max-height: 640px) { .home-mode-card { min-height: 112px; } }
-/* PWA / mobile web only: the map-mode card never shrinks below its content, so it has no inner vertical scroll.
-   It still grows into spare height; spacing is tightened (more on short screens) so every item fits inside the card. */
-@media (max-width: 768px) {
-  body:not([data-native-android="1"]) .home-mode-card { flex: 1 0 auto; min-height: 0; overflow: hidden; gap: 6px; padding: 9px 10px; }
-  body:not([data-native-android="1"]) .home-mode-card .home-map-mode-option { min-height: 46px; padding: 6px 10px; }
-  body:not([data-native-android="1"]) .home-mode-card .home-offline-regions-heading { margin-bottom: 5px; }
-  body:not([data-native-android="1"]) .home-mode-card .home-offline-region-item { min-height: 50px; padding: 7px 10px; }
-  body:not([data-native-android="1"]) .home-mode-card .home-offline-all-btn { min-height: 36px; margin-top: 6px; padding: 6px 14px; }
-}
-@media (max-width: 768px) and (max-height: 700px) {
-  body:not([data-native-android="1"]) .home-mode-card { gap: 4px; padding: 7px 9px; }
-  body:not([data-native-android="1"]) .home-mode-card .home-map-mode-option { min-height: 40px; padding: 5px 8px; }
-  body:not([data-native-android="1"]) .home-mode-card .home-map-mode-hint { min-height: 12px; }
-  body:not([data-native-android="1"]) .home-mode-card .home-offline-regions-heading { margin-bottom: 4px; }
-  body:not([data-native-android="1"]) .home-mode-card .home-offline-region-item { min-height: 44px; padding: 5px 9px; }
-  body:not([data-native-android="1"]) .home-mode-card .home-offline-region-item button { min-height: 32px; padding: 5px 9px; }
-  body:not([data-native-android="1"]) .home-mode-card .home-offline-all-btn { min-height: 32px; margin-top: 4px; padding: 5px 12px; }
-}
-/* PWA / mobile web home: the info area (weather + map-mode cards) never shrinks below its content, so the map-mode card
-   can no longer spill over RIDE ON (it pushes RIDE ON down; the home screen itself scrolls on short phones). The
-   country / ski area / course selects are lower (44 px = minimum touch height) with tighter gaps to make room. */
+/* Mobile web (PWA / browser) home uses the Android app's home layout (body[data-home-layout="app"], set in index.html), so
+   the map-mode card has the same size and background crop as the APK. Mobile web only, on top of that layout:
+   - the info area (weather + map-mode cards) never shrinks below its content, so the map-mode card cannot spill over
+     RIDE ON on short browser tabs (it pushes RIDE ON down; #mobileHomeScreen scrolls instead of clipping);
+   - the map HUD (map-only UI) never shows over the home screen; the map screen shows it as before. */
 @media (max-width: 768px) {
   body:not([data-native-android="1"]) #mobileHomeScreen .home-info-cards { flex: 1 0 auto; }
-  body:not([data-native-android="1"]) #mobileHomeScreen .home-filter-grid { gap: 7px; margin-top: 2px; }
-  body:not([data-native-android="1"]) #mobileHomeScreen .home-field-label { margin-bottom: 1px; line-height: 1.2; }
-  body:not([data-native-android="1"]) #mobileHomeScreen .home-select { height: 44px; padding-top: 0; padding-bottom: 0; }
-  /* The map HUD (map-only UI: region/course bar, rail buttons, info button, "라이드온 하기" FAB) never shows over the home
-     screen, even if it was left visible; the map screen shows it as before. The bottom nav is outside #mobileHud. */
   body:not([data-native-android="1"])[data-mobile-view="home"] #mobileHud { display: none !important; }
-}
-/* Browser-tab heights (URL bar visible): outer spacing only, cards unchanged. */
-@media (max-width: 768px) and (max-height: 760px) {
-  body:not([data-native-android="1"]) #mobileHomeScreen .home-header { padding-top: calc(8px + env(safe-area-inset-top)); }
-  body:not([data-native-android="1"]) #mobileHomeScreen .home-main { gap: 8px; padding-top: 8px; padding-bottom: 6px; }
-  body:not([data-native-android="1"]) #mobileHomeScreen .home-info-cards { gap: 8px; }
-  body:not([data-native-android="1"]) #mobileHomeScreen .home-cta { padding: 0; }
-  body:not([data-native-android="1"]) #mobileHomeScreen .home-ride-on-btn { padding-top: 10px; padding-bottom: 10px; }
-  body:not([data-native-android="1"]) #mobileHomeScreen .home-credit { padding-bottom: 0; }
 }
 /* Weather card: shared snow-mountain silhouette + per-weather overlay colour (data-wx-group set from weather_code). */
 .home-weather-hero {
@@ -124,14 +94,14 @@ body[data-native-android="1"] .home-mode-card .home-offline-regions-panel[hidden
 .home-weather-hero[data-wx-group="snow"] .home-weather-head,
 .home-weather-hero[data-wx-group^="clear-"] .home-weather-head,
 .home-weather-hero[data-wx-group^="snow-"] .home-weather-head { color: #e0f2fe; }
-body[data-native-android="1"] .home-weather-hero { min-height: 0; }
+body[data-home-layout="app"] .home-weather-hero { min-height: 0; }
 
 /* Android home fits the screen without scrolling: the weather card keeps its own (small) height. */
-body[data-native-android="1"] .home-weather-card { flex: 0 0 auto; }
-body[data-native-android="1"] .home-weather-title { font-size: 13.5px; }
+body[data-home-layout="app"] .home-weather-card { flex: 0 0 auto; }
+body[data-home-layout="app"] .home-weather-title { font-size: 13.5px; }
 @media (max-width: 768px) and (max-height: 640px) {
-  body[data-native-android="1"] .home-weather-card { padding: 6px 12px; gap: 2px; }
-  body[data-native-android="1"] .home-weather-title { font-size: 12px; }
+  body[data-home-layout="app"] .home-weather-card { padding: 6px 12px; gap: 2px; }
+  body[data-home-layout="app"] .home-weather-title { font-size: 12px; }
 }
 
 /* ---- Detail page: Stitch design "기상 현황" (Tailwind tokens translated to plain CSS; works offline) ----
@@ -179,7 +149,9 @@ body[data-native-android="1"] .home-weather-title { font-size: 13.5px; }
 
 /* Altitude card + slider */
 .wx-alt-card { display: flex; flex-direction: column; gap: 0; padding: 6px 12px 5px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1); }
-.wx-alt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wx-alt-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.wx-powder-slot:empty { display: none; }
+.wx-powder-slot { max-width: 100%; }
 .wx-alt-title { font-size: 14px; line-height: 20px; font-weight: 700; letter-spacing: -0.015em; }
 .wx-alt-selected { display: flex; align-items: center; gap: 6px; }
 .wx-alt-label { color: var(--wx-on-surface-variant); font: 500 11px/12px var(--wx-mono); letter-spacing: 0.1em; }
@@ -408,3 +380,32 @@ body[data-native-android="1"] .home-weather-title { font-size: 13.5px; }
 .wx-cam-placeholder span:last-child { font-size: 12px; line-height: 16px; }
 
 .wx-footer { margin-top: auto; padding: 16px; color: var(--wx-outline); font: 600 10px/12px var(--wx-mono); letter-spacing: 0.1em; text-align: center; text-transform: uppercase; }
+
+/* ---- Forecast snowfall chart shared by detail and favourites. ---- */
+.wx-snow7 { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wx-snow7-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.wx-snow7-total { color: #bdc8d1; font-size: 12px; white-space: nowrap; }
+.wx-snow7-total b { color: #e0e2ea; font-size: 15px; font-weight: 800; }
+.wx-snow7-powder { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 3px; color: #8ed5ff; font-size: 11px; font-weight: 800; letter-spacing: .04em; }
+.wx-snow7-powder .material-symbols-outlined { font-size: 15px; }
+.wx-snow7-powder b { color: #8ed5ff; letter-spacing: 0; }
+.wx-snow7-scroll { min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.wx-snow7-scroll::-webkit-scrollbar { display: none; }
+.wx-snow7-bars { display: flex; gap: 4px; width: max-content; min-width: 100%; margin: 0; padding: 0; list-style: none; }
+.wx-snow7-day { display: flex; flex: 0 0 48px; flex-direction: column; align-items: center; min-width: 0; }
+.wx-snow7-pick { display: flex; flex-direction: column; align-items: center; width: 100%; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; }
+button.wx-snow7-pick { cursor: pointer; }
+.wx-snow7-pick[aria-pressed="true"] .wx-snow7-date { color: #8ed5ff; font-weight: 800; }
+.wx-snow7-val { position: absolute; bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); color: #8ed5ff; font-size: 8px; line-height: 10px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wx-snow7-missing { color: #6b7780; font-size: 8px; line-height: 10px; }
+/* plot area: the same height for every chart; bars grow from the base line (0 cm = no bar) */
+.wx-snow7-col { position: relative; display: flex; align-items: flex-end; justify-content: center; width: 100%; height: 52px; border-bottom: 1px solid rgba(135, 146, 154, .35); }
+.wx-snow7-bar { position: relative; display: block; width: min(70%, 22px); border-radius: 3px 3px 0 0; background: rgba(56, 189, 248, .45); }
+.wx-snow7-day.is-max .wx-snow7-bar { background: #7dd3fc; box-shadow: 0 0 8px rgba(125, 211, 252, .45); }
+.wx-snow7-date { margin-top: 2px; color: #bdc8d1; font-size: 8px; line-height: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* detail page: card / chart icons at the right of 일별 예보 */
+.wx-view-toggle { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: rgba(255, 255, 255, .05); }
+.wx-view-toggle button { display: grid; place-items: center; width: 30px; height: 26px; margin: 0; padding: 0; border: 0; border-radius: 7px; background: transparent; color: #87929a; cursor: pointer; }
+.wx-view-toggle button .material-symbols-outlined { font-size: 18px; }
+.wx-view-toggle button[aria-pressed="true"] { background: rgba(56, 189, 248, .18); color: #8ed5ff; }
+.wx-view-toggle button:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
