@@ -1,12 +1,10 @@
 {
   "android": {
-    "versionCode": 11,
-    "versionName": "1.4.4",
+    "versionCode": 12,
+    "versionName": "1.4.5",
     "apkUrl": "https://github.com/ygbsss-collab/powderline-hokkaido/releases/latest/download/POWDERLINE.apk",
     "releaseNotes": [
-      "강설·강수 그래프 표시 개선",
-      "Garmin 계정 전환 및 독립 인증 개선",
-      "MY RIDE 활동 가져오기 개선"
+      "MY RIDE 공유 카드 생성 진행률 표시"
     ]
   }
 }
