@@ -629,6 +629,10 @@
   border: 1px solid var(--mr-outline-var); border-radius: var(--mr-r-md); background: var(--mr-c-lowest); box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
 .mr-share-wait { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; width: min(100%, calc((100dvh - 230px) * 9 / 16));
   aspect-ratio: 9 / 16; border: 1px dashed var(--mr-outline-var); border-radius: var(--mr-r-md); color: var(--mr-on-var); font-size: 12px; }
+.mr-share-progress-label { color: var(--mr-on-var); }
+.mr-share-progress { width: min(72%, 280px); height: 8px; overflow: hidden; border-radius: 999px; background: var(--mr-secondary-c); }
+.mr-share-progress > span { display: block; height: 100%; border-radius: inherit; background: var(--mr-primary-c); transition: width .2s ease; }
+.mr-share-progress-value { min-width: 3ch; color: var(--mr-cyan); font-family: var(--mr-mono); font-size: 12px; font-weight: 700; text-align: center; }
 .mr-share-note { text-align: center; }
 .mr-share ~ .mr-dock .mr-btn { gap: 6px; }
 /* English mode only (i18n.js sets <html lang>): the narrow stat cells use short labels and never cut a label, number or

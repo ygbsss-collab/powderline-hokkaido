@@ -25738,7 +25738,7 @@
     const c = state.share;
     return `${header({ kicker: "SHARE CARD", title: "SNS \uACF5\uC720 \uCE74\uB4DC" })}
   <main class="mr-main mr-main-dock mr-share">
-    <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="${L("\uACF5\uC720 \uCE74\uB4DC \uBBF8\uB9AC\uBCF4\uAE30 (1080\xD71920)")}">` : `<div class="mr-share-wait">${icon2(c.error ? "error" : "progress_activity", c.error ? "mr-err" : "mr-spin")}<span>${esc(L(c.error || c.progress || "\uACF5\uC720 \uCE74\uB4DC\uB97C \uB9CC\uB4DC\uB294 \uC911\u2026"))}</span></div>`}</figure>
+    <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="${L("\uACF5\uC720 \uCE74\uB4DC \uBBF8\uB9AC\uBCF4\uAE30 (1080\xD71920)")}">` : c.error ? `<div class="mr-share-wait">${icon2("error", "mr-err")}<span>${esc(L(c.error))}</span></div>` : `<div class="mr-share-wait"><span class="mr-share-progress-label">${esc(L("\uCE74\uB4DC \uB370\uC774\uD130\uB97C \uC900\uBE44\uD558\uB294 \uC911\u2026"))}</span><div class="mr-share-progress" role="progressbar" aria-label="${esc(L("\uACF5\uC720 \uCE74\uB4DC \uC0DD\uC131 \uC9C4\uD589\uB960"))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${c.progress}"><span style="width:${c.progress}%"></span></div><span class="mr-share-progress-value">${c.progress}%</span></div>`}</figure>
     <p class="mr-small mr-share-note" role="status">${esc(L(c.status || "\uCE74\uB4DC\uB294 \uC774 \uAE30\uAE30\uC5D0\uC11C\uB9CC \uB9CC\uB4E4\uC5B4\uC9C0\uBA70 \uC11C\uBC84\uC5D0 \uC62C\uB77C\uAC00\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4."))}</p>
   </main>
   <footer class="mr-dock mr-dock-2">
@@ -25764,11 +25764,16 @@
     const day = Number.isFinite(d.getTime()) ? `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}` : "ride";
     return `powderline-ride-${day}-${String(a.id).replace(/[^a-z0-9]/gi, "").slice(-6) || "card"}.png`;
   }
-  function shareProgress(text) {
+  function shareProgress(percent) {
     if (!state.share) return;
-    state.share.progress = text;
-    const el = screen?.querySelector(".mr-share-wait span");
-    if (el) el.textContent = L(text);
+    const value = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+    state.share.progress = value;
+    const bar = screen?.querySelector(".mr-share-progress");
+    const fill = bar?.querySelector("span");
+    const valueEl = screen?.querySelector(".mr-share-progress-value");
+    if (bar) bar.setAttribute("aria-valuenow", String(value));
+    if (fill) fill.style.width = `${value}%`;
+    if (valueEl) valueEl.textContent = `${value}%`;
   }
   var lastShareTiming = null;
   var nextFrame = () => new Promise((resolve) => typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => resolve()) : setTimeout(resolve, 0));
@@ -25784,7 +25789,7 @@
       busy: true,
       error: null,
       status: null,
-      progress: "\uCE74\uB4DC \uB370\uC774\uD130\uB97C \uC900\uBE44\uD558\uB294 \uC911\u2026",
+      progress: 0,
       fileName: cardFileName(a),
       base64: null,
       cacheUri: null
@@ -25809,12 +25814,13 @@
         bearing: window.PowderlineAutoBearing?.elevationBearing(points)?.bearing ?? 0
       };
       timing.prepare = Math.round(performance.now() - started);
-      shareProgress("\uCE74\uB4DC \uC774\uBBF8\uC9C0\uB97C \uADF8\uB9AC\uB294 \uC911\u2026");
+      shareProgress(25);
       await nextFrame();
       const canvas = await renderShareCard(data, void 0, timing);
       if (state.share !== c) return;
-      shareProgress("PNG \uC774\uBBF8\uC9C0\uB97C \uB9CC\uB4DC\uB294 \uC911\u2026");
+      shareProgress(75);
       await nextFrame();
+      shareProgress(85);
       const pngStart = performance.now();
       const blob = await shareCardBlob(canvas);
       timing.png = Math.round(performance.now() - pngStart);
@@ -25822,7 +25828,9 @@
       lastShareTiming = { ...timing };
       console.info("MY RIDE share card ms", JSON.stringify(timing));
       if (state.share !== c) return;
-      Object.assign(c, { blob, url: URL.createObjectURL(blob), busy: false, progress: null });
+      shareProgress(100);
+      await nextFrame();
+      Object.assign(c, { blob, url: URL.createObjectURL(blob), busy: false });
     } catch (error) {
       console.warn("MY RIDE share card failed:", error?.name || "unknown");
       if (state.share === c) Object.assign(c, { busy: false, error: "\uACF5\uC720 \uCE74\uB4DC\uB97C \uB9CC\uB4E4\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4." });

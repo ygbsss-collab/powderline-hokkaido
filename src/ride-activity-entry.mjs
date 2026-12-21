@@ -869,7 +869,8 @@ function shareView() {
   return `${header({kicker: 'SHARE CARD', title: 'SNS 공유 카드'})}
   <main class="mr-main mr-main-dock mr-share">
     <figure class="mr-share-preview">${c.url ? `<img src="${c.url}" alt="${L('공유 카드 미리보기 (1080×1920)')}">`
-      : `<div class="mr-share-wait">${icon(c.error ? 'error' : 'progress_activity', c.error ? 'mr-err' : 'mr-spin')}<span>${esc(L(c.error || c.progress || '공유 카드를 만드는 중…'))}</span></div>`}</figure>
+      : c.error ? `<div class="mr-share-wait">${icon('error', 'mr-err')}<span>${esc(L(c.error))}</span></div>`
+        : `<div class="mr-share-wait"><span class="mr-share-progress-label">${esc(L('카드 데이터를 준비하는 중…'))}</span><div class="mr-share-progress" role="progressbar" aria-label="${esc(L('공유 카드 생성 진행률'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${c.progress}"><span style="width:${c.progress}%"></span></div><span class="mr-share-progress-value">${c.progress}%</span></div>`}</figure>
     <p class="mr-small mr-share-note" role="status">${esc(L(c.status || '카드는 이 기기에서만 만들어지며 서버에 올라가지 않습니다.'))}</p>
   </main>
   <footer class="mr-dock mr-dock-2">
@@ -898,12 +899,17 @@ function cardFileName(a) {
   return `powderline-ride-${day}-${String(a.id).replace(/[^a-z0-9]/gi, '').slice(-6) || 'card'}.png`;
 }
 
-// Progress text inside the preview placeholder while the card is made (updated in place, no re-render).
-function shareProgress(text) {
+// Progress inside the preview placeholder while the card is made (updated in place, no re-render).
+function shareProgress(percent) {
   if (!state.share) return;
-  state.share.progress = text;
-  const el = screen?.querySelector('.mr-share-wait span');
-  if (el) el.textContent = L(text);
+  const value = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+  state.share.progress = value;
+  const bar = screen?.querySelector('.mr-share-progress');
+  const fill = bar?.querySelector('span');
+  const valueEl = screen?.querySelector('.mr-share-progress-value');
+  if (bar) bar.setAttribute('aria-valuenow', String(value));
+  if (fill) fill.style.width = `${value}%`;
+  if (valueEl) valueEl.textContent = `${value}%`;
 }
 // Step durations of the last card (ms, numbers only; no GPS or personal data): prepare, fonts, track, profile, compose,
 // png, total. Read with PowderlineMyRide.shareCardTiming().
@@ -915,7 +921,7 @@ async function openShare() {
   if (state.view !== 'detail' || !a || !canEditRideActivity(a, currentUserId())) return; // never another account's record
   if (state.share) return; // a card is already being made / shown (double tap)
   state.detailScroll = screen.scrollTop;
-  const c = {activityId: a.id, blob: null, url: null, busy: true, error: null, status: null, progress: '카드 데이터를 준비하는 중…',
+  const c = {activityId: a.id, blob: null, url: null, busy: true, error: null, status: null, progress: 0,
     fileName: cardFileName(a), base64: null, cacheUri: null};
   state.share = c;
   go('share');
@@ -931,12 +937,13 @@ async function openShare() {
       resort: V.resortOf(a), series: d.series, timeline: d.timeline,
       bearing: window.PowderlineAutoBearing?.elevationBearing(points)?.bearing ?? 0};
     timing.prepare = Math.round(performance.now() - started);
-    shareProgress('카드 이미지를 그리는 중…');
+    shareProgress(25);
     await nextFrame();
     const canvas = await renderShareCard(data, undefined, timing);
     if (state.share !== c) return;
-    shareProgress('PNG 이미지를 만드는 중…');
+    shareProgress(75);
     await nextFrame();
+    shareProgress(85);
     const pngStart = performance.now();
     const blob = await shareCardBlob(canvas);
     timing.png = Math.round(performance.now() - pngStart);
@@ -944,7 +951,9 @@ async function openShare() {
     lastShareTiming = {...timing};
     console.info('MY RIDE share card ms', JSON.stringify(timing));
     if (state.share !== c) return;
-    Object.assign(c, {blob, url: URL.createObjectURL(blob), busy: false, progress: null});
+    shareProgress(100);
+    await nextFrame();
+    Object.assign(c, {blob, url: URL.createObjectURL(blob), busy: false});
   } catch (error) {
     console.warn('MY RIDE share card failed:', error?.name || 'unknown');
     if (state.share === c) Object.assign(c, {busy: false, error: '공유 카드를 만들지 못했습니다.'});
