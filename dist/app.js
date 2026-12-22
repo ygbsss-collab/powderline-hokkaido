@@ -5425,12 +5425,19 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     syncSegPickUi(); render();
   }
   function confirmSegPick() {
-    if (!segPick?.parts) return;
+    if (!segPick?.parts) return false;
+    const ko = state.lang === 'ko', parts = segPick.parts, last = state.points.length - 1;
+    const atStart = parts.A.s <= 1e-9, atEnd = parts.B.s >= last - 1e-9;
+    if (atStart && atEnd) { toast(ko ? '코스 전체는 삭제할 수 없습니다. 남길 구간이 있도록 A와 B를 선택해 주세요.' : 'The whole course cannot be deleted. Leave part of the route.'); return false; }
+    // From the start: keep B onward (B = new START). To the end: keep up to A (A = new END). Middle: join A–B as before.
+    const next = atStart ? parts.back : atEnd ? parts.front : joinGapRoute(parts, []);
+    if (next.length < 2) { toast(ko ? '삭제 후 남는 포인트가 2개 미만입니다. 더 짧은 구간을 선택해 주세요.' : 'Fewer than 2 points would remain. Pick a shorter section.'); return false; }
     pushHistory();
-    state.points = joinGapRoute(segPick.parts, []); // everything outside A..B is kept as is
+    state.points = next; // everything outside A..B is kept as is
     state.selectedVertex = null; segPick = null; state.segmentStart = null;
     syncSegPickUi(); syncActiveCoursePoints(); renderCourseWorkList(); render();
     toast(t('toastSegmentDeleted'));
+    return true;
   }
   function cancelSegPick(message = false) {
     if (!segPick) return;
@@ -7461,6 +7468,15 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
           state.segmentStart = null;
           if (p1 === p2) {
             render();
+            $('#editorStatus').textContent = t('statusDeleteSegTip');
+            return;
+          }
+          if (pcSparseEditing()) {
+            // PC: same result as graph picks (start/end trimming, middle A–B join), applied right away as before.
+            segPick = null;
+            segPickAccept(routePosition(state.points, p1));
+            segPickAccept(routePosition(state.points, p2));
+            if (!confirmSegPick() && segPick) { segPick = null; syncSegPickUi(); render(); }
             $('#editorStatus').textContent = t('statusDeleteSegTip');
             return;
           }
