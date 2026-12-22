@@ -6696,6 +6696,12 @@ body[data-pc-web="true"] .primary:hover:not(:disabled),
 body[data-pc-web="true"] .ghost:hover:not(:disabled) { background: var(--pc-hover); }
 body[data-pc-web="true"] .wide:hover:not(:disabled) { background: #c6ec2f; }
 body[data-pc-web="true"] button:disabled { opacity: .45; cursor: not-allowed; }
+/* PC course editor save button: saved state (green, disabled but fully legible) */
+body[data-pc-web="true"] #saveBtn.is-saved,
+body[data-pc-web="true"] #saveBtn.is-saved:disabled { background: #22c55e; color: #052e16; opacity: 1; cursor: default; }
+body[data-pc-web="true"] #saveBtn.is-saving:disabled { opacity: .75; cursor: progress; }
+body[data-pc-web="true"] #saveBtn.is-save-failed { background: #f97316; color: #1c0a00; }
+body[data-pc-web="true"] #saveBtn.is-save-failed:hover:not(:disabled) { background: #fb923c; }
 
 /* Course editor */
 body[data-pc-web="true"] .course-editor { border-color: rgba(216, 255, 67, .55); background: var(--pc-surface); }

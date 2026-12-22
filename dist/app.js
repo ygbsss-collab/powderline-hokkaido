@@ -64,6 +64,10 @@
       btnClearCourse: '선택 코스 비우기',
       labelWorkingCourses: '작업 중인 코스',
       btnSaveCourse: '선택 코스 저장',
+      btnSavingCourse: '저장 중…',
+      btnSavedCourse: '✓ 저장 완료',
+      btnSavedLocalCourse: '✓ 기기 저장 완료',
+      btnSaveFailedCourse: '저장 실패 · 다시 시도',
       btnImportGpx: 'GPX 불러오기',
       btnExportGpx: 'GPX 내보내기',
       statDistance: '거리',
@@ -238,6 +242,10 @@
       btnClearCourse: 'Clear Course',
       labelWorkingCourses: 'Working Courses',
       btnSaveCourse: 'Save Course',
+      btnSavingCourse: 'Saving…',
+      btnSavedCourse: '✓ Saved',
+      btnSavedLocalCourse: '✓ Saved on device',
+      btnSaveFailedCourse: 'Save failed · Retry',
       btnImportGpx: 'Import GPX',
       btnExportGpx: 'Export GPX',
       statDistance: 'Distance',
@@ -5056,7 +5064,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         const targetId = b.dataset.id;
         if (state.selectedCourseId === targetId) return;
         if (gapCut) { cancelGapCut(false); setEditorTool('edit'); }
-        syncActiveCoursePoints();
+        syncActiveCoursePointsKeepingCleanState();
         state.selectedCourseId = targetId;
         const c = getActiveCourse();
         state.points = [...c.points];
@@ -5068,6 +5076,37 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
         render();
       });
     });
+    updateSaveBtnState();
+  }
+
+  // Like syncActiveCoursePoints, but an unchanged course (same points) keeps its saved/clean state
+  // (course switch / new course must not turn a saved course back into "needs saving").
+  function syncActiveCoursePointsKeepingCleanState() {
+    const c = getActiveCourse();
+    if (!c) return;
+    const unchanged = c.points.length === state.points.length && c.points.every((p, i) => p === state.points[i]);
+    const wasDirty = c.isDirty;
+    syncActiveCoursePoints();
+    if (unchanged) c.isDirty = wasDirty;
+  }
+
+  // PC course editor save button: 선택 코스 저장 → 저장 중… → ✓ 저장 완료 (server) / ✓ 기기 저장 완료 (device only),
+  // disabled until the course changes again; a real save failure shows 저장 실패 · 다시 시도 (enabled).
+  function updateSaveBtnState() {
+    const btn = $('#saveBtn');
+    if (!btn) return;
+    const saving = btn.dataset.saving === 'true';
+    const cur = getActiveCourse();
+    const done = !saving && !cur?.saveError && cur?.saved && !cur.isDirty;
+    const key = saving ? 'btnSavingCourse'
+      : cur?.saveError ? 'btnSaveFailedCourse'
+      : done ? (cur.saveResult === 'local' ? 'btnSavedLocalCourse' : 'btnSavedCourse')
+      : 'btnSaveCourse';
+    if (btn.dataset.i18n !== key || btn.textContent !== t(key)) { btn.dataset.i18n = key; btn.textContent = t(key); }
+    btn.disabled = saving || Boolean(done);
+    btn.classList.toggle('is-saved', Boolean(done));
+    btn.classList.toggle('is-saving', saving);
+    btn.classList.toggle('is-save-failed', key === 'btnSaveFailedCourse');
   }
 
   function feature(points, selected = true, color = null, glowColor = null) {
@@ -5588,6 +5627,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
     source.setData(show ? { type: 'FeatureCollection', features: [point(pts[0], 'start', 'START'), point(pts[pts.length - 1], 'end', 'END')] } : emptyCollection);
   }
   function render() {
+    updateSaveBtnState(); // course edits re-enable "선택 코스 저장"
     renderRouteFollowControls(); // route added/cleared → floating route-follow control
     updateRouteEndpoints();
     if (segPick && (segPick.n !== state.points.length || segPick.first !== state.points[0])) { segPick = null; syncSegPickUi(); } // route replaced (undo/redo/other edit)
@@ -7739,7 +7779,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       if (!window.confirm(state.lang === 'ko' ? `"${item.name}" 코스를 삭제하시겠습니까?` : `Delete course "${item.name}"?`)) return;
       if (!(await deleteSavedRoute(item))) return;
       const cur = getActiveCourse();
-      if (cur && item.source === 'cloud' && cur.databaseId === item.id) { cur.databaseId = null; cur.saved = false; }
+      if (cur && item.source === 'cloud' && cur.databaseId === item.id) { cur.databaseId = null; cur.saved = false; updateSaveBtnState(); }
       mobileSelectedSavedIndex = '';
       renderSaved();
       toast(state.lang === 'ko' ? '코스가 삭제되었습니다.' : 'Course deleted.');
@@ -7808,6 +7848,8 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       if (error) {
         updateAuthUi(error.message);
         toast(error.message);
+        cur.saveError = true; // real save failure: not marked saved, button offers a retry
+        renderCourseWorkList();
         return false;
       }
       cur.databaseId = data.id;
@@ -7819,6 +7861,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       // Server save succeeded; also keep the full course on the device so it shows offline.
       const cached = upsertCachedCloudRoute(state.session.user.id, savedRoute);
       toast(cached ? t('toastSavedCloud') : 'Supabase에는 저장되었지만 이 기기에 오프라인용 사본을 저장하지 못했습니다. 온라인에서 코스 목록을 다시 불러오면 저장됩니다.');
+      cur.saveResult = 'cloud';
     } else {
       // Offline sign-in (no server): saved on this device for the signed-in account only.
       const ownerId = state.session?.user?.id;
@@ -7832,8 +7875,19 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
       try { writeOwnLocalRoutes(ownerId); }
       catch (error) { localStored = false; console.warn('Local route save failed:', error); }
       toast(localStored ? t('toastSavedLocal') : '코스를 이 기기에 저장하지 못했습니다. 저장 공간을 확인해 주세요. (앱을 종료하면 사라질 수 있습니다)');
+      if (!localStored) {
+        // Device write failed: the in-memory list entry stays (as before) but the course is not marked saved.
+        // A retry replaces that entry instead of adding a duplicate.
+        mobileEditingSavedRoute = savedRoute;
+        cur.saveError = true;
+        renderSaved();
+        renderCourseWorkList();
+        return false;
+      }
+      cur.saveResult = 'local';
     }
     mobileEditingSavedRoute = null;
+    cur.saveError = false;
     cur.saved = true;
     cur.isDirty = false;
     renderSaved();
@@ -7888,8 +7942,21 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   }
 
   $('#saveBtn').addEventListener('click', async e => {
-    e.currentTarget.disabled = true;
-    try { await saveActiveCourse(); } finally { e.currentTarget.disabled = false; }
+    const btn = e.currentTarget;
+    if (btn.dataset.saving === 'true') return;
+    btn.dataset.saving = 'true';
+    updateSaveBtnState();
+    try {
+      await saveActiveCourse(); // failures show their own toast; the course stays unsaved → button re-enabled
+    } catch (error) {
+      console.warn('Course save failed:', error);
+      const cur = getActiveCourse();
+      if (cur) cur.saveError = true;
+      toast(state.lang === 'ko' ? '코스를 저장하지 못했습니다. 다시 시도해 주세요.' : 'Could not save the course. Please try again.');
+    } finally {
+      delete btn.dataset.saving;
+      updateSaveBtnState(); // ✓ 저장 완료 only when saveActiveCourse marked the course saved
+    }
   });
 
   // Editor Event Listeners
@@ -7916,7 +7983,7 @@ async function initializeSupabase(key=localStorage.getItem(SUPABASE_KEY_STORAGE)
   });
 
   $('#newCourseBtn').addEventListener('click', () => {
-    syncActiveCoursePoints();
+    syncActiveCoursePointsKeepingCleanState();
     pushHistory();
     const r = regions[$('#region').value];
     const dateStr = state.lang === 'ko' ? new Date().toLocaleDateString('ko-KR') : new Date().toLocaleDateString('en-CA');
